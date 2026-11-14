@@ -1528,7 +1528,7 @@ impl YamlParser {
 
             // Tokenize module path (could have multiple dots)
             let mut current_pos = start;
-            for (idx, part) in module_path.split('.').enumerate() {
+            for part in module_path.split('.') {
                 if !part.is_empty() {
                     tokens.push(HydraSemanticToken {
                         line,
@@ -1538,52 +1538,35 @@ impl YamlParser {
                     });
                     current_pos += utf16_len(part);
                 }
-                // Skip the dot (unless it's the last segment)
-                if idx < module_path.split('.').count() - 1 {
-                    current_pos += 1;
-                }
+                // Skip the '.' after this segment (for the last segment, that's `last_dot`)
+                current_pos += 1;
             }
-            // Skip the last dot
-            current_pos += 1;
 
             // Tokenize the class/function name
-            // Heuristic: CamelCase = Class, snake_case = Function
-            let token_type = if symbol_name
-                .chars()
-                .next()
-                .map(|c| c.is_uppercase())
-                .unwrap_or(false)
-            {
-                SemanticTokenType::Class
-            } else {
-                SemanticTokenType::Function
-            };
-
             tokens.push(HydraSemanticToken {
                 line,
                 start_char: current_pos,
                 length: utf16_len(symbol_name),
-                token_type,
+                token_type: Self::symbol_token_type(symbol_name),
             });
         } else {
             // No dots, treat the whole thing as a class/function name
-            let token_type = if value
-                .chars()
-                .next()
-                .map(|c| c.is_uppercase())
-                .unwrap_or(false)
-            {
-                SemanticTokenType::Class
-            } else {
-                SemanticTokenType::Function
-            };
-
             tokens.push(HydraSemanticToken {
                 line,
                 start_char: start,
                 length: utf16_len(value),
-                token_type,
+                token_type: Self::symbol_token_type(value),
             });
+        }
+    }
+
+    /// Get token type from name
+    /// Heuristic: CamelCase = Class, snake_case = Function
+    fn symbol_token_type(name: &str) -> SemanticTokenType {
+        if name.chars().next().is_some_and(char::is_uppercase) {
+            SemanticTokenType::Class
+        } else {
+            SemanticTokenType::Function
         }
     }
 
