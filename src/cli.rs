@@ -106,8 +106,8 @@ struct CheckCommand {
     )]
     disable_rules: Vec<String>,
 
-    /// The `_convert_` of nodes whose YAML and `# hydrust: convert[...]` directive set none,
-    /// such as one your Python code passes to `instantiate`
+    /// Apply a default `_convert_` value. Hydra nodes with an inline `_convert_`, or a
+    /// file-wide directive take precedence over this default.
     #[arg(
         long,
         value_name = "MODE",
@@ -116,8 +116,8 @@ struct CheckCommand {
     )]
     default_convert: String,
 
-    /// The `_recursive_` of nodes whose YAML and `# hydrust: recursive[...]` directive set
-    /// none, such as one your Python code passes to `instantiate`
+    /// Apply a default `_recursive_` value. Hydra nodes with an inline `_recursive_`,
+    /// or a file-wide directive take precedence over this default.
     #[arg(long, value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set)]
     default_recursive: bool,
 }

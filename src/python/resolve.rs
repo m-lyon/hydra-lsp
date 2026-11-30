@@ -210,22 +210,15 @@ pub(super) fn extract_definition_info<'db>(
     let Some((module_name, symbol_name)) = split_target(target) else {
         return Err(ResolveError::InvalidFormat(target.to_string()));
     };
-    let parts: Vec<&str> = target.split('.').collect();
     let found = |definition_info, file, symbol_name, module_end: usize| ResolvedDefinition {
         definition_info,
         file,
         source: None,
         module_name: module_name.to_string(),
         symbol_name,
-        target_path: TargetPath {
-            module: parts[..module_end].join("."),
-            attributes: parts[module_end..]
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        },
+        target_path: TargetPath::split(target, module_end),
     };
-    let symbol_start = parts.len() - 1;
+    let symbol_start = target.split('.').count() - 1;
 
     // Track whether we found the module but not the symbol
     let mut module_found = false;
@@ -770,6 +763,41 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// The module and attribute path each target resolves through.
+    #[test]
+    fn test_target_path_module_boundary() {
+        let split = |target: &str| {
+            let path = extract_definition_info(&test_db(), target, &[get_simple_test_dir()])
+                .unwrap_or_else(|e| panic!("{target} should resolve: {e:?}"))
+                .target_path;
+            (path.module, path.attributes)
+        };
+        let path = |module: &str, attributes: &[&str]| {
+            (
+                module.to_string(),
+                attributes
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            split("my_module.DataLoader"),
+            path("my_module", &["DataLoader"])
+        );
+        assert_eq!(
+            split("class_methods.ModelFactory.from_config"),
+            path("class_methods", &["ModelFactory", "from_config"])
+        );
+        assert_eq!(
+            split("class_methods.NestedTwice.nested.nested_class.from_config"),
+            path(
+                "class_methods",
+                &["NestedTwice", "nested", "nested_class", "from_config"]
+            )
+        );
+    }
+
     // ==================== Re-export resolution tests ====================
 
     fn get_reexport_test_dir() -> PathBuf {
@@ -824,41 +852,6 @@ mod tests {
     }
 
     // ==================== classmethod and staticmethod tests ====================
-
-    /// The module and attribute path each target resolves through.
-    #[test]
-    fn test_target_path_splits_off_the_module() {
-        let split = |target: &str| {
-            let path = extract_definition_info(&test_db(), target, &[get_simple_test_dir()])
-                .unwrap_or_else(|e| panic!("{target} should resolve: {e:?}"))
-                .target_path;
-            (path.module, path.attributes)
-        };
-        let path = |module: &str, attributes: &[&str]| {
-            (
-                module.to_string(),
-                attributes
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>(),
-            )
-        };
-        assert_eq!(
-            split("my_module.DataLoader"),
-            path("my_module", &["DataLoader"])
-        );
-        assert_eq!(
-            split("class_methods.ModelFactory.from_config"),
-            path("class_methods", &["ModelFactory", "from_config"])
-        );
-        assert_eq!(
-            split("class_methods.NestedTwice.nested.nested_class.from_config"),
-            path(
-                "class_methods",
-                &["NestedTwice", "nested", "nested_class", "from_config"]
-            )
-        );
-    }
 
     #[test]
     fn test_extract_classmethod() {

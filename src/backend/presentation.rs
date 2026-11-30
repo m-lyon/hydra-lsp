@@ -8,7 +8,7 @@ use crate::python::model::{
     DefaultStyle, DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind, SourcePosition,
     SourceRange,
 };
-use crate::yaml_parser::ResolvedParameterContext;
+use crate::yaml::ResolvedParameterContext;
 
 /// Convert a ParameterInfo to LSP ParameterInformation
 fn to_parameter_information(p: &ParameterInfo) -> ParameterInformation {

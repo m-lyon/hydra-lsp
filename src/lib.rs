@@ -7,8 +7,8 @@ mod outbox;
 mod python;
 mod rules;
 mod server;
+mod yaml;
 mod yaml_cache;
-mod yaml_parser;
 
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures};
 pub use database::HydraDatabase;
@@ -24,7 +24,7 @@ pub use python::model::{
 };
 pub use rules::DiagnosticRule;
 pub use server::serve;
-pub use yaml_cache::{DocumentInput, parsed_yaml};
-pub use yaml_parser::{
+pub use yaml::{
     CompletionContext, ConvertMode, HydraDefaults, HydraObject, SemanticTokenType, YamlParser,
 };
+pub use yaml_cache::{DocumentInput, parsed_yaml};

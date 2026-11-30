@@ -7,7 +7,7 @@ use crate::python::model::{
 };
 use crate::python::typeshed::BUILTINS_MODULE;
 use crate::rules::DiagnosticRule;
-use crate::yaml_parser::{
+use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConvertMode, HydraObject, HydraParameter, ModeDirectives,
     Parameter, ParsedContent, RECURSIVE_KEY, utf16_len,
 };
@@ -716,7 +716,7 @@ mod tests {
     use super::*;
     use crate::database::HydraDatabase;
     use crate::python::model::ParameterInfo;
-    use crate::yaml_parser::{Parameter, YamlParser, YamlValue};
+    use crate::yaml::{Parameter, YamlParser, YamlValue};
     use hashlink::LinkedHashMap;
     use std::collections::HashMap;
     use std::path::Path;
@@ -2019,7 +2019,7 @@ a:
     fn test_invalid_convert_value_diagnostic() {
         let mut hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 0, 0, 0, false);
         hydra_object.convert = Some(HydraParameter {
-            value: crate::yaml_parser::ConvertMode::None,
+            value: crate::yaml::ConvertMode::None,
             line: 1,
             invalid: true,
             key_start: 0,
@@ -2095,7 +2095,7 @@ a:
             value_end: 0,
         });
         hydra_object.convert = Some(HydraParameter {
-            value: crate::yaml_parser::ConvertMode::All,
+            value: crate::yaml::ConvertMode::All,
             line: 2,
             invalid: false,
             key_start: 0,

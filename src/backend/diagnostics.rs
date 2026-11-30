@@ -10,8 +10,8 @@ use crate::diagnostics;
 use crate::python::cache::PythonConfig;
 use crate::python::call_check::call_checks;
 use crate::rules::DiagnosticRule;
+use crate::yaml::HydraDefaults;
 use crate::yaml_cache::{self, DocumentInput};
-use crate::yaml_parser::HydraDefaults;
 
 /// What to do with the result of the diagnostics validation task.
 #[derive(Debug, PartialEq, Eq)]
@@ -95,27 +95,6 @@ impl HydraLspBackend {
         }
     }
 
-    /// Compute the diagnostics for `input` from the current database state.
-    ///
-    /// Returns `None` when there is no session. The parse and validation run
-    /// while holding the db lock so no concurrent write can bump the salsa
-    /// revision mid-compute — the same synchronous model ty uses for its push
-    /// handler, which is why no cancellation (and therefore no retry) is
-    /// possible here.
-    fn compute_diagnostics(&self, input: DocumentInput) -> Option<Vec<Diagnostic>> {
-        let (disabled_rules, defaults) = {
-            let settings = self.settings.read();
-            (settings.disabled_rules.clone(), settings.hydra_defaults)
-        };
-        self.with_session("compute_diagnostics", |s| {
-            // Hold the lock across the whole compute: with no interleaved
-            // `set_text`, the revision can't move under us, so `parsed_yaml`
-            // and `validate_document` never observe a `salsa::Cancelled`.
-            let db = s.db.lock();
-            validate_input(&db, input, &disabled_rules, defaults, s.python_config)
-        })
-    }
-
     /// Publish diagnostics for a document (push fallback for non-pull clients).
     ///
     /// Computes synchronously under the db lock (see [`compute_diagnostics`])
@@ -137,17 +116,26 @@ impl HydraLspBackend {
             return;
         };
 
-        if let Some(diagnostics) = self.compute_diagnostics(input) {
+        let (disabled_rules, defaults) = {
+            let settings = self.settings.read();
+            (settings.disabled_rules.clone(), settings.hydra_defaults)
+        };
+        let diagnostics = self.with_session("compute_diagnostics", |s| {
+            // Hold the lock across the whole compute: with no interleaved
+            // `set_text`, the revision can't move under us, so `parsed_yaml`
+            // and `validate_document` never observe a `salsa::Cancelled`.
+            let db = s.db.lock();
+            validate_input(&db, input, &disabled_rules, defaults, s.python_config)
+        });
+
+        if let Some(diagnostics) = diagnostics {
             self.outbox
                 .publish_diagnostics(uri.clone(), diagnostics, None);
         }
     }
 }
 
-/// Parse `input` and validate it, argument types included: the diagnostics for
-/// one document, shared by the push path (under the db lock) and the pull path
-/// (on a snapshot, on the worker pool). The caller decides whether the document
-/// is a Hydra file.
+/// Parse the `input` and validate it, returning the diagnostics for that document.
 pub(super) fn validate_input(
     db: &HydraDatabase,
     input: DocumentInput,

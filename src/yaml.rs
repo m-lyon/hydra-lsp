@@ -8,8 +8,11 @@ use tower_lsp::lsp_types::{Position, Range};
 
 use crate::rules::DiagnosticRule;
 
+mod comments;
 mod scalar;
 
+pub use comments::ModeDirectives;
+use comments::{HeaderDirectives, header_directives, inline_suppressions};
 pub use scalar::{ConfigScalar, Scalar};
 
 /// Represents a semantic token in the document (internal representation)
@@ -209,36 +212,6 @@ impl Default for HydraDefaults {
         HydraDefaults {
             convert: ConvertMode::None,
             recursive: true,
-        }
-    }
-}
-
-/// The file-wide `# hydrust: convert[...]` and `# hydrust: recursive[...]` directives in the
-/// header comments. The key range of each is the directive's name, the value range the text
-/// between its brackets.
-#[derive(Debug, Clone, Default)]
-pub struct ModeDirectives {
-    pub convert: Option<HydraParameter<ConvertMode>>,
-    pub recursive: Option<HydraParameter<bool>>,
-}
-
-impl ModeDirectives {
-    pub const CONVERT: &str = "convert";
-    pub const RECURSIVE: &str = "recursive";
-
-    /// The modes the valid directives set.
-    fn modes(&self) -> HydraModes {
-        HydraModes {
-            convert: self
-                .convert
-                .as_ref()
-                .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
-            recursive: self
-                .recursive
-                .as_ref()
-                .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
         }
     }
 }
@@ -925,9 +898,10 @@ impl YamlParser {
             &mut hydra_objects,
         );
 
-        // Parse file-wide suppressions from header comments before any YAML content
-        let file_suppressions = Self::get_filewide_suppressions(content);
-        let mode_directives = Self::get_mode_directives(content);
+        let HeaderDirectives {
+            suppressions: file_suppressions,
+            modes: mode_directives,
+        } = header_directives(content);
         let file_modes = mode_directives.modes();
         for hydra_object in &mut hydra_objects {
             hydra_object.modes = hydra_object.modes.or(file_modes);
@@ -1054,116 +1028,6 @@ impl YamlParser {
         }
     }
 
-    /// Parse a `# hydrust: ignore[...]` comment, returning the set of rules.
-    fn parse_ignore_comment(text: &str) -> Option<HashSet<DiagnosticRule>> {
-        let trimmed = text.trim();
-        let rest = trimmed.strip_prefix("# hydrust: ignore[")?;
-        let rest = rest.strip_suffix(']')?;
-        let mut rules = HashSet::new();
-        for part in rest.split(',') {
-            let code = part.trim();
-            if let Some(rule) = DiagnosticRule::from_code(code) {
-                rules.insert(rule);
-            }
-        }
-        if rules.is_empty() { None } else { Some(rules) }
-    }
-
-    /// Extract an inline ignore directive from a line that contains YAML content
-    /// followed by a `# hydrust: ignore[...]` comment.
-    fn extract_inline_ignore(line: &str) -> Option<HashSet<DiagnosticRule>> {
-        let idx = line.find("# hydrust: ignore[")?;
-        let comment_part = &line[idx..];
-        Self::parse_ignore_comment(comment_part)
-    }
-
-    /// The comment lines of the header, with their 0-based line numbers.
-    fn header_comments(content: &str) -> impl Iterator<Item = (u32, &str)> {
-        // Header = leading blanks + comment lines. Stop once we see real YAML content.
-        content
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map_while(|(index, line)| {
-                line.trim_start()
-                    .starts_with('#')
-                    .then_some((index as u32, line))
-            })
-    }
-
-    fn get_filewide_suppressions(content: &str) -> HashSet<DiagnosticRule> {
-        let mut file_wide = HashSet::new();
-        for (_, line) in Self::header_comments(content) {
-            if let Some(rules) = Self::parse_ignore_comment(line.trim_start()) {
-                file_wide.extend(rules);
-            }
-        }
-        file_wide
-    }
-
-    /// The `# hydrust: convert[...]` and `# hydrust: recursive[...]` directives in the header.
-    /// A later directive of the same name wins.
-    fn get_mode_directives(content: &str) -> ModeDirectives {
-        let mut directives = ModeDirectives::default();
-        for (line_number, line) in Self::header_comments(content) {
-            let parse_bool = |value: &str| match value {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => None,
-            };
-            if let Some(convert) = Self::parse_mode_directive(
-                line_number,
-                line,
-                ModeDirectives::CONVERT,
-                |value| value.parse().ok(),
-                ConvertMode::None,
-            ) {
-                directives.convert = Some(convert);
-            } else if let Some(recursive) = Self::parse_mode_directive(
-                line_number,
-                line,
-                ModeDirectives::RECURSIVE,
-                parse_bool,
-                true,
-            ) {
-                directives.recursive = Some(recursive);
-            }
-        }
-        directives
-    }
-
-    /// The directive `# hydrust: <name>[<value>]` on `line`, if that is what the line holds.
-    /// `parse` reads the value; when it returns `None` the directive is marked invalid and
-    /// carries `fallback` instead.
-    fn parse_mode_directive<T>(
-        line_number: u32,
-        line: &str,
-        name: &str,
-        parse: impl FnOnce(&str) -> Option<T>,
-        fallback: T,
-    ) -> Option<HydraParameter<T>> {
-        let comment = line.trim_end();
-        let indent = &comment[..comment.len() - comment.trim_start().len()];
-        let value = comment
-            .trim_start()
-            .strip_prefix("# hydrust: ")?
-            .strip_prefix(name)?
-            .strip_prefix('[')?
-            .strip_suffix(']')?;
-        let key_start = utf16_len(indent) + utf16_len("# hydrust: ");
-        let value_start = key_start + utf16_len(name) + 1;
-        let span = EntrySpan {
-            line: line_number,
-            key_start,
-            value_start,
-            value_end: value_start + utf16_len(value),
-        };
-        Some(match parse(value.trim()) {
-            Some(value) => HydraParameter::new(value, false, span),
-            None => HydraParameter::new(fallback, true, span),
-        })
-    }
-
     /// Attach suppression comments from raw content to the parsed targets and parameters.
     /// This is necessary because saphyr's MarkedYamlOwned does not preserve comments, so we need to
     /// map line numbers back to the original content to find any inline suppression comments.
@@ -1182,9 +1046,11 @@ impl YamlParser {
 
         for (line_num, line) in content.lines().enumerate() {
             let line_num = line_num as u32;
-            if (line_map.contains_key(&line_num) || line_to_parameters.contains_key(&line_num))
-                && let Some(rules) = Self::extract_inline_ignore(line)
-            {
+            if !(line_map.contains_key(&line_num) || line_to_parameters.contains_key(&line_num)) {
+                continue;
+            }
+            let rules = inline_suppressions(line);
+            if !rules.is_empty() {
                 if let Some(&ti) = line_map.get(&line_num) {
                     hydra_objects[ti].suppressed_rules.extend(rules);
                 } else if let Some(&(ti, pi)) = line_to_parameters.get(&line_num) {

@@ -7,7 +7,7 @@ use tower_lsp::lsp_types::*;
 use super::HydraLspBackend;
 use super::pools::clamp_num_threads;
 use crate::rules::DiagnosticRule;
-use crate::yaml_parser::{ConvertMode, HydraDefaults, SEMANTIC_TOKEN_LEGEND};
+use crate::yaml::{HydraDefaults, SEMANTIC_TOKEN_LEGEND};
 
 /// Declare the per-capability feature toggles once, as
 /// `field => "settingKey", "logName"` triples.
@@ -71,17 +71,13 @@ pub struct Settings {
     pub python_interpreter: Option<String>,
     pub disabled_rules: HashSet<DiagnosticRule>,
     pub features: FeatureToggles,
-    /// `defaultConvert` and `defaultRecursive`.
     pub hydra_defaults: HydraDefaults,
 }
 
 impl Settings {
     /// Parse the `initializationOptions.settings` object. Unknown keys, and
-    /// values of the wrong type, are ignored, except that an invalid
-    /// `defaultConvert` or `defaultRecursive` is returned as a warning to log.
-    /// `numThreads` is not kept here: it only sizes the pools, once, so
-    /// `HydraLspBackend::apply_settings` reads it itself.
-    fn from_json(settings: &serde_json::Value) -> (Self, Vec<String>) {
+    /// values of the wrong type, are ignored.
+    fn from_json(settings: &serde_json::Value) -> Self {
         let python_interpreter = settings
             .get("pythonInterpreter")
             .and_then(|v| v.as_str())
@@ -100,34 +96,24 @@ impl Settings {
             }
         }
 
-        let mut warnings = Vec::new();
         let mut hydra_defaults = HydraDefaults::default();
-        if let Some(value) = settings.get("defaultConvert") {
-            match value.as_str().and_then(|mode| mode.parse().ok()) {
-                Some(mode) => hydra_defaults.convert = mode,
-                None => warnings.push(format!(
-                    "Invalid value for 'defaultConvert': must be one of: {}",
-                    ConvertMode::variants().join(", ")
-                )),
-            }
+        if let Some(mode) = settings
+            .get("defaultConvert")
+            .and_then(|v| v.as_str())
+            .and_then(|mode| mode.parse().ok())
+        {
+            hydra_defaults.convert = mode;
         }
-        if let Some(value) = settings.get("defaultRecursive") {
-            match value.as_bool() {
-                Some(recursive) => hydra_defaults.recursive = recursive,
-                None => warnings.push(
-                    "Invalid value for 'defaultRecursive': must be a boolean (true or false)"
-                        .to_string(),
-                ),
-            }
+        if let Some(recursive) = settings.get("defaultRecursive").and_then(|v| v.as_bool()) {
+            hydra_defaults.recursive = recursive;
         }
 
-        let settings = Self {
+        Self {
             python_interpreter,
             disabled_rules,
             features: FeatureToggles::from_json(settings),
             hydra_defaults,
-        };
-        (settings, warnings)
+        }
     }
 }
 
@@ -316,7 +302,7 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
         // `..Default::default()` below). Per the LSP spec, an unset
         // encoding means the default: UTF-16. Every position we emit and
         // consume is therefore counted in UTF-16 code units (see
-        // `cp_to_utf16_col` / `utf16_col_to_byte_offset` in yaml_parser
+        // `cp_to_utf16_col` / `utf16_col_to_byte_offset` in yaml
         // and the `PositionEncoding::Utf16` conversion in python::extract).
         // The only realistic client is the UTF-16-native VSCode extension,
         // so explicit negotiation buys nothing; revisit only if a client
@@ -380,10 +366,7 @@ impl HydraLspBackend {
     /// Without a `settings` object everything keeps its default.
     pub(super) fn apply_settings(&self, init_options: Option<&serde_json::Value>) -> Option<usize> {
         let settings = init_options?.get("settings")?;
-        let (parsed, warnings) = Settings::from_json(settings);
-        for warning in warnings {
-            self.outbox.log(MessageType::WARNING, warning);
-        }
+        let parsed = Settings::from_json(settings);
 
         // Parse optional thread-count override (every thread the server
         // runs, the protocol loop's included), clamped to a range the server
@@ -430,43 +413,5 @@ impl HydraLspBackend {
         }
 
         num_threads
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_hydra_defaults_settings() {
-        let (settings, warnings) = Settings::from_json(&serde_json::json!({}));
-        assert_eq!(settings.hydra_defaults, HydraDefaults::default());
-        assert!(warnings.is_empty());
-
-        let (settings, warnings) = Settings::from_json(&serde_json::json!({
-            "defaultConvert": "partial",
-            "defaultRecursive": false,
-        }));
-        assert_eq!(
-            settings.hydra_defaults,
-            HydraDefaults {
-                convert: ConvertMode::Partial,
-                recursive: false,
-            }
-        );
-        assert!(warnings.is_empty());
-
-        let (settings, warnings) = Settings::from_json(&serde_json::json!({
-            "defaultConvert": "everything",
-            "defaultRecursive": "no",
-        }));
-        assert_eq!(settings.hydra_defaults, HydraDefaults::default());
-        assert_eq!(
-            warnings,
-            [
-                "Invalid value for 'defaultConvert': must be one of: none, partial, all, object",
-                "Invalid value for 'defaultRecursive': must be a boolean (true or false)",
-            ]
-        );
     }
 }

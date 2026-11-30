@@ -10,8 +10,8 @@ use ty_python_semantic::types::Type;
 
 use super::cache::{PythonConfig, TargetString, program, resolved_definition};
 use super::value_type::{ContainerTypes, parameter_type};
+use crate::yaml::{HydraDefaults, HydraObject};
 use crate::yaml_cache::{DocumentInput, parsed_yaml};
-use crate::yaml_parser::{HydraDefaults, HydraObject};
 
 pub use super::value_type::ConfigContainer;
 
@@ -181,7 +181,7 @@ mod tests {
     use crate::python::test_support::{
         canonicalize, fixture_dir, system_path, test_db, write_file,
     };
-    use crate::yaml_parser::{ConvertMode, YamlParser};
+    use crate::yaml::{ConvertMode, YamlParser};
 
     /// The `reexport` and `simple` fixtures, plus `shapes.py` and a minimal `omegaconf`.
     fn workspace() -> tempfile::TempDir {

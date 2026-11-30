@@ -24,11 +24,11 @@ use crate::python::cache::{self as python_cache, ResolvedDefinition, TargetStrin
 use crate::python::format::{format_class, format_function, format_method};
 use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError};
 use crate::python::typeshed::cached_vendored_path;
-use crate::yaml_cache::{self, DocumentInput};
-use crate::yaml_parser::{
+use crate::yaml::{
     ARGS_KEY, CONVERT_KEY, CompletionContext, ConvertMode, HydraSemanticToken, PARTIAL_KEY,
     RECURSIVE_KEY, YamlParser,
 };
+use crate::yaml_cache::{self, DocumentInput};
 
 /// Glob applied to every watched root — the workspace folders (via a plain
 /// string pattern) and each out-of-workspace Python search path (via relative
@@ -758,7 +758,7 @@ impl LanguageServer for HydraLspBackend {
 
                 Ok(None) // Placeholder: no completions yet
             }
-            crate::yaml_parser::CompletionContext::Unknown => Ok(None),
+            crate::yaml::CompletionContext::Unknown => Ok(None),
         }
     }
 

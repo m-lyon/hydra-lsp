@@ -8,7 +8,7 @@ use ty_python_semantic::embed::{
 };
 use ty_python_semantic::types::Type;
 
-use crate::yaml_parser::{ConfigScalar, ConvertMode, Parameter, TARGET_KEY, YamlValue};
+use crate::yaml::{ConfigScalar, ConvertMode, Parameter, TARGET_KEY, YamlValue};
 
 /// OmegaConf's marker for a value that must be supplied by an override.
 const MISSING: &str = "???";
@@ -151,7 +151,7 @@ mod tests {
     use crate::database::HydraDatabase;
     use crate::python::cache::{PythonConfig, program};
     use crate::python::test_support::{canonicalize, system_path, test_db, write_file};
-    use crate::yaml_parser::{ArgKind, Scalar};
+    use crate::yaml::{ArgKind, Scalar};
 
     fn database(workspace: &std::path::Path) -> (HydraDatabase, PythonConfig) {
         let mut db = test_db();
