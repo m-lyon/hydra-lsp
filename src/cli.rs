@@ -109,7 +109,7 @@ struct CheckCommand {
     /// Apply a default `_convert_` value. Hydra nodes with an inline `_convert_`, or a
     /// file-wide directive take precedence over this default.
     #[arg(
-        long,
+        long = "default-convert",
         value_name = "MODE",
         default_value = "none",
         value_parser = clap::builder::PossibleValuesParser::new(ConvertMode::variants()),
@@ -118,7 +118,7 @@ struct CheckCommand {
 
     /// Apply a default `_recursive_` value. Hydra nodes with an inline `_recursive_`,
     /// or a file-wide directive take precedence over this default.
-    #[arg(long, value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long = "default-recursive", value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set)]
     recursive: bool,
 }
 
