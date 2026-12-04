@@ -3,7 +3,7 @@ use std::sync::Arc;
 use salsa::Setter;
 use tracing::debug;
 
-use crate::yaml_parser::{HydraSemanticToken, ParsedContent, YamlParseError, YamlParser};
+use crate::yaml::{HydraSemanticToken, ParsedContent, YamlParseError, YamlParser};
 
 /// A salsa input representing a document's source text.
 ///

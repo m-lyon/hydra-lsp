@@ -1,11 +1,19 @@
 use hashlink::LinkedHashMap;
-use saphyr::{LoadableYamlNode, MarkedYamlOwned};
+use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
+use saphyr_parser::Parser;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use tower_lsp::lsp_types::{Position, Range};
 
 use crate::rules::DiagnosticRule;
+
+mod comments;
+mod scalar;
+
+pub use comments::InstantiateDirectives;
+use comments::{HeaderDirectives, header_directives, inline_suppressions};
+pub use scalar::{ConfigScalar, Scalar};
 
 /// Represents a semantic token in the document (internal representation)
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +129,7 @@ pub const HYDRA_KEYWORDS: &[&str] = &[
     CONVERT_KEY,
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConvertMode {
     None,
     Partial,
@@ -158,6 +166,53 @@ impl std::str::FromStr for ConvertMode {
             _ => Err(()),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InstantiateOptions {
+    pub convert: Option<ConvertMode>,
+    pub recursive: Option<bool>,
+}
+
+impl InstantiateOptions {
+    /// These options, overridden by the valid `_convert_` and `_recursive_` keys of `map`.
+    fn with_keys_of(self, map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>) -> Self {
+        let value = |key| find_entry(map, key).map(|(_, value)| value);
+        InstantiateOptions {
+            convert: value(CONVERT_KEY).and_then(convert_value).or(self.convert),
+            recursive: value(RECURSIVE_KEY)
+                .and_then(|value| value.data.as_bool())
+                .or(self.recursive),
+        }
+    }
+
+    /// Each option that is unset here, taken from `fallback`.
+    fn or(self, fallback: InstantiateOptions) -> Self {
+        InstantiateOptions {
+            convert: self.convert.or(fallback.convert),
+            recursive: self.recursive.or(fallback.recursive),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InstantiateDefaults {
+    pub convert: ConvertMode,
+    pub recursive: bool,
+}
+
+impl Default for InstantiateDefaults {
+    fn default() -> Self {
+        InstantiateDefaults {
+            convert: ConvertMode::None,
+            recursive: true,
+        }
+    }
+}
+
+/// A `_convert_` value, or `None` if it is not one Hydra accepts.
+fn convert_value(node: &MarkedYamlOwned) -> Option<ConvertMode> {
+    node.data.as_str()?.parse().ok()
 }
 
 /// A YAML value paired with its source position, used for sequence elements.
@@ -223,6 +278,11 @@ pub enum ArgKind {
 pub struct Parameter {
     pub kind: ArgKind,
     pub value: YamlValue,
+    /// Original scalar value from the YAML, if it was a scalar.
+    pub scalar: Option<Scalar>,
+    /// When this parameter is a `_target_` mapping, `child` is the index in the
+    /// `hydra_objects` vector of the corresponding `HydraObject`.
+    pub child: Option<usize>,
     pub line: u32,
     pub value_start: u32,
     pub value_end: u32,
@@ -299,6 +359,8 @@ pub struct HydraObject {
     /// The value is `Some(InlineArgsText)` for inline flow sequences,
     /// `None` for block sequences or invalid values.
     pub args: Option<HydraParameter<Option<InlineArgsText>>>,
+    /// The `_convert_` and `_recursive_` Hydra applies to this node's arguments
+    pub instantiate_options: InstantiateOptions,
 }
 
 impl HydraObject {
@@ -322,6 +384,16 @@ impl HydraObject {
         file: &HashSet<DiagnosticRule>,
     ) -> bool {
         file.contains(&rule) || self.suppressed_rules.contains(&rule)
+    }
+
+    pub fn convert_mode(&self, defaults: InstantiateDefaults) -> ConvertMode {
+        self.instantiate_options.convert.unwrap_or(defaults.convert)
+    }
+
+    pub fn is_recursive(&self, defaults: InstantiateDefaults) -> bool {
+        self.instantiate_options
+            .recursive
+            .unwrap_or(defaults.recursive)
     }
 
     /// Check if this HydraObject is marked as partial
@@ -364,6 +436,8 @@ pub struct ParsedContent {
     pub(crate) param_line_map: HashMap<u32, (usize, ParameterContext)>,
     /// File-wide diagnostic suppressions from header comments
     pub file_suppressions: HashSet<DiagnosticRule>,
+    /// File-wide `_convert_` and `_recursive_` directives from header comments
+    pub instantiate_directives: InstantiateDirectives,
 }
 
 /// Convert an LSP column (`Position::character`, UTF-16 units) into a UTF-8 byte offset
@@ -718,6 +792,69 @@ fn node_to_yaml_value(node: &MarkedYamlOwned, lines: &[&str], enclosing_line: u3
     }
 }
 
+/// Load the documents in `content`, as `MarkedYamlOwned::load_from_str` does, along with
+/// each untagged scalar as it is written, by the codepoint index it starts at.
+fn load_documents(
+    content: &str,
+) -> Result<(Vec<MarkedYamlOwned>, HashMap<usize, Scalar>), saphyr::ScanError> {
+    let mut loader = YamlLoader::default();
+    loader.early_parse(false);
+    Parser::new_from_iter(content.chars()).load(&mut loader, true)?;
+    let mut docs: Vec<MarkedYamlOwned> = loader.into_documents();
+    let mut scalars = HashMap::new();
+    for doc in &mut docs {
+        resolve_scalars(doc, &mut scalars);
+    }
+    Ok((docs, scalars))
+}
+
+/// Resolve each scalar below `node` into its YAML 1.2 value, recording its text and style in
+/// `scalars` first.
+///
+/// saphyr's own `parse_representation_recursive` drops a tagged node, so this walks the
+/// tree itself.
+fn resolve_scalars(node: &mut MarkedYamlOwned, scalars: &mut HashMap<usize, Scalar>) {
+    match &mut node.data {
+        YamlDataOwned::Representation(text, style, tag) => {
+            if tag.is_none() {
+                scalars
+                    .entry(node.span.start.index())
+                    .or_insert_with(|| Scalar {
+                        text: text.clone(),
+                        style: *style,
+                    });
+            }
+            node.data.parse_representation();
+        }
+        YamlDataOwned::Sequence(items) => {
+            for item in items {
+                resolve_scalars(item, scalars);
+            }
+        }
+        YamlDataOwned::Mapping(map) => {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(mut key, mut value)| {
+                    resolve_scalars(&mut key, scalars);
+                    resolve_scalars(&mut value, scalars);
+                    (key, value)
+                })
+                .collect();
+        }
+        YamlDataOwned::Tagged(_, inner) => resolve_scalars(inner, scalars),
+        YamlDataOwned::Value(_) | YamlDataOwned::Alias(_) | YamlDataOwned::BadValue => {}
+    }
+}
+
+/// The scalar `node` as it is written, or `None` for a collection or a tagged scalar.
+fn scalar_of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) -> Option<Scalar> {
+    // A collection has no position of its own, so its index would name another node.
+    let YamlDataOwned::Value(_) = node.data else {
+        return None;
+    };
+    scalars.get(&node.span.start.index()).cloned()
+}
+
 #[derive(Debug)]
 pub struct YamlParser;
 
@@ -725,13 +862,14 @@ impl YamlParser {
     /// Parse YAML content and extract all `_target_` references with their parameters
     /// Returns a vector of `TargetInfo` and a line-to-index lookup map
     pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
-        let docs = MarkedYamlOwned::load_from_str(content)?;
+        let (docs, scalars) = load_documents(content)?;
         if content.trim().is_empty() {
             return Ok(ParsedContent {
                 hydra_objects: Vec::new(),
                 target_line_map: HashMap::new(),
                 param_line_map: HashMap::new(),
                 file_suppressions: HashSet::new(),
+                instantiate_directives: InstantiateDirectives::default(),
             });
         }
 
@@ -744,10 +882,22 @@ impl YamlParser {
         let lines: Vec<&str> = content.lines().collect();
 
         let mut hydra_objects = Vec::new();
-        Self::extract_hydra_objects(&docs[0], &lines, &mut hydra_objects);
+        Self::extract_hydra_objects(
+            &docs[0],
+            &lines,
+            &scalars,
+            InstantiateOptions::default(),
+            &mut hydra_objects,
+        );
 
-        // Parse file-wide suppressions from header comments before any YAML content
-        let file_suppressions = Self::get_filewide_suppressions(content);
+        let HeaderDirectives {
+            suppressions: file_suppressions,
+            instantiate: instantiate_directives,
+        } = header_directives(content);
+        let file_options = instantiate_directives.options();
+        for hydra_object in &mut hydra_objects {
+            hydra_object.instantiate_options = hydra_object.instantiate_options.or(file_options);
+        }
 
         // Build line-to-index and param-line-to-index lookup maps
         let mut target_line_map = HashMap::new();
@@ -765,6 +915,7 @@ impl YamlParser {
             target_line_map,
             param_line_map,
             file_suppressions,
+            instantiate_directives,
         })
     }
 
@@ -869,49 +1020,6 @@ impl YamlParser {
         }
     }
 
-    /// Parse a `# hydrust: ignore[...]` comment, returning the set of rules.
-    fn parse_ignore_comment(text: &str) -> Option<HashSet<DiagnosticRule>> {
-        let trimmed = text.trim();
-        let rest = trimmed.strip_prefix("# hydrust: ignore[")?;
-        let rest = rest.strip_suffix(']')?;
-        let mut rules = HashSet::new();
-        for part in rest.split(',') {
-            let code = part.trim();
-            if let Some(rule) = DiagnosticRule::from_code(code) {
-                rules.insert(rule);
-            }
-        }
-        if rules.is_empty() { None } else { Some(rules) }
-    }
-
-    /// Extract an inline ignore directive from a line that contains YAML content
-    /// followed by a `# hydrust: ignore[...]` comment.
-    fn extract_inline_ignore(line: &str) -> Option<HashSet<DiagnosticRule>> {
-        let idx = line.find("# hydrust: ignore[")?;
-        let comment_part = &line[idx..];
-        Self::parse_ignore_comment(comment_part)
-    }
-
-    fn get_filewide_suppressions(content: &str) -> HashSet<DiagnosticRule> {
-        let mut file_wide = HashSet::new();
-
-        // Header = leading blanks + comment lines. Stop once we see real YAML content.
-        for line in content.lines() {
-            let trimmed = line.trim_start();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.starts_with('#') {
-                if let Some(rules) = Self::parse_ignore_comment(trimmed) {
-                    file_wide.extend(rules);
-                }
-                continue;
-            }
-            break;
-        }
-        file_wide
-    }
-
     /// Attach suppression comments from raw content to the parsed targets and parameters.
     /// This is necessary because saphyr's MarkedYamlOwned does not preserve comments, so we need to
     /// map line numbers back to the original content to find any inline suppression comments.
@@ -930,9 +1038,11 @@ impl YamlParser {
 
         for (line_num, line) in content.lines().enumerate() {
             let line_num = line_num as u32;
-            if (line_map.contains_key(&line_num) || line_to_parameters.contains_key(&line_num))
-                && let Some(rules) = Self::extract_inline_ignore(line)
-            {
+            if !(line_map.contains_key(&line_num) || line_to_parameters.contains_key(&line_num)) {
+                continue;
+            }
+            let rules = inline_suppressions(line);
+            if !rules.is_empty() {
                 if let Some(&ti) = line_map.get(&line_num) {
                     hydra_objects[ti].suppressed_rules.extend(rules);
                 } else if let Some(&(ti, pi)) = line_to_parameters.get(&line_num) {
@@ -1068,6 +1178,7 @@ impl YamlParser {
     fn extract_args_keyword(
         map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
         lines: &[&str],
+        scalars: &HashMap<usize, Scalar>,
     ) -> Option<(HydraParameter<Option<InlineArgsText>>, Vec<Parameter>)> {
         let (key_node, val_node) = find_entry(map, ARGS_KEY)?;
         let span = entry_span(key_node, val_node, lines);
@@ -1083,6 +1194,8 @@ impl YamlParser {
                     Parameter {
                         kind: ArgKind::Positional,
                         value: node_to_yaml_value(item, lines, arg_line),
+                        scalar: scalar_of(item, scalars),
+                        child: None,
                         line: arg_line,
                         value_start: arg_value_start,
                         value_end: arg_value_end,
@@ -1118,13 +1231,18 @@ impl YamlParser {
 
     /// Recursively extract all `_target_` references and their parameters
     /// from a marked YAML node
+    ///
+    /// `options` are the `_convert_` and `_recursive_` that `node` inherits from its ancestors.
     fn extract_hydra_objects(
         node: &MarkedYamlOwned,
         lines: &[&str],
+        scalars: &HashMap<usize, Scalar>,
+        options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
     ) {
         if node.data.contains_mapping_key(TARGET_KEY) {
             let map = node.data.as_mapping().expect("Expected a mapping node");
+            let options = options.with_keys_of(map);
             let (key_node, value_node) =
                 find_entry(map, TARGET_KEY).expect("Expected _target_ key");
 
@@ -1138,7 +1256,7 @@ impl YamlParser {
                 |node| node.data.as_str()?.parse::<ConvertMode>().ok(),
                 ConvertMode::None,
             );
-            let args_result = Self::extract_args_keyword(map, lines);
+            let args_result = Self::extract_args_keyword(map, lines, scalars);
 
             if let Some(target_str) = value_node.data.as_str() {
                 let span = entry_span(key_node, value_node, lines);
@@ -1169,22 +1287,25 @@ impl YamlParser {
                     recursive,
                     convert,
                     args,
+                    instantiate_options: options,
                 });
 
                 // Extract keyword parameters from all other keys in this mapping
-                let mut parameters = Self::extract_parameters(map, lines, hydra_objects);
+                let mut parameters =
+                    Self::extract_parameters(map, lines, scalars, options, hydra_objects);
                 // Add positional parameters from _args_
                 parameters.extend(positional_params);
                 hydra_objects[obj_index].parameters = parameters;
             }
         } else if let Some(map) = node.data.as_mapping() {
             // No _target_ found, recursively process nested mappings
+            let options = options.with_keys_of(map);
             for (_key, val) in map {
-                Self::extract_hydra_objects(val, lines, hydra_objects);
+                Self::extract_hydra_objects(val, lines, scalars, options, hydra_objects);
             }
         } else if let Some(seq) = node.data.as_sequence() {
             for item in seq {
-                Self::extract_hydra_objects(item, lines, hydra_objects);
+                Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects);
             }
         }
     }
@@ -1213,6 +1334,8 @@ impl YamlParser {
     fn extract_parameters(
         map_entries: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
         lines: &[&str],
+        scalars: &HashMap<usize, Scalar>,
+        options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
     ) -> Vec<Parameter> {
         let mut parameters = Vec::new();
@@ -1221,8 +1344,13 @@ impl YamlParser {
             if let Some(key_str) = key_node.data.as_str()
                 && !HYDRA_KEYWORDS.contains(&key_str)
             {
-                // Recursively check for nested targets
-                Self::extract_hydra_objects(val_node, lines, hydra_objects);
+                // Recursively check for nested targets. A `_target_` mapping is pushed
+                // first, ahead of the nodes nested in it.
+                let child = hydra_objects.len();
+                Self::extract_hydra_objects(val_node, lines, scalars, options, hydra_objects);
+                let child = (val_node.data.contains_mapping_key(TARGET_KEY)
+                    && hydra_objects.len() > child)
+                    .then_some(child);
 
                 let span = entry_span(key_node, val_node, lines);
                 parameters.push(Parameter {
@@ -1231,6 +1359,8 @@ impl YamlParser {
                         key_start: span.key_start,
                     },
                     value: node_to_yaml_value(val_node, lines, span.line),
+                    scalar: scalar_of(val_node, scalars),
+                    child,
                     line: span.line,
                     value_start: span.value_start,
                     value_end: span.value_end,
@@ -1633,6 +1763,7 @@ pub enum CompletionContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use saphyr::ScalarStyle;
 
     fn positional(index: u32, num_args: u32, keyword_keys: &[&str]) -> ResolvedParameterContext {
         ResolvedParameterContext::Positional {
@@ -3997,5 +4128,228 @@ model:
             positional(0, 2, &[]),
             "cursor before the first comma is positional arg 0 of 2"
         );
+    }
+
+    /// The parameters of the first node, by key or `_args_` index.
+    fn first_parameters(content: &str) -> Vec<Parameter> {
+        YamlParser::parse(content).unwrap().hydra_objects[0]
+            .parameters
+            .clone()
+    }
+
+    #[test]
+    fn test_parameters_keep_scalars_as_written() {
+        let parameters = first_parameters(
+            "\
+anchors:
+  a: &n 017
+m:
+  _target_: pkg.f
+  plain: 017
+  double: \"yes\"
+  single: 'on'
+  block: |-
+    yes
+  alias: *n
+  tagged: !!str 12
+  empty:
+  list: [1]
+  _args_: [0o17, 'x']
+",
+        );
+        let scalar = |text: &str, style| {
+            Some(Scalar {
+                text: text.to_string(),
+                style,
+            })
+        };
+        let scalars: Vec<_> = parameters.iter().map(|p| p.scalar.clone()).collect();
+        assert_eq!(
+            scalars,
+            [
+                scalar("017", ScalarStyle::Plain),
+                scalar("yes", ScalarStyle::DoubleQuoted),
+                scalar("on", ScalarStyle::SingleQuoted),
+                scalar("yes", ScalarStyle::Literal),
+                scalar("017", ScalarStyle::Plain),
+                None,
+                scalar("~", ScalarStyle::Plain),
+                None,
+                scalar("0o17", ScalarStyle::Plain),
+                scalar("x", ScalarStyle::SingleQuoted),
+            ]
+        );
+        // The values the existing rules read are still typed by YAML 1.2.
+        assert_eq!(parameters[0].value, YamlValue::Integer(17));
+        assert_eq!(parameters[5].value, YamlValue::String("12".to_string()));
+        assert_eq!(parameters[8].value, YamlValue::Integer(15));
+    }
+
+    #[test]
+    fn test_tagged_collection_is_kept() {
+        let parameters = first_parameters("m:\n  _target_: pkg.f\n  xs: !custom [1, 2]\n");
+        assert_eq!(parameters.len(), 1);
+        assert_eq!(parameters[0].scalar, None);
+    }
+
+    #[test]
+    fn test_parameter_links_nested_target() {
+        let parsed = YamlParser::parse(
+            "\
+m:
+  _target_: pkg.Outer
+  inner:
+    _target_: pkg.Inner
+    deep:
+      _target_: pkg.Deep
+  plain:
+    a: 1
+  listed:
+    - _target_: pkg.Listed
+  bad:
+    _target_: 3
+",
+        )
+        .unwrap();
+        let targets: Vec<_> = parsed
+            .hydra_objects
+            .iter()
+            .map(|object| object.target.value.as_str())
+            .collect();
+        assert_eq!(
+            targets,
+            ["pkg.Outer", "pkg.Inner", "pkg.Deep", "pkg.Listed"]
+        );
+        let children: Vec<_> = parsed.hydra_objects[0]
+            .parameters
+            .iter()
+            .map(|p| p.child)
+            .collect();
+        assert_eq!(children, [Some(1), None, None, None]);
+        assert_eq!(parsed.hydra_objects[1].parameters[0].child, Some(2));
+    }
+
+    /// `(target, convert, recursive)` for each node of `content`.
+    fn instantiate_options(content: &str) -> Vec<(String, Option<ConvertMode>, Option<bool>)> {
+        YamlParser::parse(content)
+            .unwrap()
+            .hydra_objects
+            .into_iter()
+            .map(|object| {
+                (
+                    object.target.value,
+                    object.instantiate_options.convert,
+                    object.instantiate_options.recursive,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_modes_are_inherited_from_the_nearest_ancestor() {
+        let content = "\
+root:
+  _convert_: all
+  a:
+    _target_: pkg.A
+    _recursive_: false
+    b:
+      _target_: pkg.B
+      _convert_: partial
+      c:
+        _target_: pkg.C
+    d:
+      - _target_: pkg.D
+        _convert_: bogus
+other:
+  _target_: pkg.E
+";
+        let entry = |target: &str, convert, recursive| (target.to_string(), convert, recursive);
+        assert_eq!(
+            instantiate_options(content),
+            [
+                entry("pkg.A", Some(ConvertMode::All), Some(false)),
+                entry("pkg.B", Some(ConvertMode::Partial), Some(false)),
+                entry("pkg.C", Some(ConvertMode::Partial), Some(false)),
+                // An invalid `_convert_` is reported on its own; the node inherits.
+                entry("pkg.D", Some(ConvertMode::All), Some(false)),
+                entry("pkg.E", None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_instantiate_directives_apply_below_the_yaml() {
+        let content = "\
+# @package _global_
+# hydrust: convert[object]
+# hydrust: recursive[false]
+a:
+  _target_: pkg.A
+b:
+  _target_: pkg.B
+  _convert_: none
+  _recursive_: true
+";
+        let parsed = YamlParser::parse(content).unwrap();
+        let convert = parsed.instantiate_directives.convert.as_ref().unwrap();
+        assert_eq!(
+            (convert.value, convert.invalid, convert.line),
+            (ConvertMode::Object, false, 1)
+        );
+        assert_eq!(
+            (convert.key_start, convert.value_start, convert.value_end),
+            (11, 19, 25)
+        );
+        let entry = |target: &str, convert, recursive| (target.to_string(), convert, recursive);
+        assert_eq!(
+            instantiate_options(content),
+            [
+                entry("pkg.A", Some(ConvertMode::Object), Some(false)),
+                entry("pkg.B", Some(ConvertMode::None), Some(true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_invalid_instantiate_directives() {
+        let content = "\
+# hydrust: convert[everything]
+# hydrust: recursive[yes]
+a:
+  _target_: pkg.A
+# hydrust: convert[all]
+";
+        let parsed = YamlParser::parse(content).unwrap();
+        let directives = &parsed.instantiate_directives;
+        let convert = directives.convert.as_ref().unwrap();
+        assert!(convert.invalid);
+        assert_eq!(
+            (convert.line, convert.value_start, convert.value_end),
+            (0, 19, 29)
+        );
+        assert!(directives.recursive.as_ref().unwrap().invalid);
+        // Invalid directives, and one below the header, set nothing.
+        assert_eq!(
+            parsed.hydra_objects[0].instantiate_options,
+            InstantiateOptions::default()
+        );
+    }
+
+    #[test]
+    fn test_effective_modes_fall_back_to_defaults() {
+        let parsed = YamlParser::parse("a:\n  _target_: pkg.A\n").unwrap();
+        let object = &parsed.hydra_objects[0];
+        assert_eq!(
+            object.convert_mode(InstantiateDefaults::default()),
+            ConvertMode::None
+        );
+        assert!(object.is_recursive(InstantiateDefaults::default()));
+        let defaults = InstantiateDefaults {
+            convert: ConvertMode::All,
+            recursive: false,
+        };
+        assert_eq!(object.convert_mode(defaults), ConvertMode::All);
+        assert!(!object.is_recursive(defaults));
     }
 }

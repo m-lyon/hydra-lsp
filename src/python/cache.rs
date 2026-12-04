@@ -104,6 +104,31 @@ pub struct ResolvedDefinition {
     pub source: Option<SourceDefinition>,
     pub module_name: String,
     pub symbol_name: String,
+    pub target_path: TargetPath,
+}
+
+/// A `_target_` split into its module and attribute path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetPath {
+    pub module: String,
+    pub attributes: Vec<String>,
+}
+
+impl TargetPath {
+    /// Split `target` so that its first `module_end` dotted parts are the
+    /// module and the rest are the attributes.
+    ///
+    /// Panics if `module_end` is greater than the number of dotted parts.
+    pub fn split(target: &str, module_end: usize) -> Self {
+        let parts: Vec<&str> = target.split('.').collect();
+        Self {
+            module: parts[..module_end].join("."),
+            attributes: parts[module_end..]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
