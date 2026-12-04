@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use super::{ConvertMode, EntrySpan, HydraModes, HydraParameter, utf16_len};
+use super::{ConvertMode, EntrySpan, HydraParameter, InstantiateOptions, utf16_len};
 use crate::rules::DiagnosticRule;
 
 const IGNORE: &str = "ignore";
@@ -16,18 +16,18 @@ const IGNORE: &str = "ignore";
 /// header comments. The key range of each is the directive's name, the value range the text
 /// between its brackets.
 #[derive(Debug, Clone, Default)]
-pub struct ModeDirectives {
+pub struct InstantiateDirectives {
     pub convert: Option<HydraParameter<ConvertMode>>,
     pub recursive: Option<HydraParameter<bool>>,
 }
 
-impl ModeDirectives {
+impl InstantiateDirectives {
     pub const CONVERT: &str = "convert";
     pub const RECURSIVE: &str = "recursive";
 
-    /// The modes the valid directives set.
-    pub(super) fn modes(&self) -> HydraModes {
-        HydraModes {
+    /// The options the valid directives set.
+    pub(super) fn options(&self) -> InstantiateOptions {
+        InstantiateOptions {
             convert: self
                 .convert
                 .as_ref()
@@ -46,7 +46,7 @@ impl ModeDirectives {
 #[derive(Debug, Default)]
 pub(super) struct HeaderDirectives {
     pub(super) suppressions: HashSet<DiagnosticRule>,
-    pub(super) modes: ModeDirectives,
+    pub(super) instantiate: InstantiateDirectives,
 }
 
 pub(super) fn header_directives(content: &str) -> HeaderDirectives {
@@ -55,15 +55,15 @@ pub(super) fn header_directives(content: &str) -> HeaderDirectives {
         for directive in directives(line) {
             match directive.name {
                 IGNORE => header.suppressions.extend(ignored_rules(directive.value)),
-                ModeDirectives::CONVERT => {
-                    header.modes.convert = Some(directive.parameter(
+                InstantiateDirectives::CONVERT => {
+                    header.instantiate.convert = Some(directive.parameter(
                         line_number,
                         |value| value.parse().ok(),
                         ConvertMode::None,
                     ));
                 }
-                ModeDirectives::RECURSIVE => {
-                    header.modes.recursive =
+                InstantiateDirectives::RECURSIVE => {
+                    header.instantiate.recursive =
                         Some(directive.parameter(line_number, parse_bool, true));
                 }
                 _ => {}
@@ -273,10 +273,10 @@ mod tests {
             header.suppressions,
             HashSet::from([DiagnosticRule::MissingArgument])
         );
-        let convert = header.modes.convert.unwrap();
+        let convert = header.instantiate.convert.unwrap();
         assert_eq!((convert.value, convert.invalid), (ConvertMode::All, false));
         assert_eq!((convert.key_start, convert.value_start), (11, 19));
-        let recursive = header.modes.recursive.unwrap();
+        let recursive = header.instantiate.recursive.unwrap();
         assert_eq!((recursive.value, recursive.invalid), (false, false));
         assert_eq!((recursive.key_start, recursive.value_start), (25, 35));
     }
@@ -285,11 +285,11 @@ mod tests {
     fn test_header_stops_at_yaml_content() {
         let header = header_directives("a: 1\n# hydrust: convert[all], ignore[missing-argument]\n");
         assert!(header.suppressions.is_empty());
-        assert!(header.modes.convert.is_none());
+        assert!(header.instantiate.convert.is_none());
     }
 
     #[test]
-    fn test_inline_suppressions_ignore_mode_directives() {
+    fn test_inline_suppressions_ignore_instantiate_directives() {
         assert_eq!(
             inline_suppressions("  x: 1  # hydrust: convert[all], ignore[unknown-argument]"),
             HashSet::from([DiagnosticRule::UnknownArgument])

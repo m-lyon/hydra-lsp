@@ -847,15 +847,15 @@ fn test_check_reports_invalid_argument_types() {
 }
 
 #[test]
-fn test_check_default_convert_and_recursive() {
-    let result = check_types(&["--default-convert", "all"]);
+fn test_check_convert_and_recursive() {
+    let result = check_types(&["--convert", "all"]);
     assert!(
         !result.stdout.contains("ListConfig"),
         "got: {}",
         result.stdout
     );
 
-    let result = check_types(&["--default-recursive", "false"]);
+    let result = check_types(&["--recursive", "false"]);
     assert!(
         result.stdout.contains(
             "Invalid value for 'encoder' of 'train': expected 'Encoder', found 'DictConfig'"
@@ -864,7 +864,7 @@ fn test_check_default_convert_and_recursive() {
         result.stdout
     );
 
-    let result = check_types(&["--default-convert", "everything"]);
+    let result = check_types(&["--convert", "everything"]);
     assert_eq!(result.code, 2, "clap rejects an invalid value");
     assert!(
         result.stderr.contains("none, partial, all, object"),

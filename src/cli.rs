@@ -22,7 +22,7 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
 use hydrust::{
-    ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, HydraDefaults, PythonConfig,
+    ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, InstantiateDefaults, PythonConfig,
     ResolveError, YamlParser, call_checks, parsed_yaml, render_params, validate_document,
 };
 
@@ -114,12 +114,12 @@ struct CheckCommand {
         default_value = "none",
         value_parser = clap::builder::PossibleValuesParser::new(ConvertMode::variants()),
     )]
-    default_convert: String,
+    convert: String,
 
     /// Apply a default `_recursive_` value. Hydra nodes with an inline `_recursive_`,
     /// or a file-wide directive take precedence over this default.
     #[arg(long, value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set)]
-    default_recursive: bool,
+    recursive: bool,
 }
 
 struct OptionalPath<'a>(Option<&'a PathBuf>);
@@ -144,8 +144,8 @@ impl fmt::Debug for CheckCommand {
             .field("format", &self.format)
             .field("trace_resolution", &self.trace_resolution)
             .field("disable_rules", &self.disable_rules)
-            .field("default_convert", &self.default_convert)
-            .field("default_recursive", &self.default_recursive)
+            .field("convert", &self.convert)
+            .field("recursive", &self.recursive)
             .finish()
     }
 }
@@ -299,9 +299,9 @@ fn run(args: &CheckCommand) -> anyhow::Result<i32> {
     }
 
     let disabled_rules = parse_disabled_rules(&args.disable_rules);
-    let defaults = HydraDefaults {
-        convert: args.default_convert.parse().expect("validated by clap"),
-        recursive: args.default_recursive,
+    let defaults = InstantiateDefaults {
+        convert: args.convert.parse().expect("validated by clap"),
+        recursive: args.recursive,
     };
 
     let db_root = workspace_root.to_str().unwrap_or(".");
@@ -575,7 +575,7 @@ fn check_target(
     db: &HydraDatabase,
     python_config: PythonConfig,
     disabled_rules: &HashSet<DiagnosticRule>,
-    defaults: HydraDefaults,
+    defaults: InstantiateDefaults,
 ) -> CheckOutcome {
     let file_path = &target.path;
     debug!("Checking file: {}", target.display);

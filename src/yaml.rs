@@ -11,7 +11,7 @@ use crate::rules::DiagnosticRule;
 mod comments;
 mod scalar;
 
-pub use comments::ModeDirectives;
+pub use comments::InstantiateDirectives;
 use comments::{HeaderDirectives, header_directives, inline_suppressions};
 pub use scalar::{ConfigScalar, Scalar};
 
@@ -168,20 +168,17 @@ impl std::str::FromStr for ConvertMode {
     }
 }
 
-/// The `_convert_` and `_recursive_` a node takes from its own keys, from the nearest
-/// ancestor mapping that sets them, or else from the file's `# hydrust:` directives. Hydra
-/// passes both down to every node it instantiates below the one that sets them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct HydraModes {
+pub struct InstantiateOptions {
     pub convert: Option<ConvertMode>,
     pub recursive: Option<bool>,
 }
 
-impl HydraModes {
-    /// These modes, overridden by the valid `_convert_` and `_recursive_` keys of `map`.
+impl InstantiateOptions {
+    /// These options, overridden by the valid `_convert_` and `_recursive_` keys of `map`.
     fn with_keys_of(self, map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>) -> Self {
         let value = |key| find_entry(map, key).map(|(_, value)| value);
-        HydraModes {
+        InstantiateOptions {
             convert: value(CONVERT_KEY).and_then(convert_value).or(self.convert),
             recursive: value(RECURSIVE_KEY)
                 .and_then(|value| value.data.as_bool())
@@ -189,27 +186,24 @@ impl HydraModes {
         }
     }
 
-    /// Each mode that is unset here, taken from `fallback`.
-    fn or(self, fallback: HydraModes) -> Self {
-        HydraModes {
+    /// Each option that is unset here, taken from `fallback`.
+    fn or(self, fallback: InstantiateOptions) -> Self {
+        InstantiateOptions {
             convert: self.convert.or(fallback.convert),
             recursive: self.recursive.or(fallback.recursive),
         }
     }
 }
 
-/// The `_convert_` and `_recursive_` of a node that neither the YAML nor the file's
-/// directives set: the `defaultConvert` and `defaultRecursive` settings, which default to
-/// Hydra's own `none` and `true`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HydraDefaults {
+pub struct InstantiateDefaults {
     pub convert: ConvertMode,
     pub recursive: bool,
 }
 
-impl Default for HydraDefaults {
+impl Default for InstantiateDefaults {
     fn default() -> Self {
-        HydraDefaults {
+        InstantiateDefaults {
             convert: ConvertMode::None,
             recursive: true,
         }
@@ -284,10 +278,10 @@ pub enum ArgKind {
 pub struct Parameter {
     pub kind: ArgKind,
     pub value: YamlValue,
-    /// The value as written, when it is an untagged scalar.
+    /// Original scalar value from the YAML, if it was a scalar.
     pub scalar: Option<Scalar>,
-    /// The index in [`ParsedContent::hydra_objects`] of the node this value instantiates,
-    /// when it is a mapping with a `_target_`.
+    /// When this parameter is a `_target_` mapping, `child` is the index in the
+    /// `hydra_objects` vector of the corresponding `HydraObject`.
     pub child: Option<usize>,
     pub line: u32,
     pub value_start: u32,
@@ -365,9 +359,8 @@ pub struct HydraObject {
     /// The value is `Some(InlineArgsText)` for inline flow sequences,
     /// `None` for block sequences or invalid values.
     pub args: Option<HydraParameter<Option<InlineArgsText>>>,
-    /// The `_convert_` and `_recursive_` Hydra applies to this node's arguments, where the
-    /// file sets them.
-    pub modes: HydraModes,
+    /// The `_convert_` and `_recursive_` Hydra applies to this node's arguments
+    pub instantiate_options: InstantiateOptions,
 }
 
 impl HydraObject {
@@ -393,15 +386,14 @@ impl HydraObject {
         file.contains(&rule) || self.suppressed_rules.contains(&rule)
     }
 
-    /// The `_convert_` Hydra applies to this node's arguments.
-    pub fn convert_mode(&self, defaults: HydraDefaults) -> ConvertMode {
-        self.modes.convert.unwrap_or(defaults.convert)
+    pub fn convert_mode(&self, defaults: InstantiateDefaults) -> ConvertMode {
+        self.instantiate_options.convert.unwrap_or(defaults.convert)
     }
 
-    /// Whether Hydra instantiates the `_target_` mappings among this node's arguments
-    /// (`_recursive_`).
-    pub fn is_recursive(&self, defaults: HydraDefaults) -> bool {
-        self.modes.recursive.unwrap_or(defaults.recursive)
+    pub fn is_recursive(&self, defaults: InstantiateDefaults) -> bool {
+        self.instantiate_options
+            .recursive
+            .unwrap_or(defaults.recursive)
     }
 
     /// Check if this HydraObject is marked as partial
@@ -445,7 +437,7 @@ pub struct ParsedContent {
     /// File-wide diagnostic suppressions from header comments
     pub file_suppressions: HashSet<DiagnosticRule>,
     /// File-wide `_convert_` and `_recursive_` directives from header comments
-    pub mode_directives: ModeDirectives,
+    pub instantiate_directives: InstantiateDirectives,
 }
 
 /// Convert an LSP column (`Position::character`, UTF-16 units) into a UTF-8 byte offset
@@ -877,7 +869,7 @@ impl YamlParser {
                 target_line_map: HashMap::new(),
                 param_line_map: HashMap::new(),
                 file_suppressions: HashSet::new(),
-                mode_directives: ModeDirectives::default(),
+                instantiate_directives: InstantiateDirectives::default(),
             });
         }
 
@@ -894,17 +886,17 @@ impl YamlParser {
             &docs[0],
             &lines,
             &scalars,
-            HydraModes::default(),
+            InstantiateOptions::default(),
             &mut hydra_objects,
         );
 
         let HeaderDirectives {
             suppressions: file_suppressions,
-            modes: mode_directives,
+            instantiate: instantiate_directives,
         } = header_directives(content);
-        let file_modes = mode_directives.modes();
+        let file_options = instantiate_directives.options();
         for hydra_object in &mut hydra_objects {
-            hydra_object.modes = hydra_object.modes.or(file_modes);
+            hydra_object.instantiate_options = hydra_object.instantiate_options.or(file_options);
         }
 
         // Build line-to-index and param-line-to-index lookup maps
@@ -923,7 +915,7 @@ impl YamlParser {
             target_line_map,
             param_line_map,
             file_suppressions,
-            mode_directives,
+            instantiate_directives,
         })
     }
 
@@ -1240,17 +1232,17 @@ impl YamlParser {
     /// Recursively extract all `_target_` references and their parameters
     /// from a marked YAML node
     ///
-    /// `modes` are the `_convert_` and `_recursive_` that `node` inherits from its ancestors.
+    /// `options` are the `_convert_` and `_recursive_` that `node` inherits from its ancestors.
     fn extract_hydra_objects(
         node: &MarkedYamlOwned,
         lines: &[&str],
         scalars: &HashMap<usize, Scalar>,
-        modes: HydraModes,
+        options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
     ) {
         if node.data.contains_mapping_key(TARGET_KEY) {
             let map = node.data.as_mapping().expect("Expected a mapping node");
-            let modes = modes.with_keys_of(map);
+            let options = options.with_keys_of(map);
             let (key_node, value_node) =
                 find_entry(map, TARGET_KEY).expect("Expected _target_ key");
 
@@ -1295,25 +1287,25 @@ impl YamlParser {
                     recursive,
                     convert,
                     args,
-                    modes,
+                    instantiate_options: options,
                 });
 
                 // Extract keyword parameters from all other keys in this mapping
                 let mut parameters =
-                    Self::extract_parameters(map, lines, scalars, modes, hydra_objects);
+                    Self::extract_parameters(map, lines, scalars, options, hydra_objects);
                 // Add positional parameters from _args_
                 parameters.extend(positional_params);
                 hydra_objects[obj_index].parameters = parameters;
             }
         } else if let Some(map) = node.data.as_mapping() {
             // No _target_ found, recursively process nested mappings
-            let modes = modes.with_keys_of(map);
+            let options = options.with_keys_of(map);
             for (_key, val) in map {
-                Self::extract_hydra_objects(val, lines, scalars, modes, hydra_objects);
+                Self::extract_hydra_objects(val, lines, scalars, options, hydra_objects);
             }
         } else if let Some(seq) = node.data.as_sequence() {
             for item in seq {
-                Self::extract_hydra_objects(item, lines, scalars, modes, hydra_objects);
+                Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects);
             }
         }
     }
@@ -1343,7 +1335,7 @@ impl YamlParser {
         map_entries: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
         lines: &[&str],
         scalars: &HashMap<usize, Scalar>,
-        modes: HydraModes,
+        options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
     ) -> Vec<Parameter> {
         let mut parameters = Vec::new();
@@ -1355,7 +1347,7 @@ impl YamlParser {
                 // Recursively check for nested targets. A `_target_` mapping is pushed
                 // first, ahead of the nodes nested in it.
                 let child = hydra_objects.len();
-                Self::extract_hydra_objects(val_node, lines, scalars, modes, hydra_objects);
+                Self::extract_hydra_objects(val_node, lines, scalars, options, hydra_objects);
                 let child = (val_node.data.contains_mapping_key(TARGET_KEY)
                     && hydra_objects.len() > child)
                     .then_some(child);
@@ -4238,7 +4230,7 @@ m:
     }
 
     /// `(target, convert, recursive)` for each node of `content`.
-    fn modes(content: &str) -> Vec<(String, Option<ConvertMode>, Option<bool>)> {
+    fn instantiate_options(content: &str) -> Vec<(String, Option<ConvertMode>, Option<bool>)> {
         YamlParser::parse(content)
             .unwrap()
             .hydra_objects
@@ -4246,8 +4238,8 @@ m:
             .map(|object| {
                 (
                     object.target.value,
-                    object.modes.convert,
-                    object.modes.recursive,
+                    object.instantiate_options.convert,
+                    object.instantiate_options.recursive,
                 )
             })
             .collect()
@@ -4274,7 +4266,7 @@ other:
 ";
         let entry = |target: &str, convert, recursive| (target.to_string(), convert, recursive);
         assert_eq!(
-            modes(content),
+            instantiate_options(content),
             [
                 entry("pkg.A", Some(ConvertMode::All), Some(false)),
                 entry("pkg.B", Some(ConvertMode::Partial), Some(false)),
@@ -4287,7 +4279,7 @@ other:
     }
 
     #[test]
-    fn test_mode_directives_apply_below_the_yaml() {
+    fn test_instantiate_directives_apply_below_the_yaml() {
         let content = "\
 # @package _global_
 # hydrust: convert[object]
@@ -4300,7 +4292,7 @@ b:
   _recursive_: true
 ";
         let parsed = YamlParser::parse(content).unwrap();
-        let convert = parsed.mode_directives.convert.as_ref().unwrap();
+        let convert = parsed.instantiate_directives.convert.as_ref().unwrap();
         assert_eq!(
             (convert.value, convert.invalid, convert.line),
             (ConvertMode::Object, false, 1)
@@ -4311,7 +4303,7 @@ b:
         );
         let entry = |target: &str, convert, recursive| (target.to_string(), convert, recursive);
         assert_eq!(
-            modes(content),
+            instantiate_options(content),
             [
                 entry("pkg.A", Some(ConvertMode::Object), Some(false)),
                 entry("pkg.B", Some(ConvertMode::None), Some(true)),
@@ -4320,7 +4312,7 @@ b:
     }
 
     #[test]
-    fn test_invalid_mode_directives() {
+    fn test_invalid_instantiate_directives() {
         let content = "\
 # hydrust: convert[everything]
 # hydrust: recursive[yes]
@@ -4329,7 +4321,7 @@ a:
 # hydrust: convert[all]
 ";
         let parsed = YamlParser::parse(content).unwrap();
-        let directives = &parsed.mode_directives;
+        let directives = &parsed.instantiate_directives;
         let convert = directives.convert.as_ref().unwrap();
         assert!(convert.invalid);
         assert_eq!(
@@ -4338,7 +4330,10 @@ a:
         );
         assert!(directives.recursive.as_ref().unwrap().invalid);
         // Invalid directives, and one below the header, set nothing.
-        assert_eq!(parsed.hydra_objects[0].modes, HydraModes::default());
+        assert_eq!(
+            parsed.hydra_objects[0].instantiate_options,
+            InstantiateOptions::default()
+        );
     }
 
     #[test]
@@ -4346,11 +4341,11 @@ a:
         let parsed = YamlParser::parse("a:\n  _target_: pkg.A\n").unwrap();
         let object = &parsed.hydra_objects[0];
         assert_eq!(
-            object.convert_mode(HydraDefaults::default()),
+            object.convert_mode(InstantiateDefaults::default()),
             ConvertMode::None
         );
-        assert!(object.is_recursive(HydraDefaults::default()));
-        let defaults = HydraDefaults {
+        assert!(object.is_recursive(InstantiateDefaults::default()));
+        let defaults = InstantiateDefaults {
             convert: ConvertMode::All,
             recursive: false,
         };

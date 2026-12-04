@@ -10,7 +10,7 @@ use ty_python_semantic::types::Type;
 
 use super::cache::{PythonConfig, TargetString, program, resolved_definition};
 use super::value_type::{ContainerTypes, parameter_type};
-use crate::yaml::{HydraDefaults, HydraObject};
+use crate::yaml::{HydraObject, InstantiateDefaults};
 use crate::yaml_cache::{DocumentInput, parsed_yaml};
 
 pub use super::value_type::ConfigContainer;
@@ -20,7 +20,6 @@ pub use super::value_type::ConfigContainer;
 pub struct ArgumentTypeMismatch {
     /// The index of the argument in `HydraObject::parameters`.
     pub argument: usize,
-    /// The name of the parameter it binds to, if it has one.
     pub parameter: Option<String>,
     pub expected: String,
     pub found: String,
@@ -32,10 +31,8 @@ pub struct ArgumentTypeMismatch {
 /// The result of type-checking one node's call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetCallCheck {
-    /// The callable as the target names it, such as `Model` or `Model.create`.
     pub callable: String,
     pub mismatches: Vec<ArgumentTypeMismatch>,
-    /// Whether ty found no overload of the callable that accepts the argument types.
     pub no_matching_overload: bool,
 }
 
@@ -72,7 +69,7 @@ pub fn call_checks(
     db: &dyn ty_python_semantic::Db,
     input: DocumentInput,
     config: PythonConfig,
-    defaults: HydraDefaults,
+    defaults: InstantiateDefaults,
 ) -> DocumentCallChecks {
     debug!("call_checks: executing (cache miss)");
     let parsed = parsed_yaml(db, input);
@@ -246,7 +243,7 @@ def configure(model: DictConfig, options: dict[str, int] | None = None) -> None:
     fn check(
         (db, config): &(HydraDatabase, PythonConfig),
         yaml: &str,
-        defaults: HydraDefaults,
+        defaults: InstantiateDefaults,
     ) -> Vec<String> {
         let input = DocumentInput::new(db, yaml.to_string(), 0);
         let checks = call_checks(db, input, *config, defaults);
@@ -322,7 +319,7 @@ stdlib:
   _args_: [1]
 ";
         assert_eq!(
-            check(&db, yaml, HydraDefaults::default()),
+            check(&db, yaml, InstantiateDefaults::default()),
             [
                 "mylib.Linear:4 out_features: int <- Literal[\"64\"]",
                 "mylib.AliasedClass:8 param: str <- Literal[3]",
@@ -382,7 +379,7 @@ unresolved_child:
   lr: 0.1
 ";
         assert_eq!(
-            check(&db, yaml, HydraDefaults::default()),
+            check(&db, yaml, InstantiateDefaults::default()),
             [
                 "shapes.Model:13 width: int <- Literal[\"wide\"]",
                 "shapes.build:22 factory: () -> Model <- partial[(*, x: float = 1) -> Point]",
@@ -416,14 +413,14 @@ not_recursive:
     a: 1
 ";
         assert_eq!(
-            check(&db, yaml, HydraDefaults::default()),
+            check(&db, yaml, InstantiateDefaults::default()),
             [
                 "shapes.Model:4 layers: list[int] | None <- ListConfig [ListConfig]",
                 "shapes.configure:16 options: dict[str, int] | None <- DictConfig [DictConfig]",
             ]
         );
 
-        let all = HydraDefaults {
+        let all = InstantiateDefaults {
             convert: ConvertMode::All,
             recursive: false,
         };
@@ -434,7 +431,7 @@ not_recursive:
 
         let directive = format!("# hydrust: convert[partial]\n{yaml}");
         assert_eq!(
-            check(&db, &directive, HydraDefaults::default()),
+            check(&db, &directive, InstantiateDefaults::default()),
             ["shapes.configure:14 model: DictConfig <- dict[str, Unknown]"]
         );
     }

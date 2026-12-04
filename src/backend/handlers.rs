@@ -863,7 +863,10 @@ impl LanguageServer for HydraLspBackend {
         };
         let (disabled_rules, defaults) = {
             let settings = self.settings.read();
-            (settings.disabled_rules.clone(), settings.hydra_defaults)
+            (
+                settings.disabled_rules.clone(),
+                settings.instantiate_defaults,
+            )
         };
 
         // The push path's parse + validate, but on the worker pool, inside the

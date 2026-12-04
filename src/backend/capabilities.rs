@@ -7,7 +7,7 @@ use tower_lsp::lsp_types::*;
 use super::HydraLspBackend;
 use super::pools::clamp_num_threads;
 use crate::rules::DiagnosticRule;
-use crate::yaml::{HydraDefaults, SEMANTIC_TOKEN_LEGEND};
+use crate::yaml::{InstantiateDefaults, SEMANTIC_TOKEN_LEGEND};
 
 /// Declare the per-capability feature toggles once, as
 /// `field => "settingKey", "logName"` triples.
@@ -71,7 +71,7 @@ pub struct Settings {
     pub python_interpreter: Option<String>,
     pub disabled_rules: HashSet<DiagnosticRule>,
     pub features: FeatureToggles,
-    pub hydra_defaults: HydraDefaults,
+    pub instantiate_defaults: InstantiateDefaults,
 }
 
 impl Settings {
@@ -96,23 +96,23 @@ impl Settings {
             }
         }
 
-        let mut hydra_defaults = HydraDefaults::default();
+        let mut instantiate_defaults = InstantiateDefaults::default();
         if let Some(mode) = settings
             .get("defaultConvert")
             .and_then(|v| v.as_str())
             .and_then(|mode| mode.parse().ok())
         {
-            hydra_defaults.convert = mode;
+            instantiate_defaults.convert = mode;
         }
         if let Some(recursive) = settings.get("defaultRecursive").and_then(|v| v.as_bool()) {
-            hydra_defaults.recursive = recursive;
+            instantiate_defaults.recursive = recursive;
         }
 
         Self {
             python_interpreter,
             disabled_rules,
             features: FeatureToggles::from_json(settings),
-            hydra_defaults,
+            instantiate_defaults,
         }
     }
 }
@@ -405,7 +405,7 @@ impl HydraLspBackend {
             }
             s.disabled_rules = parsed.disabled_rules;
             s.features = parsed.features;
-            s.hydra_defaults = parsed.hydra_defaults;
+            s.instantiate_defaults = parsed.instantiate_defaults;
         }
 
         if let Some(warning) = num_threads_warning {

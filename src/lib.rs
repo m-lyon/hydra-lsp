@@ -25,6 +25,6 @@ pub use python::model::{
 pub use rules::DiagnosticRule;
 pub use server::serve;
 pub use yaml::{
-    CompletionContext, ConvertMode, HydraDefaults, HydraObject, SemanticTokenType, YamlParser,
+    CompletionContext, ConvertMode, HydraObject, InstantiateDefaults, SemanticTokenType, YamlParser,
 };
 pub use yaml_cache::{DocumentInput, parsed_yaml};

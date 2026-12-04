@@ -2,12 +2,10 @@
 
 ## [Unreleased]
 
-- Added the `invalid-argument-type` diagnostic: a value in a config whose type its `_target_`'s parameter does not accept, such as `"64"` for `width: int` or `adamw` for `Literal["adam", "sgd"]`, is now an error, checked with ty. A nested `_target_` is checked by the type it builds, and a nested `_partial_: true` as a `functools.partial`. With several overloads, a node whose keys match an overload but whose values fit none is reported on its `_target_`.
-  - Values are typed as Hydra passes them. Scalars follow OmegaConf's YAML 1.1 rules, so `yes` and `off` are booleans, `017` is the octal int 15 and `1e5` is a float. Interpolations and `???` are not checked. Under `_convert_: none`, Hydra's default, a list is passed as a `ListConfig` and a mapping as a `DictConfig`, and a mismatch against them is reported with a hint to set `_convert_`. The elements of a list or mapping are not checked yet.
-  - `_convert_` and `_recursive_` apply to the node that sets them and to every node below it.
-- Added the `# hydrust: convert[...]` and `# hydrust: recursive[...]` header directives, which set `_convert_` and `_recursive_` for every node in the file that neither sets nor inherits them, such as when your code passes `_convert_="all"` to `instantiate`. An invalid value is reported as `invalid-hydra-parameter`.
-- One `# hydrust:` comment can now hold several comma-separated directives, such as `# hydrust: convert[all], recursive[false], ignore[missing-argument]`. Spaces are optional around the commas, after the `#` and after `hydrust:`. A comment on a `_target_` or parameter line still applies only its `ignore` directives.
-- Added the `defaultConvert` and `defaultRecursive` settings, and the `--default-convert` and `--default-recursive` options of `hydrust check`, which do the same for every file that has no directive. They default to Hydra's `none` and `true`.
+- Added the `invalid-argument-type` diagnostic.
+- Added the `# hydrust: convert[...]` and `# hydrust: recursive[...]` header directives, which sets the default `_convert_` and `_recursive_` for every node in the file.
+- One `# hydrust:` comment can now hold several comma-separated directives, such as `# hydrust: convert[all], recursive[false], ignore[missing-argument]`.
+- Added the `defaultConvert` and `defaultRecursive` settings, and the `--convert` and `--recursive` options of `hydrust check`.
 - `hydrust check` and the server no longer log each of salsa's queries at the info level.
 - Completion on `_partial_`, `_recursive_`, and `_convert_` now uses the parsed line lookup instead of falling back to scanning the document.
 - Updated the ruff and ty crates to the revision behind ty 0.0.104, and salsa to 0.28.5.

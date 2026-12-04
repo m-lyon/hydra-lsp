@@ -10,7 +10,7 @@ use crate::diagnostics;
 use crate::python::cache::PythonConfig;
 use crate::python::call_check::call_checks;
 use crate::rules::DiagnosticRule;
-use crate::yaml::HydraDefaults;
+use crate::yaml::InstantiateDefaults;
 use crate::yaml_cache::{self, DocumentInput};
 
 /// What to do with the result of the diagnostics validation task.
@@ -118,7 +118,10 @@ impl HydraLspBackend {
 
         let (disabled_rules, defaults) = {
             let settings = self.settings.read();
-            (settings.disabled_rules.clone(), settings.hydra_defaults)
+            (
+                settings.disabled_rules.clone(),
+                settings.instantiate_defaults,
+            )
         };
         let diagnostics = self.with_session("compute_diagnostics", |s| {
             // Hold the lock across the whole compute: with no interleaved
@@ -140,7 +143,7 @@ pub(super) fn validate_input(
     db: &HydraDatabase,
     input: DocumentInput,
     disabled_rules: &HashSet<DiagnosticRule>,
-    defaults: HydraDefaults,
+    defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Vec<Diagnostic> {
     let parsed_yaml = yaml_cache::parsed_yaml(db, input);

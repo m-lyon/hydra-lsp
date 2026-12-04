@@ -44,7 +44,6 @@ impl<'db> ContainerTypes<'db> {
         }
     }
 
-    /// The type of a list (`mapping: false`) or mapping (`true`) under `convert`.
     fn container(&self, mapping: bool, convert: ConvertMode) -> Type<'db> {
         match (mapping, convert) {
             (false, ConvertMode::None) => self.list_config,
@@ -54,8 +53,6 @@ impl<'db> ContainerTypes<'db> {
         }
     }
 
-    /// Which OmegaConf config `ty` is, if it is one of the two, along with the plain container
-    /// `_convert_` would pass in its place.
     pub(super) fn config_container(&self, ty: Type<'db>) -> Option<(ConfigContainer, Type<'db>)> {
         if ty.is_unknown() {
             None
@@ -69,8 +66,7 @@ impl<'db> ContainerTypes<'db> {
     }
 }
 
-/// The type of the value Hydra passes for `parameter`, an argument of a node whose effective
-/// `_convert_` and `_recursive_` are `convert` and `recursive`.
+/// The type of the value Hydra passes for `parameter`
 ///
 /// `child` gives the type a nested `_target_` node instantiates to, by its index in
 /// `ParsedContent::hydra_objects`.
