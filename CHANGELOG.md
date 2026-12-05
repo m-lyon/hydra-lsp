@@ -23,6 +23,7 @@
 - Recognise `@builtins.staticmethod` and `@builtins.classmethod` when resolving Python method targets.
 - Fixed a class attribute chain target (`pkg.Outer.mid.inner`) that failed to resolve when a later step passed through a file an earlier step had already imported through.
 - A hover, signature help, go-to-definition, semantic tokens or diagnostics request the client cancels now stops its analysis, rather than running to the end and occupying a thread.
+- Added go-to-definition on the segments of a `_target_`. On any segment before the last, it opens what the target names up to that segment: the module for `pkg` or `pkg.mod` in `pkg.mod.Class.method`, or the class for `pkg.mod.Class`.
 
 ## [0.7.0]
 
