@@ -445,9 +445,9 @@ impl HydraObject {
     pub(crate) fn rule_suppressed(
         &self,
         rule: DiagnosticRule,
-        file: &HashSet<DiagnosticRule>,
+        suppressions: &HashSet<DiagnosticRule>,
     ) -> bool {
-        file.contains(&rule) || self.suppressed_rules.contains(&rule)
+        suppressions.contains(&rule) || self.suppressed_rules.contains(&rule)
     }
 
     pub fn convert_mode(&self, defaults: InstantiateDefaults) -> ConvertMode {
@@ -1107,7 +1107,7 @@ impl YamlParser {
 
         // Check if there's a quote immediately before _target_
         let (key_start, quote_offset) = if target_pos > 0 {
-            let prev_char = line.chars().nth(target_pos - 1)?;
+            let prev_char = line[..target_pos].chars().next_back()?;
             if prev_char == '"' || prev_char == '\'' {
                 (target_pos - 1, 1)
             } else {
@@ -1143,7 +1143,7 @@ impl YamlParser {
 
         // If we have a quote, we need the matching closing quote
         if quote_offset > 0 {
-            let quote_char = line.chars().nth(target_pos - 1)?;
+            let quote_char = line[..target_pos].chars().next_back()?;
             let mut chars = after_target.chars();
 
             // First char must be the closing quote
@@ -2511,6 +2511,15 @@ model:
         assert_eq!(hydra_object.target.value, "myproject.Model");
         assert_eq!(hydra_object.target.line, 2);
         assert_eq!(hydra_object.target.key_start, 2); // Position of opening quote
+    }
+
+    #[test]
+    fn test_find_valid_target_key_after_multibyte_whitespace() {
+        // U+00A0 is two bytes long.
+        assert_eq!(
+            YamlParser::find_valid_target_key("\u{a0}'_target_': x"),
+            Some((2, 1))
+        );
     }
 
     #[test]

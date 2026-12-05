@@ -9,6 +9,7 @@ use ty_python_semantic::embed::{Arg, check_call, check_partial_call, literal_typ
 use ty_python_semantic::types::Type;
 
 use super::cache::{PythonConfig, TargetString, program, resolved_definition};
+use super::model::DefinitionInfo;
 use super::value_type::{ContainerTypes, argument_value};
 use crate::yaml::{ConvertMode, HydraObject, InstantiateDefaults};
 use crate::yaml_cache::{DocumentInput, parsed_yaml};
@@ -164,8 +165,9 @@ pub fn call_checks(
     }
 }
 
-/// The type of the callable `object`'s `_target_` names, and its name as resolution found
-/// it. `None` unless hydrust resolves the target and ty finds it too.
+/// The type of the callable `object`'s `_target_` names, and the name diagnostics give it.
+/// `None` unless hydrust resolves the target and ty finds it too, or when hydrust cannot
+/// tell which constructor Hydra calls.
 fn target_callable<'db>(
     db: &'db dyn ty_python_semantic::Db,
     env: &ProgramEnvironment<'db>,
@@ -175,10 +177,19 @@ fn target_callable<'db>(
     let target = TargetString::new(db, object.target.value.clone());
     let resolved = resolved_definition(db, config, target);
     let definition = resolved.get().ok()?;
+    let info = &definition.definition_info;
+    if let DefinitionInfo::Class(class) = info
+        && class.constructor_is_uncertain()
+    {
+        return None;
+    }
+    let name = info
+        .checked_call()
+        .map_or_else(|| definition.symbol_name.clone(), |(_, name)| name);
     let path = &definition.target_path;
     let attributes: Vec<&str> = path.attributes.iter().map(String::as_str).collect();
     let callable = module_member(db, env, &ModuleName::new(&path.module)?, &attributes)?;
-    Some((callable, definition.symbol_name.clone()))
+    Some((callable, name))
 }
 
 /// `ty` as a YAML user reads it. ty marks an instance of `float` itself, which a YAML float

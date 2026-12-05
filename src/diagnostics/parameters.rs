@@ -18,7 +18,7 @@ struct KeywordArg<'a> {
 struct ArgumentBinding<'a> {
     hydra_obj: &'a HydraObject,
     display_name: &'a str,
-    file_suppressions: &'a HashSet<DiagnosticRule>,
+    suppressions: &'a HashSet<DiagnosticRule>,
     params: Vec<&'a ParameterInfo>,
     has_var_positional: bool,
     has_var_keyword: bool,
@@ -32,7 +32,7 @@ impl<'a> ArgumentBinding<'a> {
         signature: &'a FunctionSignature,
         display_name: &'a str,
         implicit_param: Option<&str>,
-        file_suppressions: &'a HashSet<DiagnosticRule>,
+        suppressions: &'a HashSet<DiagnosticRule>,
     ) -> Self {
         let has_kind = |kind| signature.parameters.iter().any(|p| p.kind == kind);
         let keywords = hydra_obj
@@ -50,7 +50,7 @@ impl<'a> ArgumentBinding<'a> {
         ArgumentBinding {
             hydra_obj,
             display_name,
-            file_suppressions,
+            suppressions,
             params: signature
                 .parameters
                 .iter()
@@ -69,7 +69,7 @@ impl<'a> ArgumentBinding<'a> {
 
     /// Whether `rule` is off for the whole file or this node.
     fn rule_suppressed(&self, rule: DiagnosticRule) -> bool {
-        self.hydra_obj.rule_suppressed(rule, self.file_suppressions)
+        self.hydra_obj.rule_suppressed(rule, self.suppressions)
     }
 
     /// Whether `rule` is off for `arg`, which may also suppress it itself.
@@ -136,7 +136,7 @@ pub(super) fn validate_parameters(
     signature: &FunctionSignature,
     display_name: &str,
     implicit_param: Option<&str>,
-    file_suppressions: &HashSet<DiagnosticRule>,
+    suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
@@ -151,7 +151,7 @@ pub(super) fn validate_parameters(
         signature,
         display_name,
         implicit_param,
-        file_suppressions,
+        suppressions,
     );
     check_positional_only_keywords(&binding, &mut diagnostics);
     check_unknown_keywords(&binding, &mut diagnostics);

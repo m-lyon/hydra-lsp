@@ -17,16 +17,21 @@ pub(super) fn argument_type_diagnostics(
     hydra_objects: &[HydraObject],
     check: &TargetCallCheck,
     keys_match_an_overload: bool,
-    file_suppressions: &HashSet<DiagnosticRule>,
+    suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
     let rule = DiagnosticRule::InvalidArgumentType;
-    if hydra_obj.rule_suppressed(rule, file_suppressions) {
+    if hydra_obj.rule_suppressed(rule, suppressions) {
         return Vec::new();
     }
     let mut diagnostics = Vec::new();
     for mismatch in &check.mismatches {
-        let param = &hydra_obj.parameters[mismatch.argument];
-        if param.suppressed_rules.contains(&rule) {
+        let Some(param) = hydra_obj.parameters.get(mismatch.argument) else {
+            continue;
+        };
+        let child = param.child().and_then(|child| hydra_objects.get(child));
+        if param.suppressed_rules.contains(&rule)
+            || child.is_some_and(|child| child.suppressed_rules.contains(&rule))
+        {
             continue;
         }
         let argument = match (&param.kind, &mismatch.parameter) {
@@ -59,10 +64,6 @@ pub(super) fn argument_type_diagnostics(
         }
         // A nested `_target_` mapping is underlined on its `_target_` line, which names what
         // it builds, rather than over every line of it.
-        let child = param.child().and_then(|child| hydra_objects.get(child));
-        if child.is_some_and(|child| child.suppressed_rules.contains(&rule)) {
-            continue;
-        }
         let range = child.map_or(param.value_range, |child| {
             let target = &child.target;
             Range::new(
