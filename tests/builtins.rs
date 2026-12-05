@@ -299,7 +299,7 @@ dump:
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: 2,
-                    character: 13,
+                    character: 18,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("stdlib_goto.yaml"),
@@ -526,7 +526,7 @@ length:
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: 2,
-                    character: 13,
+                    character: 22,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("builtin_goto.yaml"),
