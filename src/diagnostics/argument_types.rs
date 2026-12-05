@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
 use super::diagnostic_in;
 use crate::python::call_check::{ConfigContainer, TargetCallCheck};
@@ -11,9 +11,10 @@ use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, HydraObject};
 ///
 /// ty's finding that no overload accepts the argument types is only reported when
 /// `keys_match_an_overload`: otherwise the rules on keys already explain why no overload
-/// matches.
+/// matches. `hydra_objects` is every node in the file, by index.
 pub(super) fn argument_type_diagnostics(
     hydra_obj: &HydraObject,
+    hydra_objects: &[HydraObject],
     check: &TargetCallCheck,
     keys_match_an_overload: bool,
     file_suppressions: &HashSet<DiagnosticRule>,
@@ -56,8 +57,20 @@ pub(super) fn argument_type_diagnostics(
                  '# hydrust: convert[all]' for the file, to pass a plain '{plain}'"
             ));
         }
+        // A nested `_target_` mapping is underlined on its `_target_` line, which names what
+        // it builds, rather than over every line of it.
+        let range = param
+            .child()
+            .and_then(|child| hydra_objects.get(child))
+            .map_or(param.value_range, |child| {
+                let target = &child.target;
+                Range::new(
+                    Position::new(target.line, target.key_start),
+                    Position::new(target.line, child.target_value_end()),
+                )
+            });
         diagnostics.push(diagnostic_in(
-            param.value_range,
+            range,
             DiagnosticSeverity::ERROR,
             Some(rule),
             message,
@@ -116,6 +129,7 @@ mod tests {
             .collect();
         argument_type_diagnostics(
             &parsed.hydra_objects[0],
+            &parsed.hydra_objects,
             check,
             keys_match_an_overload,
             &suppressions,

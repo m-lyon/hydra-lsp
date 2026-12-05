@@ -106,6 +106,7 @@ pub fn validate_document(
             });
             diagnostics.extend(argument_type_diagnostics(
                 target,
+                &parsed_content.hydra_objects,
                 check,
                 keys_match_an_overload,
                 &suppressions,

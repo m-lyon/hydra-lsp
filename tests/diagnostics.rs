@@ -1554,7 +1554,7 @@ async fn test_invalid_argument_types() {
             "5:11-15 invalid-argument-type: Invalid value for 'width' of 'Encoder': expected 'int', found 'Literal[\"64\"]'",
             "6:12-18 invalid-argument-type: Invalid value for 'layers' of 'Encoder': expected 'list[int] | None', found 'ListConfig'. Hydra passes this list as a 'ListConfig' because '_convert_' is 'none'. Set '_convert_: all' (or 'partial') on this node or a parent, or '# hydrust: convert[all]' for the file, to pass a plain 'list'",
             "8:13-18 invalid-argument-type: Invalid value for 'optimizer' of 'train': expected 'Literal[\"adam\", \"sgd\"]', found 'Literal[\"adamw\"]'",
-            "13:4-15:8 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'partial[(*, x: float = 1) -> Point]'",
+            "13:4-31 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'partial[(*, x: float = 1) -> Point]'",
         ]
     );
 }
@@ -1570,10 +1570,10 @@ async fn test_invalid_argument_types_follow_default_settings() {
     assert_eq!(
         diagnostics,
         [
-            "4:4-6:18 invalid-argument-type: Invalid value for 'encoder' of 'train': expected 'Encoder', found 'dict[str, str | list[int]]'",
+            "4:4-28 invalid-argument-type: Invalid value for 'encoder' of 'train': expected 'Encoder', found 'dict[str, str | list[int]]'",
             "5:11-15 invalid-argument-type: Invalid value for 'width' of 'Encoder': expected 'int', found 'Literal[\"64\"]'",
             "8:13-18 invalid-argument-type: Invalid value for 'optimizer' of 'train': expected 'Literal[\"adam\", \"sgd\"]', found 'Literal[\"adamw\"]'",
-            "13:4-15:8 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'dict[str, str | int]'",
+            "13:4-31 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'dict[str, str | int]'",
         ]
     );
 }
