@@ -255,9 +255,6 @@ impl HydraLspBackend {
         let Some(target_info) = content.target_at_position(position).cloned() else {
             return Ok(None);
         };
-        // The dotted prefix of the target ending at the segment under the
-        // cursor, when that is not the last segment: `pkg.mod` for a cursor on
-        // `mod` in `pkg.mod.Class`.
         let segment_prefix = content
             .segment_target_at_position(position)
             .filter(|prefix| prefix.len() < target_info.target.value.len())
@@ -316,26 +313,17 @@ impl HydraLspBackend {
         }))
     }
 
-    /// Where go-to-definition jumps when the cursor is on `prefix`, a dotted
-    /// prefix of a `_target_` that ends before its last segment:
-    /// - a module (e.g. `pkg`, `pkg.sub` or `pkg.sub.mod` in
-    ///   `pkg.sub.mod.Class`): the top of that module's file;
-    /// - otherwise a class (e.g. `pkg.mod.Outer` in
-    ///   `pkg.mod.Outer.Inner.method`): that class's definition.
-    ///
-    /// Returns `None` when it is neither, and the caller falls back to the
-    /// regular lookup of the full target.
+    /// The module, or else the class, that `prefix` (a `_target_` cut before
+    /// its last segment) names. `None` falls back to the full target.
     async fn segment_location(&self, prefix: String) -> Option<(SystemPathBuf, Vec<SourceRange>)> {
         if let Some(module_file) = self.spawn_module_lookup(prefix.clone()).await {
             tracing::debug!(path = %module_file, "goto_definition: resolved module segment");
             return Some((module_file, vec![SourceRange::default()]));
         }
 
-        // Not a module: try it as a class. The definition lookup already
-        // resolves `module.Class` and class attribute chains, so it handles
-        // the prefix as-is. A class always lives in a module, so a single
-        // segment cannot be one. Lookup failures are not logged: the prefix
-        // is only a guess, and the full-target lookup reports real problems.
+        // A class always lives in a module, so a single segment cannot be one.
+        // Failures are not logged: the prefix is a guess, and the full-target
+        // lookup reports real problems.
         if !prefix.contains('.') {
             return None;
         }
@@ -352,17 +340,9 @@ impl HydraLspBackend {
         Some((class_file, ranges))
     }
 
-    /// Resolve the dotted name `module` as a Python module on the latency
-    /// pool, and return the file to open for it.
-    ///
-    /// Mirrors `spawn_definition_lookup`, but only asks whether `module` names
-    /// a module (a package's `__init__` or a plain `.py`/`.pyi` file) in the
-    /// session's resolver environment. A vendored typeshed stub opens as its
-    /// cached copy, as for a full target.
-    ///
-    /// Returns `None` when the name is not a module, the session is not
-    /// initialized, or the lookup was cancelled or panicked; callers then fall
-    /// back to the regular definition lookup.
+    /// The file to open for the module named `module`, resolved on the latency
+    /// pool. `None` also covers an uninitialized session and a cancelled or
+    /// panicked lookup.
     async fn spawn_module_lookup(&self, module: String) -> Option<SystemPathBuf> {
         let SessionSnapshot { db, python_config } = self.snapshot()?;
 
@@ -404,9 +384,8 @@ impl HydraLspBackend {
     }
 }
 
-/// The file and ranges go-to-definition lands on for `def`: the runtime
-/// implementation when `def` came from a stub, otherwise the definition itself,
-/// with its overloads narrowed against `narrow_against` when given.
+/// Where go-to-definition lands for `def`: the runtime implementation when it
+/// came from a stub.
 fn definition_location(
     db: &HydraDatabase,
     def: &ResolvedDefinition,
@@ -430,8 +409,7 @@ fn definition_location(
     )
 }
 
-/// The on-disk path an editor can open for `file`. A vendored typeshed stub
-/// maps to its cached copy; a virtual file has none.
+/// A vendored typeshed stub opens as its cached copy.
 fn path_to_open(db: &HydraDatabase, file: File) -> Option<SystemPathBuf> {
     match file.path(db) {
         FilePath::System(path) => Some(path.to_path_buf()),
