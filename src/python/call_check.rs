@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tracing::debug;
 use ty_module_resolver::ModuleName;
 use ty_python_semantic::ProgramEnvironment;
-use ty_python_semantic::embed::{Arg, check_call, check_partial_call, module_member};
+use ty_python_semantic::embed::{Arg, ArgValue, check_call, check_partial_call, module_member};
 use ty_python_semantic::types::Type;
 
 use super::cache::{PythonConfig, TargetString, program, resolved_definition};
@@ -108,7 +108,7 @@ pub fn call_checks(
                     recursive,
                     |child| built[child],
                 );
-                (arg, ty)
+                (arg, ArgValue::Type(ty))
             })
             .collect();
 
