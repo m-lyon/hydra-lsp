@@ -416,7 +416,10 @@ test:
     let method_res = ctx.request::<request::GotoDefinition>(goto(45)).await;
     match method_res {
         Some(GotoDefinitionResponse::Scalar(location)) => {
-            assert_eq!(get_filepath_components(&location.uri, 1), "class_methods.py");
+            assert_eq!(
+                get_filepath_components(&location.uri, 1),
+                "class_methods.py"
+            );
             assert_ne!(location.range.start.line, class_location.range.start.line);
         }
         other => panic!("Expected scalar location response, got {other:?}"),

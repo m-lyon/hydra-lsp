@@ -511,11 +511,11 @@ impl ParsedContent {
     /// Get the prefix of a hydra object based on the position of hte cursor
     /// For example, if the hydra object refers to `package.module.sub_module.Class.function`,
     /// and the cursor is at position `8`, the return `package.module`.
-    /// 
+    ///
     /// If the cursor is right before or after '.', prefix to the left if returned
-    /// 
+    ///
     /// Return None if the position if out of bounds.
-    pub fn segment_target_at_position(&self, position: Position) -> Option<&str>{
+    pub fn segment_target_at_position(&self, position: Position) -> Option<&str> {
         let hydra_object = self.target_at_position(position)?;
         let value = &hydra_object.target.value;
         // Cursor column relative to the start of the value (UTF-16 units).
