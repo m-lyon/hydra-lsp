@@ -833,7 +833,15 @@ fn load_documents(
     loader.loader.early_parse(false);
     Parser::new_from_iter(content.chars()).load(&mut loader, true)?;
     let mut docs: Vec<MarkedYamlOwned> = loader.loader.into_documents();
-    let mut collections = loader.collections.iter();
+    // A duplicate key drops the earlier value, and its collections with it, which would pair
+    // every later collection with the wrong span.
+    let loaded: usize = docs.iter().map(count_collections).sum();
+    let spans: &[CollectionSpan] = if loaded == loader.collections.len() {
+        &loader.collections
+    } else {
+        &[]
+    };
+    let mut collections = spans.iter();
     let mut scalars = HashMap::new();
     for doc in &mut docs {
         resolve_nodes(doc, &mut scalars, &mut collections);
@@ -954,6 +962,24 @@ fn resolve_children<'a>(
         }
         YamlDataOwned::Tagged(_, inner) => resolve_nodes(inner, scalars, collections),
         YamlDataOwned::Value(_) | YamlDataOwned::Alias(_) | YamlDataOwned::BadValue => {}
+    }
+}
+
+/// The collections at or below `node` that had events of their own: not an alias's copy.
+fn count_collections(node: &MarkedYamlOwned) -> usize {
+    if node.span.start.line() != 0 {
+        return 0;
+    }
+    match &node.data {
+        YamlDataOwned::Sequence(items) => 1 + items.iter().map(count_collections).sum::<usize>(),
+        YamlDataOwned::Mapping(map) => {
+            1 + map
+                .iter()
+                .map(|(key, value)| count_collections(key) + count_collections(value))
+                .sum::<usize>()
+        }
+        YamlDataOwned::Tagged(_, inner) => count_collections(inner),
+        _ => 0,
     }
 }
 
@@ -1155,11 +1181,14 @@ impl YamlParser {
         hydra_objects: &mut [HydraObject],
         line_map: &HashMap<u32, usize>,
     ) {
-        let mut line_to_parameters: HashMap<u32, (usize, usize)> = HashMap::new();
+        let mut line_to_parameters: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
 
         for (i, object) in hydra_objects.iter().enumerate() {
             for (pi, param) in object.parameters.iter().enumerate() {
-                line_to_parameters.insert(param.line, (i, pi));
+                line_to_parameters
+                    .entry(param.line)
+                    .or_default()
+                    .push((i, pi));
             }
         }
 
@@ -1172,7 +1201,7 @@ impl YamlParser {
             if !rules.is_empty() {
                 // A nested `_target_` can start on its parent's parameter line, as in
                 // `- _target_: pkg.A` under `_args_`, so the comment applies to both.
-                if let Some(&(ti, pi)) = line_to_parameters.get(&line_num) {
+                for &(ti, pi) in line_to_parameters.get(&line_num).into_iter().flatten() {
                     hydra_objects[ti].parameters[pi]
                         .suppressed_rules
                         .extend(rules.iter().copied());
@@ -1779,7 +1808,7 @@ impl YamlParser {
                         token_type,
                     });
                 }
-            } else {
+            } else if !matches!(param.value, YamlValue::Mapping(_)) {
                 let range = param.value_range;
                 let length = range.end.character.saturating_sub(range.start.character);
                 if range.start.line != range.end.line || length == 0 {
@@ -2787,6 +2816,20 @@ model:
         assert!(
             string_tokens.len() >= 2,
             "Should have at least 2 string tokens"
+        );
+    }
+
+    /// A flow mapping value gets no token of its own, so it does not overlap the tokens of
+    /// a node nested in it.
+    #[test]
+    fn test_semantic_tokens_skip_mapping_values() {
+        let content = "m:\n  _target_: pkg.f\n  model: {_target_: pkg.A, x: 1}\n";
+        let tokens = YamlParser::parse(content)
+            .unwrap()
+            .extract_semantic_tokens();
+        assert!(
+            !tokens.iter().any(|t| t.line == 2 && t.start_char == 9),
+            "{tokens:?}"
         );
     }
 
@@ -4387,6 +4430,28 @@ m:
             listed[..],
             [ConfigValue::Mapping { node: Some(3), .. }]
         ));
+    }
+
+    /// A duplicate key drops the earlier value's collections, so no collection is given a
+    /// position rather than a wrong one.
+    #[test]
+    fn test_duplicate_key_does_not_misplace_collections() {
+        let content = "\
+m:
+  _target_: pkg.f
+  a: [1]
+  b: [2]
+  a: [3]
+";
+        let ranges: Vec<_> = first_parameters(content)
+            .iter()
+            .map(|p| (p.key().map(str::to_string), p.value_range))
+            .collect();
+        assert!(
+            ranges.iter().all(|(key, range)| key.as_deref() != Some("b")
+                || *range != Range::new(Position::new(2, 5), Position::new(2, 8))),
+            "{ranges:?}"
+        );
     }
 
     #[test]

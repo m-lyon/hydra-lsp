@@ -59,16 +59,17 @@ pub(super) fn argument_type_diagnostics(
         }
         // A nested `_target_` mapping is underlined on its `_target_` line, which names what
         // it builds, rather than over every line of it.
-        let range = param
-            .child()
-            .and_then(|child| hydra_objects.get(child))
-            .map_or(param.value_range, |child| {
-                let target = &child.target;
-                Range::new(
-                    Position::new(target.line, target.key_start),
-                    Position::new(target.line, child.target_value_end()),
-                )
-            });
+        let child = param.child().and_then(|child| hydra_objects.get(child));
+        if child.is_some_and(|child| child.suppressed_rules.contains(&rule)) {
+            continue;
+        }
+        let range = child.map_or(param.value_range, |child| {
+            let target = &child.target;
+            Range::new(
+                Position::new(target.line, target.key_start),
+                Position::new(target.line, child.target_value_end()),
+            )
+        });
         diagnostics.push(diagnostic_in(
             range,
             DiagnosticSeverity::ERROR,
@@ -245,6 +246,26 @@ m:
       x: 1
 ";
         assert!(argument_types(nested, &check, false, &[]).is_empty());
+
+        // The comment on a block nested target's `_target_` line, where it is underlined.
+        let block = "\
+m:
+  _target_: pkg.f
+  a:
+    _target_: pkg.A  # hydrust: ignore[invalid-argument-type]
+  _args_:
+    - x: 1
+      _target_: pkg.B  # hydrust: ignore[invalid-argument-type]
+";
+        assert!(argument_types(block, &check, false, &[]).is_empty());
+
+        // Every argument on the comment's line.
+        let shared = "\
+m:
+  _target_: pkg.f
+  _args_: [1, a]  # hydrust: ignore[invalid-argument-type]
+";
+        assert!(argument_types(shared, &check, false, &[]).is_empty());
     }
 
     /// A list or mapping value is underlined whole, bracket to bracket, or from its first
