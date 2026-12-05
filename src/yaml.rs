@@ -508,6 +508,39 @@ impl ParsedContent {
         }
     }
 
+    /// Get the prefix of a hydra object based on the position of hte cursor
+    /// For example, if the hydra object refers to `package.module.sub_module.Class.function`,
+    /// and the cursor is at position `8`, the return `package.module`.
+    /// 
+    /// If the cursor is right before or after '.', prefix to the left if returned
+    /// 
+    /// Return None if the position if out of bounds.
+    pub fn segment_target_at_position(&self, position: Position) -> Option<&str>{
+        let hydra_object = self.target_at_position(position)?;
+        let value = &hydra_object.target.value;
+        // Cursor column relative to the start of the value (UTF-16 units).
+        // `target_at_position` guarantees `character > value_start`.
+        let offset = position.character - hydra_object.target.value_start;
+        // Walk the dotted segments, tracking the UTF-16 start of each segment
+        // and the matching byte index into `value`. Return the prefix ending
+        // at the first segment whose end is at or after the cursor, so a cursor
+        // inside a segment, at its start, or right before the following '.'
+        // all resolve to that segment.
+        let mut seg_start = 0u32;
+        let mut byte_end = 0usize;
+        for part in value.split('.') {
+            byte_end += part.len();
+            let seg_end = seg_start + utf16_len(part);
+            if offset <= seg_end {
+                return Some(&value[..byte_end]);
+            }
+            // Skip the '.' separator (1 UTF-16 unit, 1 byte).
+            seg_start = seg_end + 1;
+            byte_end += 1;
+        }
+        None
+    }
+
     /// The Hydra object a parameter line belongs to, or `None` on a `_target_`
     /// line or an unrelated one. O(1) on the precomputed `param_line_map`.
     pub fn hydra_object_for_parameter_line(&self, position: Position) -> Option<&HydraObject> {

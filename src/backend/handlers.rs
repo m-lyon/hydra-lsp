@@ -7,7 +7,7 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
 use ruff_db::files::{File, FilePath};
-use ruff_db::system::SystemPath;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::HydraLspBackend;
 use super::capabilities::{ClientFeatures, server_capabilities};
@@ -22,11 +22,11 @@ use crate::database::HydraDatabase;
 use crate::diagnostics;
 use crate::python::cache::{self as python_cache, ResolvedDefinition, TargetString};
 use crate::python::format::{format_class, format_function, format_method};
-use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError};
+use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError, SourceRange};
 use crate::python::typeshed::cached_vendored_path;
 use crate::yaml::{
-    ARGS_KEY, CONVERT_KEY, CompletionContext, ConvertMode, HydraSemanticToken, PARTIAL_KEY,
-    RECURSIVE_KEY, YamlParser,
+    ARGS_KEY, CONVERT_KEY, CompletionContext, ConvertMode, HydraObject, HydraSemanticToken,
+    PARTIAL_KEY, RECURSIVE_KEY, YamlParser,
 };
 use crate::yaml_cache::{self, DocumentInput};
 
@@ -255,37 +255,38 @@ impl HydraLspBackend {
         let Some(target_info) = content.target_at_position(position).cloned() else {
             return Ok(None);
         };
+        // The dotted prefix of the target ending at the segment under the
+        // cursor, when that is not the last segment: `pkg.mod` for a cursor on
+        // `mod` in `pkg.mod.Class`.
+        let segment_prefix = content
+            .segment_target_at_position(position)
+            .filter(|prefix| prefix.len() < target_info.target.value.len())
+            .map(str::to_owned);
 
-        let narrow_against = target_info.clone();
-        let extract_result = self
-            .spawn_definition_lookup(target_info.target.value.clone(), move |db, def| {
-                if let Some(source) = &def.source {
-                    let path = source
-                        .file
-                        .path(db)
-                        .as_system_path()
-                        .map(|p| p.to_path_buf());
-                    return (path, source.ranges.clone());
+        let segment_location = match segment_prefix {
+            Some(prefix) => self.segment_location(prefix).await,
+            None => None,
+        };
+
+        let (file_path, ranges) = if let Some(location) = segment_location {
+            location
+        } else {
+            let narrow_against = target_info.clone();
+            let extract_result = self
+                .spawn_definition_lookup(target_info.target.value.clone(), move |db, def| {
+                    definition_location(db, def, Some(&narrow_against))
+                })
+                .await;
+            match extract_result {
+                Ok((Some(file_path), ranges)) => (file_path, ranges),
+                Ok((None, _)) => {
+                    tracing::debug!("goto_definition: the definition has no file to open");
+                    return Ok(None);
                 }
-                let mut definition_info = def.definition_info.clone();
-                diagnostics::narrow_overloads(&mut definition_info, &narrow_against);
-                let path = match def.file.path(db) {
-                    FilePath::System(path) => Some(path.to_path_buf()),
-                    FilePath::Vendored(path) => cached_vendored_path(db, path),
-                    FilePath::SystemVirtual(_) => None,
-                };
-                (path, definition_ranges(&definition_info))
-            })
-            .await;
-        let (file_path, ranges) = match extract_result {
-            Ok((Some(file_path), ranges)) => (file_path, ranges),
-            Ok((None, _)) => {
-                tracing::debug!("goto_definition: the definition has no file to open");
-                return Ok(None);
-            }
-            Err(e) => {
-                self.log_lookup_failure(&e, None);
-                return Ok(None);
+                Err(e) => {
+                    self.log_lookup_failure(&e, None);
+                    return Ok(None);
+                }
             }
         };
 
@@ -315,6 +316,79 @@ impl HydraLspBackend {
         }))
     }
 
+    /// Where go-to-definition jumps when the cursor is on `prefix`, a dotted
+    /// prefix of a `_target_` that ends before its last segment:
+    /// - a module (e.g. `pkg`, `pkg.sub` or `pkg.sub.mod` in
+    ///   `pkg.sub.mod.Class`): the top of that module's file;
+    /// - otherwise a class (e.g. `pkg.mod.Outer` in
+    ///   `pkg.mod.Outer.Inner.method`): that class's definition.
+    ///
+    /// Returns `None` when it is neither, and the caller falls back to the
+    /// regular lookup of the full target.
+    async fn segment_location(&self, prefix: String) -> Option<(SystemPathBuf, Vec<SourceRange>)> {
+        if let Some(module_file) = self.spawn_module_lookup(prefix.clone()).await {
+            tracing::debug!(path = %module_file, "goto_definition: resolved module segment");
+            return Some((module_file, vec![SourceRange::default()]));
+        }
+
+        // Not a module: try it as a class. The definition lookup already
+        // resolves `module.Class` and class attribute chains, so it handles
+        // the prefix as-is. A class always lives in a module, so a single
+        // segment cannot be one. Lookup failures are not logged: the prefix
+        // is only a guess, and the full-target lookup reports real problems.
+        if !prefix.contains('.') {
+            return None;
+        }
+        let class_location = self
+            .spawn_definition_lookup(prefix, |db, def| {
+                matches!(def.definition_info, DefinitionInfo::Class(_))
+                    .then(|| definition_location(db, def, None))
+            })
+            .await;
+        let Ok(Some((Some(class_file), ranges))) = class_location else {
+            return None;
+        };
+        tracing::debug!(path = %class_file, "goto_definition: resolved class segment");
+        Some((class_file, ranges))
+    }
+
+    /// Resolve the dotted name `module` as a Python module on the latency
+    /// pool, and return the file to open for it.
+    ///
+    /// Mirrors `spawn_definition_lookup`, but only asks whether `module` names
+    /// a module (a package's `__init__` or a plain `.py`/`.pyi` file) in the
+    /// session's resolver environment. A vendored typeshed stub opens as its
+    /// cached copy, as for a full target.
+    ///
+    /// Returns `None` when the name is not a module, the session is not
+    /// initialized, or the lookup was cancelled or panicked; callers then fall
+    /// back to the regular definition lookup.
+    async fn spawn_module_lookup(&self, module: String) -> Option<SystemPathBuf> {
+        let SessionSnapshot { db, python_config } = self.snapshot()?;
+
+        let received = spawn_on_pool(&self.latency_pool, db, move |db| {
+            let start = Instant::now();
+            let file = python_cache::module_file_for_config(db, python_config, &module);
+            tracing::debug!(
+                elapsed_us = start.elapsed().as_micros() as u64,
+                module,
+                found = file.is_some(),
+                "module lookup"
+            );
+            file.and_then(|file| path_to_open(db, file))
+        })
+        .await;
+
+        match PoolOutcome::from_received(received) {
+            PoolOutcome::Completed(path) => path,
+            PoolOutcome::Cancelled => None,
+            PoolOutcome::Panicked(msg) => {
+                tracing::error!(%msg, "module lookup panicked");
+                None
+            }
+        }
+    }
+
     /// Log a failed `spawn_definition_lookup` for hover, signature help or
     /// go-to-definition, which then return no result.
     fn log_lookup_failure(&self, err: &LookupError, context: Option<&str>) {
@@ -327,6 +401,42 @@ impl HydraLspBackend {
                 .log(MessageType::WARNING, format!("{context}: {err}")),
             (_, None) => self.outbox.log(MessageType::WARNING, err),
         }
+    }
+}
+
+/// The file and ranges go-to-definition lands on for `def`: the runtime
+/// implementation when `def` came from a stub, otherwise the definition itself,
+/// with its overloads narrowed against `narrow_against` when given.
+fn definition_location(
+    db: &HydraDatabase,
+    def: &ResolvedDefinition,
+    narrow_against: Option<&HydraObject>,
+) -> (Option<SystemPathBuf>, Vec<SourceRange>) {
+    if let Some(source) = &def.source {
+        let path = source
+            .file
+            .path(db)
+            .as_system_path()
+            .map(|p| p.to_path_buf());
+        return (path, source.ranges.clone());
+    }
+    let mut definition_info = def.definition_info.clone();
+    if let Some(hydra_object) = narrow_against {
+        diagnostics::narrow_overloads(&mut definition_info, hydra_object);
+    }
+    (
+        path_to_open(db, def.file),
+        definition_ranges(&definition_info),
+    )
+}
+
+/// The on-disk path an editor can open for `file`. A vendored typeshed stub
+/// maps to its cached copy; a virtual file has none.
+fn path_to_open(db: &HydraDatabase, file: File) -> Option<SystemPathBuf> {
+    match file.path(db) {
+        FilePath::System(path) => Some(path.to_path_buf()),
+        FilePath::Vendored(path) => cached_vendored_path(db, path),
+        FilePath::SystemVirtual(_) => None,
     }
 }
 

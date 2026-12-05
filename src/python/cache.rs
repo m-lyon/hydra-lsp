@@ -286,6 +286,19 @@ pub(super) fn resolve_module_by_name<'db>(
     resolved_module_file(db, ModuleRef::new(db, module.to_string()), environment)
 }
 
+/// The file that the dotted module name `module` resolves to (a package's
+/// `__init__` or a plain `.py`/`.pyi` file) under `config`'s resolver
+/// environment, or `None` when it names no module.
+///
+/// Memoised through [`resolved_module_file`].
+pub(crate) fn module_file_for_config(
+    db: &dyn ty_module_resolver::Db,
+    config: PythonConfig,
+    module: &str,
+) -> Option<File> {
+    resolve_module_by_name(db, module, resolver_environment(db, config))
+}
+
 #[salsa::tracked(returns(copy), lru = 1024)]
 pub(super) fn resolved_module_file<'db>(
     db: &'db dyn ty_module_resolver::Db,

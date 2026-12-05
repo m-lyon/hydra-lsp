@@ -101,7 +101,7 @@ async fn test_goto_definition_lands_on_matching_overload_and_implementation() {
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: 2,
-                    character: 13,
+                    character: 24,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("goto.yaml"),

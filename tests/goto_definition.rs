@@ -38,7 +38,7 @@ async fn test_goto_definition_class() {
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: target_line as u32,
-                    character: 13,
+                    character: 23,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("config.yaml"),
@@ -90,7 +90,7 @@ test:
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: 2,
-                    character: 13,
+                    character: 23,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("test.yaml"),
@@ -183,7 +183,7 @@ async fn test_goto_definition_reexport_simple() {
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: target_line as u32,
-                    character: 19,
+                    character: 21,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("config.yaml"),
@@ -237,7 +237,7 @@ async fn test_goto_definition_reexport_alias() {
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: target_line as u32,
-                    character: 19,
+                    character: 21,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("config.yaml"),
@@ -290,7 +290,7 @@ async fn test_goto_definition_reexport_star() {
             text_document_position_params: TextDocumentPositionParams {
                 position: Position {
                     line: target_line as u32,
-                    character: 19,
+                    character: 21,
                 },
                 text_document: TextDocumentIdentifier {
                     uri: ctx.doc_uri("config.yaml"),
@@ -321,5 +321,104 @@ async fn test_goto_definition_reexport_star() {
             );
         }
         _ => panic!("Expected scalar location response"),
+    }
+}
+
+#[tokio::test]
+async fn test_goto_definition_module_segment() {
+    let mut ctx = TestContext::new(TestWorkspace::Reexport);
+    ctx.initialize().await;
+
+    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    ctx.open_document("config.yaml", content.clone()).await;
+
+    let target_line = content
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("_target_: mylib.modules.linear.DirectClass"))
+        .map(|(idx, _)| idx)
+        .unwrap();
+
+    // Cursor inside `modules`: jump to the `mylib.modules` package, not the class.
+    let res = ctx
+        .request::<request::GotoDefinition>(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                position: Position {
+                    line: target_line as u32,
+                    character: 22,
+                },
+                text_document: TextDocumentIdentifier {
+                    uri: ctx.doc_uri("config.yaml"),
+                },
+            },
+            work_done_progress_params: WorkDoneProgressParams {
+                work_done_token: None,
+            },
+            partial_result_params: PartialResultParams {
+                partial_result_token: None,
+            },
+        })
+        .await;
+
+    match res {
+        Some(GotoDefinitionResponse::Scalar(location)) => {
+            assert_eq!(
+                get_filepath_components(&location.uri, 3),
+                "mylib/modules/__init__.py"
+            );
+            assert_eq!(location.range, Range::default());
+        }
+        other => panic!("Expected scalar location response, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_goto_definition_class_segment() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+test:
+  _target_: class_methods.ModelFactory.from_config
+  config: {}
+"#;
+    ctx.open_document("test.yaml", content.to_string()).await;
+
+    let uri = ctx.doc_uri("test.yaml");
+    let goto = |character: u32| GotoDefinitionParams {
+        text_document_position_params: TextDocumentPositionParams {
+            position: Position { line: 2, character },
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+        },
+        work_done_progress_params: WorkDoneProgressParams {
+            work_done_token: None,
+        },
+        partial_result_params: PartialResultParams {
+            partial_result_token: None,
+        },
+    };
+
+    // Cursor inside `ModelFactory`: `class_methods.ModelFactory` is not a
+    // module, so jump to the class rather than the `from_config` method.
+    let class_res = ctx.request::<request::GotoDefinition>(goto(30)).await;
+    let class_location = match class_res {
+        Some(GotoDefinitionResponse::Scalar(location)) => location,
+        other => panic!("Expected scalar location response, got {other:?}"),
+    };
+    assert_eq!(
+        get_filepath_components(&class_location.uri, 1),
+        "class_methods.py"
+    );
+    // `class ModelFactory:` is on line 7 (1-based).
+    assert_eq!(class_location.range.start.line, 6);
+
+    // Cursor on the last segment still resolves the full target (the method).
+    let method_res = ctx.request::<request::GotoDefinition>(goto(45)).await;
+    match method_res {
+        Some(GotoDefinitionResponse::Scalar(location)) => {
+            assert_eq!(get_filepath_components(&location.uri, 1), "class_methods.py");
+            assert_ne!(location.range.start.line, class_location.range.start.line);
+        }
+        other => panic!("Expected scalar location response, got {other:?}"),
     }
 }
