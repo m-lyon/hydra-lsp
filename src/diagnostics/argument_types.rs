@@ -2,10 +2,10 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 
-use super::{create_diagnostic, diagnostic_in};
+use super::diagnostic_in;
 use crate::python::call_check::{ConfigContainer, TargetCallCheck};
 use crate::rules::DiagnosticRule;
-use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, HydraObject, utf16_len};
+use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, HydraObject};
 
 /// Report the argument types `check` found wrong in `hydra_obj`'s call.
 ///
@@ -56,17 +56,8 @@ pub(super) fn argument_type_diagnostics(
                  '# hydrust: convert[all]' for the file, to pass a plain '{plain}'"
             ));
         }
-        // A list or mapping value has no columns of its own, so a keyword's key stands in.
-        let (start, end) = match &param.kind {
-            ArgKind::Keyword { key, key_start } if param.value_end <= param.value_start => {
-                (*key_start, key_start + utf16_len(key))
-            }
-            _ => (param.value_start, param.value_end),
-        };
-        diagnostics.push(create_diagnostic(
-            param.line,
-            start,
-            end,
+        diagnostics.push(diagnostic_in(
+            param.value_range,
             DiagnosticSeverity::ERROR,
             Some(rule),
             message,
@@ -105,14 +96,17 @@ mod tests {
         }
     }
 
-    /// `(line, start, end, message)` of each argument type diagnostic for the first node of
-    /// `yaml`.
+    type Start = (u32, u32);
+    type End = (u32, u32);
+
+    /// `((line, start), (end line, end), message)` of each argument type diagnostic for the
+    /// first node of `yaml`.
     fn argument_types(
         yaml: &str,
         check: &TargetCallCheck,
         keys_match_an_overload: bool,
         disabled: &[DiagnosticRule],
-    ) -> Vec<(u32, u32, u32, String)> {
+    ) -> Vec<(Start, End, String)> {
         let parsed = YamlParser::parse(yaml).unwrap();
         let suppressions: HashSet<_> = parsed
             .file_suppressions
@@ -136,9 +130,8 @@ mod tests {
             );
             assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
             (
-                d.range.start.line,
-                d.range.start.character,
-                d.range.end.character,
+                (d.range.start.line, d.range.start.character),
+                (d.range.end.line, d.range.end.character),
                 d.message,
             )
         })
@@ -177,25 +170,21 @@ m:
         assert_eq!(
             argument_types(yaml, &check, true, &[]),
             [
-                // A list value has no columns, so the key stands in.
                 (
-                    2,
-                    2,
-                    4,
+                    (2, 6),
+                    (2, 9),
                     expected("'xs' of 'f'") + &hint("list", "ListConfig", "list")
                 ),
-                (3, 5, 8, expected("'n' of 'f'")),
-                (4, 14, 15, expected("'b' (_args_[1]) of 'f'")),
+                ((3, 5), (3, 8), expected("'n' of 'f'")),
+                ((4, 14), (4, 15), expected("'b' (_args_[1]) of 'f'")),
                 (
-                    4,
-                    11,
-                    12,
+                    (4, 11),
+                    (4, 12),
                     expected("_args_[0] of 'f'") + &hint("mapping", "DictConfig", "dict")
                 ),
                 (
-                    1,
-                    12,
-                    17,
+                    (1, 12),
+                    (1, 17),
                     "No overload of 'f' accepts these argument types".to_string()
                 ),
             ]
@@ -220,7 +209,7 @@ m:
 ";
         let lines: Vec<_> = argument_types(yaml, &check, true, &[])
             .into_iter()
-            .map(|(line, ..)| line)
+            .map(|((line, _), ..)| line)
             .collect();
         assert_eq!(lines, [3, 1]);
 
@@ -230,6 +219,54 @@ m:
         assert!(argument_types(&file, &check, true, &[]).is_empty());
         assert!(
             argument_types(yaml, &check, true, &[DiagnosticRule::InvalidArgumentType]).is_empty()
+        );
+    }
+
+    /// A list or mapping value is underlined whole, bracket to bracket, or from its first
+    /// entry to the end of its last.
+    #[test]
+    fn test_argument_type_diagnostics_on_collections() {
+        let yaml = "\
+m:
+  _target_: pkg.f
+  flow: [1, 2]
+  multiline: {a: 1,
+    b: 2}
+  block:
+    - 1
+    - [2,
+       3]
+  mapping:
+    a: 1
+    b:
+      c: 2
+  _args_:
+    - [1, 2]
+    - - 1
+      - 2
+    - a: 1
+      b: 2
+";
+        let check = TargetCallCheck {
+            callable: "f".to_string(),
+            mismatches: (0..7).map(|i| mismatch(i, None, None)).collect(),
+            no_matching_overload: false,
+        };
+        let ranges: Vec<_> = argument_types(yaml, &check, true, &[])
+            .into_iter()
+            .map(|(start, end, _)| (start, end))
+            .collect();
+        assert_eq!(
+            ranges,
+            [
+                ((2, 8), (2, 14)),
+                ((3, 13), (4, 9)),
+                ((6, 4), (8, 9)),
+                ((10, 4), (12, 10)),
+                ((14, 6), (14, 12)),
+                ((15, 6), (16, 9)),
+                ((17, 6), (18, 10)),
+            ]
         );
     }
 }

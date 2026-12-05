@@ -837,9 +837,9 @@ fn test_check_reports_invalid_argument_types() {
         codes,
         [
             "config.yaml:6:12",
-            "config.yaml:7:5",
+            "config.yaml:7:13",
             "config.yaml:9:14",
-            "config.yaml:13:3"
+            "config.yaml:14:5"
         ],
         "got: {}",
         result.stdout

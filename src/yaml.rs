@@ -1,6 +1,6 @@
 use hashlink::LinkedHashMap;
 use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
-use saphyr_parser::Parser;
+use saphyr_parser::{Event, Marker, Parser, Span, SpannedEventReceiver};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
@@ -283,9 +283,10 @@ pub struct Parameter {
     /// When this parameter is a `_target_` mapping, `child` is the index in the
     /// `hydra_objects` vector of the corresponding `HydraObject`.
     pub child: Option<usize>,
+    /// The key's line for a keyword argument, or the value's first line for a positional one.
     pub line: u32,
-    pub value_start: u32,
-    pub value_end: u32,
+    /// The value's range. A list or mapping can span several lines.
+    pub value_range: Range,
     pub suppressed_rules: HashSet<DiagnosticRule>,
 }
 
@@ -638,10 +639,9 @@ impl ParsedContent {
 
 /// Convert saphyr's 1-based marker line to the 0-based line the LSP wants.
 ///
-/// saphyr leaves the span unset on every collection node: a sequence or mapping
-/// reports `(0, 0)..(0, 0)`, including the inner list of `_args_: [[1, 2], 3]`.
-/// Subtracting one from an unset marker underflows, so it falls back to
-/// `enclosing` — the line of the nearest node that does carry a position.
+/// A node saphyr gives no position, such as a bad value, reports line 0.
+/// Subtracting one from it would underflow, so it falls back to `enclosing`,
+/// the line of the nearest node that does carry a position.
 pub(crate) fn marker_to_line0(marker_line: usize, enclosing: u32) -> u32 {
     match marker_line.checked_sub(1) {
         Some(line) => line as u32,
@@ -659,19 +659,25 @@ struct EntrySpan {
     value_end: u32,
 }
 
-/// Where a `key: value` mapping entry sits. The value's columns are measured
-/// on the key's line, and a collection value (which saphyr leaves
-/// unpositioned) gets `0..0`.
+/// Where a `key: value` mapping entry sits. A value that is not wholly on the
+/// key's line, such as a block collection, gets `0..0`.
 ///
 /// Every caller passes a scalar key, which saphyr always positions; the
 /// fallback to line 0 only keeps an unpositioned key from underflowing.
 fn entry_span(key: &MarkedYamlOwned, value: &MarkedYamlOwned, lines: &[&str]) -> EntrySpan {
     let line = marker_to_line0(key.span.start.line(), 0);
+    let value_range = node_lsp_range(value, lines, line);
+    let (value_start, value_end) = if value_range.start.line == line && value_range.end.line == line
+    {
+        (value_range.start.character, value_range.end.character)
+    } else {
+        (0, 0)
+    };
     EntrySpan {
         line,
         key_start: cp_to_utf16_col(lines, line, key.span.start.col() as u32),
-        value_start: cp_to_utf16_col(lines, line, value.span.start.col() as u32),
-        value_end: cp_to_utf16_col(lines, line, value.span.end.col() as u32),
+        value_start,
+        value_end,
     }
 }
 
@@ -683,66 +689,26 @@ fn find_entry<'a>(
     map.iter().find(|(k, _)| k.data.as_str() == Some(key))
 }
 
-/// The first node at or below `node` that saphyr gave a position, in document
-/// order. `None` only for an empty collection, which has nothing to borrow from.
-fn first_positioned(node: &MarkedYamlOwned) -> Option<&MarkedYamlOwned> {
-    if node.span.start.line() != 0 {
-        return Some(node);
-    }
-    if let Some(seq) = node.data.as_sequence() {
-        return seq.iter().find_map(first_positioned);
-    }
-    if let Some(map) = node.data.as_mapping() {
-        return map
-            .iter()
-            .find_map(|(k, v)| first_positioned(k).or_else(|| first_positioned(v)));
-    }
-    None
-}
-
-/// The last node at or below `node` that saphyr gave a position. Mirror of
-/// [`first_positioned`].
-fn last_positioned(node: &MarkedYamlOwned) -> Option<&MarkedYamlOwned> {
-    if node.span.start.line() != 0 {
-        return Some(node);
-    }
-    if let Some(seq) = node.data.as_sequence() {
-        return seq.iter().rev().find_map(last_positioned);
-    }
-    if let Some(map) = node.data.as_mapping() {
-        return map
-            .iter()
-            .rev()
-            .find_map(|(k, v)| last_positioned(v).or_else(|| last_positioned(k)));
-    }
-    None
-}
-
-/// The source range of `node` as `(0-based line, UTF-16 start col, UTF-16 end col)`.
-///
-/// Scalars carry their own position and are returned unchanged. Collections
-/// carry none — saphyr reports `(0, 0)..(0, 0)` for every sequence and mapping —
-/// so they borrow the line and start column of their first positioned
-/// descendant and the end column of their last, which puts `- [1, 2]` on the
-/// line its `1` is on rather than on the line of whatever contains it.
+/// The source range of `node` as `(0-based line, UTF-16 start col, UTF-16 end col)`, for a
+/// node on one line. A node that spans lines gets an empty range at its start.
 fn node_range(node: &MarkedYamlOwned, lines: &[&str], enclosing: u32) -> (u32, u32, u32) {
-    let Some(start_node) = first_positioned(node) else {
-        return (enclosing, 0, 0);
-    };
-    let line = marker_to_line0(start_node.span.start.line(), enclosing);
-    let start = cp_to_utf16_col(lines, line, start_node.span.start.col() as u32);
-
-    // Only extend to the last descendant when it ends on the same line; a
-    // multi-line collection would otherwise produce a backwards range.
-    let end_node = last_positioned(node).unwrap_or(start_node);
-    let end_node = if marker_to_line0(end_node.span.end.line(), enclosing) == line {
-        end_node
+    let range = node_lsp_range(node, lines, enclosing);
+    let start = range.start.character;
+    let end = if range.end.line == range.start.line {
+        range.end.character
     } else {
-        start_node
+        start
     };
-    let end = cp_to_utf16_col(lines, line, end_node.span.end.col() as u32);
+    (range.start.line, start, end)
+}
 
-    (line, start, end)
+/// The source range of `node`, with UTF-16 columns.
+fn node_lsp_range(node: &MarkedYamlOwned, lines: &[&str], enclosing: u32) -> Range {
+    let position = |marker: Marker| {
+        let line = marker_to_line0(marker.line(), enclosing);
+        Position::new(line, cp_to_utf16_col(lines, line, marker.col() as u32))
+    };
+    Range::new(position(node.span.start), position(node.span.end))
 }
 
 /// Convert a saphyr `MarkedYamlOwned` node to `YamlValue`
@@ -794,26 +760,108 @@ fn node_to_yaml_value(node: &MarkedYamlOwned, lines: &[&str], enclosing_line: u3
 
 /// Load the documents in `content`, as `MarkedYamlOwned::load_from_str` does, along with
 /// each untagged scalar as it is written, by the codepoint index it starts at.
+///
+/// Unlike `load_from_str`, each collection node gets a span: `MarkedYamlOwned` drops the
+/// positions saphyr's events give collections.
 fn load_documents(
     content: &str,
 ) -> Result<(Vec<MarkedYamlOwned>, HashMap<usize, Scalar>), saphyr::ScanError> {
-    let mut loader = YamlLoader::default();
-    loader.early_parse(false);
+    let mut loader = SpannedLoader::default();
+    loader.loader.early_parse(false);
     Parser::new_from_iter(content.chars()).load(&mut loader, true)?;
-    let mut docs: Vec<MarkedYamlOwned> = loader.into_documents();
+    let mut docs: Vec<MarkedYamlOwned> = loader.loader.into_documents();
+    let mut collections = loader.collections.iter();
     let mut scalars = HashMap::new();
     for doc in &mut docs {
-        resolve_scalars(doc, &mut scalars);
+        resolve_nodes(doc, &mut scalars, &mut collections);
     }
     Ok((docs, scalars))
 }
 
+/// Where a collection starts, and where it ends if it is a flow collection. A block
+/// collection's end event is wherever the next token is, so its end is taken from its last
+/// entry instead.
+struct CollectionSpan {
+    start: Marker,
+    flow_end: Option<Marker>,
+}
+
+/// A `YamlLoader` that also records each collection's span from its events, in the order the
+/// collections start.
+#[derive(Default)]
+struct SpannedLoader<'input> {
+    loader: YamlLoader<'input, MarkedYamlOwned>,
+    collections: Vec<CollectionSpan>,
+    /// The collections that have started and not ended: their index, and whether they are flow
+    /// collections.
+    open: Vec<(usize, bool)>,
+}
+
+impl<'input> SpannedEventReceiver<'input> for SpannedLoader<'input> {
+    fn on_event(&mut self, event: Event<'input>, span: Span) {
+        match event {
+            Event::SequenceStart(..) | Event::MappingStart(..) => {
+                // A block collection's start event is empty, at its first `-` or key; a flow
+                // collection's covers its opening bracket.
+                let flow = span.end.index() > span.start.index();
+                self.open.push((self.collections.len(), flow));
+                self.collections.push(CollectionSpan {
+                    start: span.start,
+                    flow_end: None,
+                });
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                if let Some((index, true)) = self.open.pop() {
+                    self.collections[index].flow_end = Some(span.end);
+                }
+            }
+            _ => {}
+        }
+        self.loader.on_event(event, span);
+    }
+}
+
 /// Resolve each scalar below `node` into its YAML 1.2 value, recording its text and style in
-/// `scalars` first.
+/// `scalars` first, and give each collection its span from `collections`.
 ///
 /// saphyr's own `parse_representation_recursive` drops a tagged node, so this walks the
-/// tree itself.
-fn resolve_scalars(node: &mut MarkedYamlOwned, scalars: &mut HashMap<usize, Scalar>) {
+/// tree itself. The walk visits collections in the order they start in the source, as their
+/// events did.
+fn resolve_nodes<'a>(
+    node: &mut MarkedYamlOwned,
+    scalars: &mut HashMap<usize, Scalar>,
+    collections: &mut std::slice::Iter<'a, CollectionSpan>,
+) {
+    let collection = matches!(
+        node.data,
+        YamlDataOwned::Sequence(_) | YamlDataOwned::Mapping(_) | YamlDataOwned::Tagged(..)
+    );
+    if collection && node.span.start.line() != 0 {
+        // An alias's copy of its anchor's collection, which only the alias itself positions.
+        // Its collections had no events of their own.
+        resolve_children(node, scalars, &mut [].iter());
+        return;
+    }
+    let span = match node.data {
+        YamlDataOwned::Sequence(_) | YamlDataOwned::Mapping(_) => collections.next(),
+        _ => None,
+    };
+    resolve_children(node, scalars, collections);
+    if let Some(span) = span {
+        let end = span.flow_end.unwrap_or_else(|| {
+            last_child_end(&node.data).map_or(span.start, |end| max_marker(span.start, end))
+        });
+        node.span = Span::new(span.start, end);
+    } else if let YamlDataOwned::Tagged(_, inner) = &node.data {
+        node.span = inner.span;
+    }
+}
+
+fn resolve_children<'a>(
+    node: &mut MarkedYamlOwned,
+    scalars: &mut HashMap<usize, Scalar>,
+    collections: &mut std::slice::Iter<'a, CollectionSpan>,
+) {
     match &mut node.data {
         YamlDataOwned::Representation(text, style, tag) => {
             if tag.is_none() {
@@ -828,22 +876,38 @@ fn resolve_scalars(node: &mut MarkedYamlOwned, scalars: &mut HashMap<usize, Scal
         }
         YamlDataOwned::Sequence(items) => {
             for item in items {
-                resolve_scalars(item, scalars);
+                resolve_nodes(item, scalars, collections);
             }
         }
         YamlDataOwned::Mapping(map) => {
             *map = std::mem::take(map)
                 .into_iter()
                 .map(|(mut key, mut value)| {
-                    resolve_scalars(&mut key, scalars);
-                    resolve_scalars(&mut value, scalars);
+                    resolve_nodes(&mut key, scalars, collections);
+                    resolve_nodes(&mut value, scalars, collections);
                     (key, value)
                 })
                 .collect();
         }
-        YamlDataOwned::Tagged(_, inner) => resolve_scalars(inner, scalars),
+        YamlDataOwned::Tagged(_, inner) => resolve_nodes(inner, scalars, collections),
         YamlDataOwned::Value(_) | YamlDataOwned::Alias(_) | YamlDataOwned::BadValue => {}
     }
+}
+
+/// Where the last entry of a block collection ends.
+fn last_child_end(data: &YamlDataOwned<MarkedYamlOwned>) -> Option<Marker> {
+    match data {
+        YamlDataOwned::Sequence(items) => items.last().map(|item| item.span.end),
+        // An empty value, as in `key:`, can end before its key does.
+        YamlDataOwned::Mapping(map) => map
+            .back()
+            .map(|(key, value)| max_marker(key.span.end, value.span.end)),
+        _ => None,
+    }
+}
+
+fn max_marker(a: Marker, b: Marker) -> Marker {
+    if b.index() > a.index() { b } else { a }
 }
 
 /// The scalar `node` as it is written, or `None` for a collection or a tagged scalar.
@@ -1187,18 +1251,14 @@ impl YamlParser {
             let positional_params: Vec<Parameter> = seq
                 .iter()
                 .map(|item| {
-                    // A nested list or mapping (`_args_: [[1, 2, 3]]`) carries no
-                    // position of its own; `node_range` borrows one from its
-                    // contents so block-style entries keep their own line.
-                    let (arg_line, arg_value_start, arg_value_end) = node_range(item, lines, line);
+                    let value_range = node_lsp_range(item, lines, line);
                     Parameter {
                         kind: ArgKind::Positional,
-                        value: node_to_yaml_value(item, lines, arg_line),
+                        value: node_to_yaml_value(item, lines, value_range.start.line),
                         scalar: scalar_of(item, scalars),
                         child: None,
-                        line: arg_line,
-                        value_start: arg_value_start,
-                        value_end: arg_value_end,
+                        line: value_range.start.line,
+                        value_range,
                         suppressed_rules: HashSet::new(),
                     }
                 })
@@ -1206,10 +1266,9 @@ impl YamlParser {
 
             // Detect an inline flow sequence from the source itself: the value
             // after `_args_:` opens with `[` on the key's own line. Inferring it
-            // from the entries' lines instead would be forgeable — an entry with
-            // no position of its own borrows the key's line, so a block sequence
-            // of empty collections would look inline — and a `[` anywhere on the
-            // line, a comment's included, would then be read as the sequence.
+            // from the entries' lines instead would be forgeable, and a `[`
+            // anywhere on the line, a comment's included, would then be read as
+            // the sequence.
             //
             // `bracket_col` is reported in UTF-16 units; `text_after_bracket` is
             // the raw remainder of the line.
@@ -1362,8 +1421,7 @@ impl YamlParser {
                     scalar: scalar_of(val_node, scalars),
                     child,
                     line: span.line,
-                    value_start: span.value_start,
-                    value_end: span.value_end,
+                    value_range: node_lsp_range(val_node, lines, span.line),
                     suppressed_rules: HashSet::new(),
                 });
             }
@@ -1623,8 +1681,9 @@ impl YamlParser {
                     });
                 }
             } else {
-                let length = param.value_end.saturating_sub(param.value_start);
-                if length == 0 {
+                let range = param.value_range;
+                let length = range.end.character.saturating_sub(range.start.character);
+                if range.start.line != range.end.line || length == 0 {
                     continue;
                 }
                 let token_type = match &param.value {
@@ -1634,8 +1693,8 @@ impl YamlParser {
                     _ => SemanticTokenType::Property,
                 };
                 tokens.push(HydraSemanticToken {
-                    line: param.line,
-                    start_char: param.value_start,
+                    line: range.start.line,
+                    start_char: range.start.character,
                     length,
                     token_type,
                 });
@@ -3496,9 +3555,8 @@ model:
         );
     }
 
-    /// saphyr gives collection nodes no position at all, so a list nested
-    /// inside `_args_` used to underflow the 1-based line conversion and panic.
-    /// Passing a list as a single positional argument is exactly what
+    /// A list nested inside `_args_` is positioned bracket to bracket. Passing a
+    /// list as a single positional argument is exactly what
     /// `_target_: builtins.len` with `_args_: [[1, 2, 3]]` needs.
     #[test]
     fn test_args_with_nested_collections() {
@@ -3516,16 +3574,16 @@ model:
             .filter(|p| p.is_positional())
             .collect();
         assert_eq!(positional.len(), 2);
-        // Both nested values borrow a position from their contents, which puts
-        // them on the `_args_` line (index 3, counting the leading blank line)
-        // rather than on line 0.
+        // Both are on the `_args_` line (index 3, counting the leading blank line).
         assert!(positional.iter().all(|p| p.line == 3));
-        // The range covers the nested contents, not column 0.
-        assert!(positional.iter().all(|p| p.value_start > 0));
+        let ranges: Vec<_> = positional
+            .iter()
+            .map(|p| (p.value_range.start.character, p.value_range.end.character))
+            .collect();
+        assert_eq!(ranges, [(11, 20), (22, 28)]);
     }
 
-    /// A block-style `_args_` whose entries are themselves lists: each entry
-    /// has no position, so it inherits the `_args_` line.
+    /// A block-style `_args_` whose entries are themselves lists.
     #[test]
     fn test_args_block_style_with_nested_collections() {
         let content = r#"
@@ -3543,9 +3601,7 @@ model:
             .filter(|p| p.is_positional())
             .collect();
         assert_eq!(positional.len(), 2);
-        // Each entry keeps its own line, so signature help can find it. Both
-        // would collapse onto the `_args_` line if the nested lists fell back to
-        // the enclosing position instead of borrowing one from their contents.
+        // Each entry keeps its own line, so signature help can find it.
         assert_eq!(positional[0].line, 4);
         assert_eq!(positional[1].line, 5);
 
@@ -3554,9 +3610,8 @@ model:
         assert!(parsed.param_line_map.contains_key(&5));
     }
 
-    /// An empty collection has no descendant to borrow a position from, so it
-    /// falls back to the enclosing line. It is still counted as an argument —
-    /// the documented cost is that it gets no signature help of its own.
+    /// An empty collection keeps its own line too, and is still counted as an
+    /// argument.
     #[test]
     fn test_args_with_empty_nested_collections() {
         let content = r#"
@@ -3575,16 +3630,14 @@ model:
             .collect();
 
         assert_eq!(positional.len(), 2, "both entries are still arguments");
-        // The empty one has no position of its own and lands on `_args_`; the
-        // one with contents keeps its own line.
-        assert_eq!(positional[0].line, 3);
+        assert_eq!(positional[0].line, 4);
         assert_eq!(positional[1].line, 5);
+        assert!(parsed.param_line_map.contains_key(&4));
         assert!(parsed.param_line_map.contains_key(&5));
     }
 
-    /// A block sequence whose entries are *all* unpositioned must still be read
-    /// as block style. Inferring that from the entries' lines would call it
-    /// inline, and the comment's bracket would then be mistaken for the
+    /// A block sequence must be read as block style even when a comment after
+    /// `_args_:` holds a bracket, which would otherwise be mistaken for the
     /// sequence's opening one.
     #[test]
     fn test_block_args_with_a_bracket_in_a_comment_is_not_inline() {
@@ -3621,7 +3674,7 @@ model:
         let inline = args
             .value
             .as_ref()
-            .expect("a genuine flow sequence, even with an unpositioned entry");
+            .expect("a genuine flow sequence, even with an empty entry");
         assert!(inline.text_after_bracket.starts_with("[1, 2], []]"));
     }
 
@@ -4050,7 +4103,7 @@ model:
             .iter()
             .find_map(|p| match &p.kind {
                 ArgKind::Keyword { key, key_start } if key == "😀x" => {
-                    Some((*key_start, p.value_start))
+                    Some((*key_start, p.value_range.start.character))
                 }
                 _ => None,
             })

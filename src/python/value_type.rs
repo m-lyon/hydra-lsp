@@ -170,8 +170,7 @@ mod tests {
             }),
             child: None,
             line: 0,
-            value_start: 0,
-            value_end: 0,
+            value_range: Default::default(),
             suppressed_rules: HashSet::new(),
         }
     }
