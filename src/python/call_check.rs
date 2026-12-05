@@ -435,4 +435,34 @@ not_recursive:
             ["shapes.configure:14 model: DictConfig <- dict[str, Unknown]"]
         );
     }
+
+    #[test]
+    fn nested_targets_in_args() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+flow:
+  _target_: shapes.train
+  _args_: [{_target_: shapes.Point, x: 1}, 0.1]
+block:
+  _target_: shapes.train
+  _args_:
+    - _target_: shapes.Model
+      width: wide
+    - 0.1
+good:
+  _target_: shapes.train
+  _args_:
+    - _target_: shapes.make_model
+      width: 3
+  lr: 0.1
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            [
+                "shapes.train:3 model: Model <- Point",
+                "shapes.Model:8 width: int <- Literal[\"wide\"]",
+            ]
+        );
+    }
 }

@@ -278,11 +278,8 @@ pub enum ArgKind {
 pub struct Parameter {
     pub kind: ArgKind,
     pub value: YamlValue,
-    /// Original scalar value from the YAML, if it was a scalar.
-    pub scalar: Option<Scalar>,
-    /// When this parameter is a `_target_` mapping, `child` is the index in the
-    /// `hydra_objects` vector of the corresponding `HydraObject`.
-    pub child: Option<usize>,
+    /// The value as it is written, for typing it as OmegaConf loads it.
+    pub config: ConfigValue,
     /// The key's line for a keyword argument, or the value's first line for a positional one.
     pub line: u32,
     /// The value's range. A list or mapping can span several lines.
@@ -302,6 +299,72 @@ impl Parameter {
     /// Whether this is a positional argument from `_args_`.
     pub fn is_positional(&self) -> bool {
         self.kind == ArgKind::Positional
+    }
+
+    /// The value as it is written, if it is an untagged scalar.
+    pub fn scalar(&self) -> Option<&Scalar> {
+        match &self.config {
+            ConfigValue::Scalar(scalar) => Some(scalar),
+            _ => None,
+        }
+    }
+
+    /// When the value is a `_target_` mapping, the index of its node in
+    /// `ParsedContent::hydra_objects`.
+    pub fn child(&self) -> Option<usize> {
+        match self.config {
+            ConfigValue::Mapping { node, .. } => node,
+            _ => None,
+        }
+    }
+}
+
+/// A value as it is written, with each scalar's text and each `_target_` mapping's node: what
+/// typing a value as OmegaConf loads it, and Hydra builds it, needs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigValue {
+    Scalar(Scalar),
+    Sequence(Vec<ConfigValue>),
+    Mapping {
+        /// The entries with a string key. hydrust does not type other keys.
+        entries: Vec<(String, ConfigValue)>,
+        /// For a mapping with a string `_target_`, the index of its node in
+        /// `ParsedContent::hydra_objects`.
+        node: Option<usize>,
+    },
+    /// A tagged value, or one saphyr could not read.
+    Other,
+}
+
+impl ConfigValue {
+    /// Whether this is a mapping with a `_target_` key.
+    pub fn has_target(&self) -> bool {
+        match self {
+            ConfigValue::Mapping { entries, .. } => {
+                entries.iter().any(|(key, _)| key == TARGET_KEY)
+            }
+            _ => false,
+        }
+    }
+
+    /// `node` as it is written, with no `_target_` node linked.
+    fn of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) -> Self {
+        match &node.data {
+            YamlDataOwned::Value(_) => scalar_of(node, scalars).map_or(Self::Other, Self::Scalar),
+            YamlDataOwned::Sequence(items) => {
+                Self::Sequence(items.iter().map(|item| Self::of(item, scalars)).collect())
+            }
+            YamlDataOwned::Mapping(map) => Self::Mapping {
+                entries: map
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        Some((key.data.as_str()?.to_string(), Self::of(value, scalars)))
+                    })
+                    .collect(),
+                node: None,
+            },
+            _ => Self::Other,
+        }
     }
 }
 
@@ -1094,8 +1157,8 @@ impl YamlParser {
     ) {
         let mut line_to_parameters: HashMap<u32, (usize, usize)> = HashMap::new();
 
-        for &i in line_map.values() {
-            for (pi, param) in hydra_objects[i].parameters.iter().enumerate() {
+        for (i, object) in hydra_objects.iter().enumerate() {
+            for (pi, param) in object.parameters.iter().enumerate() {
                 line_to_parameters.insert(param.line, (i, pi));
             }
         }
@@ -1107,12 +1170,15 @@ impl YamlParser {
             }
             let rules = inline_suppressions(line);
             if !rules.is_empty() {
-                if let Some(&ti) = line_map.get(&line_num) {
-                    hydra_objects[ti].suppressed_rules.extend(rules);
-                } else if let Some(&(ti, pi)) = line_to_parameters.get(&line_num) {
+                // A nested `_target_` can start on its parent's parameter line, as in
+                // `- _target_: pkg.A` under `_args_`, so the comment applies to both.
+                if let Some(&(ti, pi)) = line_to_parameters.get(&line_num) {
                     hydra_objects[ti].parameters[pi]
                         .suppressed_rules
-                        .extend(rules);
+                        .extend(rules.iter().copied());
+                }
+                if let Some(&ti) = line_map.get(&line_num) {
+                    hydra_objects[ti].suppressed_rules.extend(rules);
                 }
             }
         }
@@ -1235,62 +1301,66 @@ impl YamlParser {
         line_text[value..].starts_with('[').then_some(value)
     }
 
-    /// Extract the `_args_` Hydra keyword from a mapping.
-    /// Returns the HydraParameter and any positional parameters parsed from the list.
+    /// Extract the `_args_` Hydra keyword, with a positional parameter for each entry. A
+    /// `_target_` mapping among them is extracted as a node of its own.
+    ///
     /// For inline flow sequences (`[a, b]`), the HydraParameter value carries
     /// an [`InlineArgsText`] with the bracket column and trailing text.
     fn extract_args_keyword(
-        map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
+        key_node: &MarkedYamlOwned,
+        val_node: &MarkedYamlOwned,
         lines: &[&str],
         scalars: &HashMap<usize, Scalar>,
-    ) -> Option<(HydraParameter<Option<InlineArgsText>>, Vec<Parameter>)> {
-        let (key_node, val_node) = find_entry(map, ARGS_KEY)?;
+        options: InstantiateOptions,
+        hydra_objects: &mut Vec<HydraObject>,
+    ) -> (HydraParameter<Option<InlineArgsText>>, Vec<Parameter>) {
         let span = entry_span(key_node, val_node, lines);
         let line = span.line;
-        if let Some(seq) = val_node.data.as_sequence() {
-            let positional_params: Vec<Parameter> = seq
-                .iter()
-                .map(|item| {
-                    let value_range = node_lsp_range(item, lines, line);
-                    Parameter {
-                        kind: ArgKind::Positional,
-                        value: node_to_yaml_value(item, lines, value_range.start.line),
-                        scalar: scalar_of(item, scalars),
-                        child: None,
-                        line: value_range.start.line,
-                        value_range,
-                        suppressed_rules: HashSet::new(),
-                    }
-                })
-                .collect();
+        let Some(seq) = val_node.data.as_sequence() else {
+            return (HydraParameter::new(None, true, span), Vec::new());
+        };
+        let positional_params: Vec<Parameter> = seq
+            .iter()
+            .map(|item| {
+                let config =
+                    Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects);
+                let value_range = node_lsp_range(item, lines, line);
+                Parameter {
+                    kind: ArgKind::Positional,
+                    value: node_to_yaml_value(item, lines, value_range.start.line),
+                    config,
+                    line: value_range.start.line,
+                    value_range,
+                    suppressed_rules: HashSet::new(),
+                }
+            })
+            .collect();
 
-            // Detect an inline flow sequence from the source itself: the value
-            // after `_args_:` opens with `[` on the key's own line. Inferring it
-            // from the entries' lines instead would be forgeable, and a `[`
-            // anywhere on the line, a comment's included, would then be read as
-            // the sequence.
-            //
-            // `bracket_col` is reported in UTF-16 units; `text_after_bracket` is
-            // the raw remainder of the line.
-            let line_text = lines.get(line as usize).copied().unwrap_or("");
-            let inline_info =
-                Self::value_bracket_byte(line_text).map(|bracket_byte| InlineArgsText {
-                    bracket_col: utf16_len(&line_text[..bracket_byte]),
-                    text_after_bracket: line_text[bracket_byte + 1..].to_string(),
-                });
+        // Detect an inline flow sequence from the source itself: the value
+        // after `_args_:` opens with `[` on the key's own line. Inferring it
+        // from the entries' lines instead would be forgeable, and a `[`
+        // anywhere on the line, a comment's included, would then be read as
+        // the sequence.
+        //
+        // `bracket_col` is reported in UTF-16 units; `text_after_bracket` is
+        // the raw remainder of the line.
+        let line_text = lines.get(line as usize).copied().unwrap_or("");
+        let inline_info = Self::value_bracket_byte(line_text).map(|bracket_byte| InlineArgsText {
+            bracket_col: utf16_len(&line_text[..bracket_byte]),
+            text_after_bracket: line_text[bracket_byte + 1..].to_string(),
+        });
 
-            Some((
-                HydraParameter::new(inline_info, false, span),
-                positional_params,
-            ))
-        } else {
-            Some((HydraParameter::new(None, true, span), Vec::new()))
-        }
+        (
+            HydraParameter::new(inline_info, false, span),
+            positional_params,
+        )
     }
 
     /// Recursively extract all `_target_` references and their parameters
-    /// from a marked YAML node
+    /// from a marked YAML node, and return the node as a [`ConfigValue`] linked
+    /// to the nodes extracted from it.
     ///
+    /// A `_target_` mapping is pushed ahead of the nodes nested in it.
     /// `options` are the `_convert_` and `_recursive_` that `node` inherits from its ancestors.
     fn extract_hydra_objects(
         node: &MarkedYamlOwned,
@@ -1298,12 +1368,15 @@ impl YamlParser {
         scalars: &HashMap<usize, Scalar>,
         options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
-    ) {
+    ) -> ConfigValue {
         if node.data.contains_mapping_key(TARGET_KEY) {
             let map = node.data.as_mapping().expect("Expected a mapping node");
             let options = options.with_keys_of(map);
             let (key_node, value_node) =
                 find_entry(map, TARGET_KEY).expect("Expected _target_ key");
+            let Some(target_str) = value_node.data.as_str() else {
+                return ConfigValue::of(node, scalars);
+            };
 
             let bool_value = |node: &MarkedYamlOwned| node.data.as_bool();
             let partial = Self::extract_keyword(map, PARTIAL_KEY, lines, bool_value, false);
@@ -1315,57 +1388,67 @@ impl YamlParser {
                 |node| node.data.as_str()?.parse::<ConvertMode>().ok(),
                 ConvertMode::None,
             );
-            let args_result = Self::extract_args_keyword(map, lines, scalars);
+            let span = entry_span(key_node, value_node, lines);
 
-            if let Some(target_str) = value_node.data.as_str() {
-                let span = entry_span(key_node, value_node, lines);
+            // The target's value range is its text, inside any quotes.
+            let value_start = Self::compute_value_start(value_node, lines, span.line);
+            let target = HydraParameter {
+                value: target_str.to_string(),
+                line: span.line,
+                invalid: false,
+                key_start: span.key_start,
+                value_start,
+                value_end: value_start + utf16_len(target_str),
+            };
 
-                // The target's value range is its text, inside any quotes.
-                let value_start = Self::compute_value_start(value_node, lines, span.line);
-                let target = HydraParameter {
-                    value: target_str.to_string(),
-                    line: span.line,
-                    invalid: false,
-                    key_start: span.key_start,
-                    value_start,
-                    value_end: value_start + utf16_len(target_str),
-                };
+            // Create the target immediately to preserve order
+            let obj_index = hydra_objects.len();
+            hydra_objects.push(HydraObject {
+                target,
+                parameters: Vec::new(),
+                suppressed_rules: HashSet::new(),
+                partial,
+                recursive,
+                convert,
+                args: None,
+                instantiate_options: options,
+            });
+            let (parameters, args) =
+                Self::extract_parameters(map, lines, scalars, options, hydra_objects);
+            hydra_objects[obj_index].parameters = parameters;
+            hydra_objects[obj_index].args = args;
 
-                // Create the target immediately to preserve order
-                let obj_index = hydra_objects.len();
-                let (args, positional_params) = match args_result {
-                    Some((hp, params)) => (Some(hp), params),
-                    None => (None, Vec::new()),
-                };
-
-                hydra_objects.push(HydraObject {
-                    target,
-                    parameters: Vec::new(),
-                    suppressed_rules: HashSet::new(),
-                    partial,
-                    recursive,
-                    convert,
-                    args,
-                    instantiate_options: options,
-                });
-
-                // Extract keyword parameters from all other keys in this mapping
-                let mut parameters =
-                    Self::extract_parameters(map, lines, scalars, options, hydra_objects);
-                // Add positional parameters from _args_
-                parameters.extend(positional_params);
-                hydra_objects[obj_index].parameters = parameters;
+            match ConfigValue::of(node, scalars) {
+                ConfigValue::Mapping { entries, .. } => ConfigValue::Mapping {
+                    entries,
+                    node: Some(obj_index),
+                },
+                other => other,
             }
         } else if let Some(map) = node.data.as_mapping() {
-            // No _target_ found, recursively process nested mappings
             let options = options.with_keys_of(map);
-            for (_key, val) in map {
-                Self::extract_hydra_objects(val, lines, scalars, options, hydra_objects);
+            let entries = map
+                .iter()
+                .filter_map(|(key, value)| {
+                    let value =
+                        Self::extract_hydra_objects(value, lines, scalars, options, hydra_objects);
+                    Some((key.data.as_str()?.to_string(), value))
+                })
+                .collect();
+            ConfigValue::Mapping {
+                entries,
+                node: None,
             }
         } else if let Some(seq) = node.data.as_sequence() {
-            for item in seq {
-                Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects);
-            }
+            ConfigValue::Sequence(
+                seq.iter()
+                    .map(|item| {
+                        Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects)
+                    })
+                    .collect(),
+            )
+        } else {
+            ConfigValue::of(node, scalars)
         }
     }
 
@@ -1389,45 +1472,61 @@ impl YamlParser {
         utf16_col
     }
 
-    /// Extract parameters from a mapping that contains a `_target_` key
+    /// Extract the parameters of a mapping that contains a `_target_` key, keyword arguments
+    /// first, and its `_args_` keyword. Nested `_target_` mappings are extracted as nodes, in
+    /// the order they appear.
     fn extract_parameters(
         map_entries: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
         lines: &[&str],
         scalars: &HashMap<usize, Scalar>,
         options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
-    ) -> Vec<Parameter> {
+    ) -> (
+        Vec<Parameter>,
+        Option<HydraParameter<Option<InlineArgsText>>>,
+    ) {
         let mut parameters = Vec::new();
+        let mut positional = Vec::new();
+        let mut args = None;
 
         for (key_node, val_node) in map_entries {
-            if let Some(key_str) = key_node.data.as_str()
-                && !HYDRA_KEYWORDS.contains(&key_str)
-            {
-                // Recursively check for nested targets. A `_target_` mapping is pushed
-                // first, ahead of the nodes nested in it.
-                let child = hydra_objects.len();
-                Self::extract_hydra_objects(val_node, lines, scalars, options, hydra_objects);
-                let child = (val_node.data.contains_mapping_key(TARGET_KEY)
-                    && hydra_objects.len() > child)
-                    .then_some(child);
-
-                let span = entry_span(key_node, val_node, lines);
-                parameters.push(Parameter {
-                    kind: ArgKind::Keyword {
-                        key: key_str.to_string(),
-                        key_start: span.key_start,
-                    },
-                    value: node_to_yaml_value(val_node, lines, span.line),
-                    scalar: scalar_of(val_node, scalars),
-                    child,
-                    line: span.line,
-                    value_range: node_lsp_range(val_node, lines, span.line),
-                    suppressed_rules: HashSet::new(),
-                });
+            let Some(key_str) = key_node.data.as_str() else {
+                continue;
+            };
+            if key_str == ARGS_KEY {
+                let (hp, params) = Self::extract_args_keyword(
+                    key_node,
+                    val_node,
+                    lines,
+                    scalars,
+                    options,
+                    hydra_objects,
+                );
+                args = Some(hp);
+                positional = params;
+                continue;
             }
+            if HYDRA_KEYWORDS.contains(&key_str) {
+                continue;
+            }
+            let config =
+                Self::extract_hydra_objects(val_node, lines, scalars, options, hydra_objects);
+            let span = entry_span(key_node, val_node, lines);
+            parameters.push(Parameter {
+                kind: ArgKind::Keyword {
+                    key: key_str.to_string(),
+                    key_start: span.key_start,
+                },
+                value: node_to_yaml_value(val_node, lines, span.line),
+                config,
+                line: span.line,
+                value_range: node_lsp_range(val_node, lines, span.line),
+                suppressed_rules: HashSet::new(),
+            });
         }
 
-        parameters
+        parameters.extend(positional);
+        (parameters, args)
     }
 
     /// Count positional args and collect keyword keys from a parameter list.
@@ -4216,7 +4315,7 @@ m:
                 style,
             })
         };
-        let scalars: Vec<_> = parameters.iter().map(|p| p.scalar.clone()).collect();
+        let scalars: Vec<_> = parameters.iter().map(|p| p.scalar().cloned()).collect();
         assert_eq!(
             scalars,
             [
@@ -4242,7 +4341,7 @@ m:
     fn test_tagged_collection_is_kept() {
         let parameters = first_parameters("m:\n  _target_: pkg.f\n  xs: !custom [1, 2]\n");
         assert_eq!(parameters.len(), 1);
-        assert_eq!(parameters[0].scalar, None);
+        assert_eq!(parameters[0].scalar(), None);
     }
 
     #[test]
@@ -4276,10 +4375,87 @@ m:
         let children: Vec<_> = parsed.hydra_objects[0]
             .parameters
             .iter()
-            .map(|p| p.child)
+            .map(|p| p.child())
             .collect();
         assert_eq!(children, [Some(1), None, None, None]);
-        assert_eq!(parsed.hydra_objects[1].parameters[0].child, Some(2));
+        assert_eq!(parsed.hydra_objects[1].parameters[0].child(), Some(2));
+        // A `_target_` mapping in a list is linked from the list's entry.
+        let ConfigValue::Sequence(listed) = &parsed.hydra_objects[0].parameters[2].config else {
+            panic!("expected a sequence");
+        };
+        assert!(matches!(
+            listed[..],
+            [ConfigValue::Mapping { node: Some(3), .. }]
+        ));
+    }
+
+    #[test]
+    fn test_targets_in_args_are_nodes() {
+        let content = "\
+m:
+  _target_: pkg.Outer
+  _args_:
+    - _target_: pkg.Block
+      width: 1
+    - 2
+  flow:
+    _target_: pkg.Flow
+    _args_: [{_target_: pkg.Inline, x: 1}, [{_target_: pkg.Deep}]]
+  key: 3
+";
+        let parsed = YamlParser::parse(content).unwrap();
+        let summary: Vec<_> = parsed
+            .hydra_objects
+            .iter()
+            .map(|object| (object.target.value.as_str(), object.target.line))
+            .collect();
+        // In the order they appear, each ahead of the nodes nested in it.
+        assert_eq!(
+            summary,
+            [
+                ("pkg.Outer", 1),
+                ("pkg.Block", 3),
+                ("pkg.Flow", 7),
+                ("pkg.Inline", 8),
+                ("pkg.Deep", 8),
+            ]
+        );
+        let block = &parsed.hydra_objects[1];
+        assert_eq!(block.target.value_start, 16);
+        assert_eq!(block.parameters[0].line, 4);
+
+        let parameters = |index: usize| -> Vec<_> {
+            parsed.hydra_objects[index]
+                .parameters
+                .iter()
+                .map(|p| (p.key().map(str::to_string), p.child(), p.line))
+                .collect()
+        };
+        assert_eq!(
+            parameters(0),
+            [
+                (Some("flow".to_string()), Some(2), 6),
+                (Some("key".to_string()), None, 9),
+                (None, Some(1), 3),
+                (None, None, 5),
+            ]
+        );
+        assert_eq!(parameters(2), [(None, Some(3), 8), (None, None, 8)]);
+
+        let inline = &parsed.hydra_objects[3];
+        assert_eq!((inline.target.line, inline.target.value_start), (8, 24));
+        let ranges: Vec<_> = parsed.hydra_objects[2]
+            .parameters
+            .iter()
+            .map(|p| p.value_range)
+            .collect();
+        assert_eq!(
+            ranges,
+            [
+                Range::new(Position::new(8, 13), Position::new(8, 41)),
+                Range::new(Position::new(8, 43), Position::new(8, 65)),
+            ]
+        );
     }
 
     /// `(target, convert, recursive)` for each node of `content`.

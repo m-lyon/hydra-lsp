@@ -220,6 +220,17 @@ m:
         assert!(
             argument_types(yaml, &check, true, &[DiagnosticRule::InvalidArgumentType]).is_empty()
         );
+
+        // On a nested target's line, the comment also covers the parent's argument.
+        let nested = "\
+m:
+  _target_: pkg.f
+  a: {_target_: pkg.A}  # hydrust: ignore[invalid-argument-type]
+  _args_:
+    - _target_: pkg.B  # hydrust: ignore[invalid-argument-type]
+      x: 1
+";
+        assert!(argument_types(nested, &check, false, &[]).is_empty());
     }
 
     /// A list or mapping value is underlined whole, bracket to bracket, or from its first

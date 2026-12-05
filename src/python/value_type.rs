@@ -81,13 +81,12 @@ pub(super) fn parameter_type<'db>(
 ) -> Type<'db> {
     match &parameter.value {
         YamlValue::Mapping(map) if map.contains_key(TARGET_KEY) && recursive => {
-            // A `_target_` that is not a string, or one in `_args_`, which hydrust does not
-            // parse as a node.
-            parameter.child.map_or_else(Type::unknown, child)
+            // A `_target_` that is not a string is not parsed as a node.
+            parameter.child().map_or_else(Type::unknown, child)
         }
         YamlValue::Mapping(_) => containers.container(true, convert),
         YamlValue::Sequence(_) => containers.container(false, convert),
-        _ => match &parameter.scalar {
+        _ => match parameter.scalar() {
             Some(scalar) => scalar_type(db, env, scalar.config_value()),
             // A tagged scalar.
             None => Type::unknown(),
@@ -147,7 +146,7 @@ mod tests {
     use crate::database::HydraDatabase;
     use crate::python::cache::{PythonConfig, program};
     use crate::python::test_support::{canonicalize, system_path, test_db, write_file};
-    use crate::yaml::{ArgKind, Scalar};
+    use crate::yaml::{ArgKind, ConfigValue, Scalar};
 
     fn database(workspace: &std::path::Path) -> (HydraDatabase, PythonConfig) {
         let mut db = test_db();
@@ -164,11 +163,12 @@ mod tests {
         Parameter {
             kind: ArgKind::Positional,
             value,
-            scalar: scalar.map(|(text, style)| Scalar {
-                text: text.to_string(),
-                style,
+            config: scalar.map_or(ConfigValue::Other, |(text, style)| {
+                ConfigValue::Scalar(Scalar {
+                    text: text.to_string(),
+                    style,
+                })
             }),
-            child: None,
             line: 0,
             value_range: Default::default(),
             suppressed_rules: HashSet::new(),
@@ -189,7 +189,10 @@ mod tests {
             );
         }
         Parameter {
-            child,
+            config: ConfigValue::Mapping {
+                entries: Vec::new(),
+                node: child,
+            },
             ..parameter(YamlValue::Mapping(map), None)
         }
     }
@@ -261,7 +264,7 @@ mod tests {
                 display(&db, &parameter, none, true),
                 expected,
                 "{:?}",
-                parameter.scalar
+                parameter.scalar()
             );
         }
     }
