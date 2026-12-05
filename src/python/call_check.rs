@@ -5,12 +5,12 @@ use std::sync::Arc;
 use tracing::debug;
 use ty_module_resolver::ModuleName;
 use ty_python_semantic::ProgramEnvironment;
-use ty_python_semantic::embed::{Arg, ArgValue, check_call, check_partial_call, module_member};
+use ty_python_semantic::embed::{Arg, check_call, check_partial_call, literal_type, module_member};
 use ty_python_semantic::types::Type;
 
 use super::cache::{PythonConfig, TargetString, program, resolved_definition};
-use super::value_type::{ContainerTypes, parameter_type};
-use crate::yaml::{HydraObject, InstantiateDefaults};
+use super::value_type::{ContainerTypes, argument_value};
+use crate::yaml::{ConvertMode, HydraObject, InstantiateDefaults};
 use crate::yaml_cache::{DocumentInput, parsed_yaml};
 
 pub use super::value_type::ConfigContainer;
@@ -94,21 +94,22 @@ pub fn call_checks(
         let (positional, keywords): (Vec<usize>, Vec<usize>) =
             (0..object.parameters.len()).partition(|&i| object.parameters[i].is_positional());
         let order: Vec<usize> = positional.into_iter().chain(keywords).collect();
+        let built_type = |child: usize| built[child];
         let args: Vec<_> = order
             .iter()
             .map(|&i| {
                 let parameter = &object.parameters[i];
                 let arg = parameter.key().map_or(Arg::Positional, Arg::Keyword);
-                let ty = parameter_type(
+                let value = argument_value(
                     db,
                     &env,
                     &containers,
-                    parameter,
+                    &parameter.config,
                     convert,
                     recursive,
-                    |child| built[child],
+                    &built_type,
                 );
-                (arg, ArgValue::Type(ty))
+                (arg, value)
             })
             .collect();
 
@@ -117,21 +118,40 @@ pub fn call_checks(
         } else {
             check_call(db, &env, callable, &args)
         };
-        built[index] = check.return_type;
         let mismatches = check
             .errors
             .iter()
-            .map(|error| ArgumentTypeMismatch {
-                argument: order[error.argument_index],
-                parameter: error.parameter.clone(),
-                expected: display(db, &env, error.expected),
-                found: display(db, &env, error.found),
-                config_container: containers
-                    .config_container(error.found)
-                    .filter(|(_, plain)| plain.is_assignable_to(db, &env, error.expected))
-                    .map(|(container, _)| container),
+            .map(|error| {
+                let argument = order[error.argument_index];
+                // Whether the plain container `_convert_: all` passes instead would fit.
+                let plain_fits = || {
+                    let plain = argument_value(
+                        db,
+                        &env,
+                        &containers,
+                        &object.parameters[argument].config,
+                        ConvertMode::All,
+                        recursive,
+                        &built_type,
+                    );
+                    literal_type(db, &env, &plain, Some(error.expected)).is_assignable_to(
+                        db,
+                        &env,
+                        error.expected,
+                    )
+                };
+                ArgumentTypeMismatch {
+                    argument,
+                    parameter: error.parameter.clone(),
+                    expected: display(db, &env, error.expected),
+                    found: display(db, &env, error.found),
+                    config_container: containers
+                        .config_container(error.found)
+                        .filter(|_| plain_fits()),
+                }
             })
             .collect();
+        built[index] = check.return_type;
         checks[index] = Some(TargetCallCheck {
             callable: name,
             mismatches,
@@ -197,7 +217,7 @@ mod tests {
             &tmp.path().join("shapes.py"),
             "\
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable, Sequence
 
 from omegaconf import DictConfig
 
@@ -221,6 +241,15 @@ def make_point(x: float) -> Point: ...
 def build(factory: Callable[[], Model], scale: float = 1.0) -> Model: ...
 def train(model: Model, lr: float) -> None: ...
 def configure(model: DictConfig, options: dict[str, int] | None = None) -> None: ...
+def floats(xs: list[float]) -> None: ...
+def ints(xs: list[int]) -> None: ...
+def optional_ints(xs: list[int | None]) -> None: ...
+def anything(xs: list[Any]) -> None: ...
+def sequence(xs: Sequence[float]) -> None: ...
+def objects(d: dict[str, object]) -> None: ...
+def int_values(d: dict[str, int]) -> None: ...
+def nested(xs: list[list[float]]) -> None: ...
+def stack(layers: list[Model]) -> None: ...
 ",
         );
         tmp
@@ -426,13 +455,91 @@ not_recursive:
         };
         assert_eq!(
             check(&db, yaml, all),
-            ["shapes.configure:13 model: DictConfig <- dict[str, Unknown]"]
+            ["shapes.configure:13 model: DictConfig <- dict[str, str | int]"]
         );
 
         let directive = format!("# hydrust: convert[partial]\n{yaml}");
         assert_eq!(
             check(&db, &directive, InstantiateDefaults::default()),
-            ["shapes.configure:14 model: DictConfig <- dict[str, Unknown]"]
+            ["shapes.configure:14 model: DictConfig <- dict[str, str | int]"]
+        );
+    }
+
+    #[test]
+    fn convert_hint_needs_the_plain_container_to_fit() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+fits:
+  _target_: shapes.floats
+  xs: [1, 2]
+does_not_fit:
+  _target_: shapes.floats
+  xs: [1, a]
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            [
+                "shapes.floats:3 xs: list[float] <- ListConfig [ListConfig]",
+                "shapes.floats:6 xs: list[float] <- ListConfig",
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_containers_are_typed_like_python_literals() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        // Each is accepted, as ty accepts the same literal in Python, despite `list` and `dict`
+        // being invariant.
+        let accepted = "\
+# hydrust: convert[all]
+a: {_target_: shapes.floats, xs: [1, 2.5]}
+b: {_target_: shapes.floats, xs: []}
+c: {_target_: shapes.ints, xs: [1, 2]}
+d: {_target_: shapes.optional_ints, xs: [1, null]}
+e: {_target_: shapes.anything, xs: [1, a, null]}
+f: {_target_: shapes.sequence, xs: [1, 2.5]}
+g: {_target_: shapes.objects, d: {a: 1, b: [x]}}
+h: {_target_: shapes.int_values, d: {a: 1}}
+i: {_target_: shapes.nested, xs: [[1], [2.5]]}
+j: {_target_: shapes.Model, width: 1, layers: [1, 2]}
+k: {_target_: shapes.Model, width: 1, layers: [1, '${x}', ???]}
+l:
+  _target_: shapes.stack
+  layers:
+    - _target_: shapes.Model
+      width: 1
+    - {_target_: shapes.make_model, width: 2}
+";
+        assert_eq!(
+            check(&db, accepted, InstantiateDefaults::default()),
+            Vec::<String>::new()
+        );
+
+        let rejected = "\
+# hydrust: convert[all]
+a: {_target_: shapes.ints, xs: [1, a]}
+b: {_target_: shapes.ints, xs: [1, 2.5]}
+c: {_target_: shapes.int_values, d: {a: x}}
+d: {_target_: shapes.nested, xs: [[a]]}
+e: {_target_: shapes.Model, width: 1, layers: [yes, '1']}
+f:
+  _target_: shapes.stack
+  layers:
+    - _target_: shapes.Point
+      x: 1
+";
+        assert_eq!(
+            check(&db, rejected, InstantiateDefaults::default()),
+            [
+                "shapes.ints:2 xs: list[int] <- list[int | str]",
+                "shapes.ints:3 xs: list[int] <- list[float]",
+                "shapes.int_values:4 d: dict[str, int] <- dict[str, int | str]",
+                "shapes.nested:5 xs: list[list[float]] <- list[list[float] | list[float | str]]",
+                "shapes.Model:6 layers: list[int] | None <- list[int | str]",
+                "shapes.stack:9 layers: list[Model] <- list[Model | Point]",
+            ]
         );
     }
 

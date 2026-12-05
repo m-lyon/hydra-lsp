@@ -1570,10 +1570,10 @@ async fn test_invalid_argument_types_follow_default_settings() {
     assert_eq!(
         diagnostics,
         [
-            "4:4-6:18 invalid-argument-type: Invalid value for 'encoder' of 'train': expected 'Encoder', found 'dict[str, Unknown]'",
+            "4:4-6:18 invalid-argument-type: Invalid value for 'encoder' of 'train': expected 'Encoder', found 'dict[str, str | list[int]]'",
             "5:11-15 invalid-argument-type: Invalid value for 'width' of 'Encoder': expected 'int', found 'Literal[\"64\"]'",
             "8:13-18 invalid-argument-type: Invalid value for 'optimizer' of 'train': expected 'Literal[\"adam\", \"sgd\"]', found 'Literal[\"adamw\"]'",
-            "13:4-15:8 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'dict[str, Unknown]'",
+            "13:4-15:8 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'dict[str, str | int]'",
         ]
     );
 }
