@@ -1,6 +1,6 @@
 use hashlink::LinkedHashMap;
 use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
-use saphyr_parser::Parser;
+use saphyr_parser::{Event, Marker, Parser, Span, SpannedEventReceiver};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
@@ -278,14 +278,12 @@ pub enum ArgKind {
 pub struct Parameter {
     pub kind: ArgKind,
     pub value: YamlValue,
-    /// Original scalar value from the YAML, if it was a scalar.
-    pub scalar: Option<Scalar>,
-    /// When this parameter is a `_target_` mapping, `child` is the index in the
-    /// `hydra_objects` vector of the corresponding `HydraObject`.
-    pub child: Option<usize>,
+    /// The value as it is written, for typing it as OmegaConf loads it.
+    pub config: ConfigValue,
+    /// The key's line for a keyword argument, or the value's first line for a positional one.
     pub line: u32,
-    pub value_start: u32,
-    pub value_end: u32,
+    /// The value's range. A list or mapping can span several lines.
+    pub value_range: Range,
     pub suppressed_rules: HashSet<DiagnosticRule>,
 }
 
@@ -301,6 +299,72 @@ impl Parameter {
     /// Whether this is a positional argument from `_args_`.
     pub fn is_positional(&self) -> bool {
         self.kind == ArgKind::Positional
+    }
+
+    /// The value as it is written, if it is an untagged scalar.
+    pub fn scalar(&self) -> Option<&Scalar> {
+        match &self.config {
+            ConfigValue::Scalar(scalar) => Some(scalar),
+            _ => None,
+        }
+    }
+
+    /// When the value is a `_target_` mapping, the index of its node in
+    /// `ParsedContent::hydra_objects`.
+    pub fn child(&self) -> Option<usize> {
+        match self.config {
+            ConfigValue::Mapping { node, .. } => node,
+            _ => None,
+        }
+    }
+}
+
+/// A value as it is written, with each scalar's text and each `_target_` mapping's node: what
+/// typing a value as OmegaConf loads it, and Hydra builds it, needs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigValue {
+    Scalar(Scalar),
+    Sequence(Vec<ConfigValue>),
+    Mapping {
+        /// The entries with a string key. hydrust does not type other keys.
+        entries: Vec<(String, ConfigValue)>,
+        /// For a mapping with a string `_target_`, the index of its node in
+        /// `ParsedContent::hydra_objects`.
+        node: Option<usize>,
+    },
+    /// A tagged value, or one saphyr could not read.
+    Other,
+}
+
+impl ConfigValue {
+    /// Whether this is a mapping with a `_target_` key.
+    pub fn has_target(&self) -> bool {
+        match self {
+            ConfigValue::Mapping { entries, .. } => {
+                entries.iter().any(|(key, _)| key == TARGET_KEY)
+            }
+            _ => false,
+        }
+    }
+
+    /// `node` as it is written, with no `_target_` node linked.
+    fn of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) -> Self {
+        match &node.data {
+            YamlDataOwned::Value(_) => scalar_of(node, scalars).map_or(Self::Other, Self::Scalar),
+            YamlDataOwned::Sequence(items) => {
+                Self::Sequence(items.iter().map(|item| Self::of(item, scalars)).collect())
+            }
+            YamlDataOwned::Mapping(map) => Self::Mapping {
+                entries: map
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        Some((key.data.as_str()?.to_string(), Self::of(value, scalars)))
+                    })
+                    .collect(),
+                node: None,
+            },
+            _ => Self::Other,
+        }
     }
 }
 
@@ -638,10 +702,9 @@ impl ParsedContent {
 
 /// Convert saphyr's 1-based marker line to the 0-based line the LSP wants.
 ///
-/// saphyr leaves the span unset on every collection node: a sequence or mapping
-/// reports `(0, 0)..(0, 0)`, including the inner list of `_args_: [[1, 2], 3]`.
-/// Subtracting one from an unset marker underflows, so it falls back to
-/// `enclosing` — the line of the nearest node that does carry a position.
+/// A node saphyr gives no position, such as a bad value, reports line 0.
+/// Subtracting one from it would underflow, so it falls back to `enclosing`,
+/// the line of the nearest node that does carry a position.
 pub(crate) fn marker_to_line0(marker_line: usize, enclosing: u32) -> u32 {
     match marker_line.checked_sub(1) {
         Some(line) => line as u32,
@@ -659,19 +722,25 @@ struct EntrySpan {
     value_end: u32,
 }
 
-/// Where a `key: value` mapping entry sits. The value's columns are measured
-/// on the key's line, and a collection value (which saphyr leaves
-/// unpositioned) gets `0..0`.
+/// Where a `key: value` mapping entry sits. A value that is not wholly on the
+/// key's line, such as a block collection, gets `0..0`.
 ///
 /// Every caller passes a scalar key, which saphyr always positions; the
 /// fallback to line 0 only keeps an unpositioned key from underflowing.
 fn entry_span(key: &MarkedYamlOwned, value: &MarkedYamlOwned, lines: &[&str]) -> EntrySpan {
     let line = marker_to_line0(key.span.start.line(), 0);
+    let value_range = node_lsp_range(value, lines, line);
+    let (value_start, value_end) = if value_range.start.line == line && value_range.end.line == line
+    {
+        (value_range.start.character, value_range.end.character)
+    } else {
+        (0, 0)
+    };
     EntrySpan {
         line,
         key_start: cp_to_utf16_col(lines, line, key.span.start.col() as u32),
-        value_start: cp_to_utf16_col(lines, line, value.span.start.col() as u32),
-        value_end: cp_to_utf16_col(lines, line, value.span.end.col() as u32),
+        value_start,
+        value_end,
     }
 }
 
@@ -683,66 +752,26 @@ fn find_entry<'a>(
     map.iter().find(|(k, _)| k.data.as_str() == Some(key))
 }
 
-/// The first node at or below `node` that saphyr gave a position, in document
-/// order. `None` only for an empty collection, which has nothing to borrow from.
-fn first_positioned(node: &MarkedYamlOwned) -> Option<&MarkedYamlOwned> {
-    if node.span.start.line() != 0 {
-        return Some(node);
-    }
-    if let Some(seq) = node.data.as_sequence() {
-        return seq.iter().find_map(first_positioned);
-    }
-    if let Some(map) = node.data.as_mapping() {
-        return map
-            .iter()
-            .find_map(|(k, v)| first_positioned(k).or_else(|| first_positioned(v)));
-    }
-    None
-}
-
-/// The last node at or below `node` that saphyr gave a position. Mirror of
-/// [`first_positioned`].
-fn last_positioned(node: &MarkedYamlOwned) -> Option<&MarkedYamlOwned> {
-    if node.span.start.line() != 0 {
-        return Some(node);
-    }
-    if let Some(seq) = node.data.as_sequence() {
-        return seq.iter().rev().find_map(last_positioned);
-    }
-    if let Some(map) = node.data.as_mapping() {
-        return map
-            .iter()
-            .rev()
-            .find_map(|(k, v)| last_positioned(v).or_else(|| last_positioned(k)));
-    }
-    None
-}
-
-/// The source range of `node` as `(0-based line, UTF-16 start col, UTF-16 end col)`.
-///
-/// Scalars carry their own position and are returned unchanged. Collections
-/// carry none — saphyr reports `(0, 0)..(0, 0)` for every sequence and mapping —
-/// so they borrow the line and start column of their first positioned
-/// descendant and the end column of their last, which puts `- [1, 2]` on the
-/// line its `1` is on rather than on the line of whatever contains it.
+/// The source range of `node` as `(0-based line, UTF-16 start col, UTF-16 end col)`, for a
+/// node on one line. A node that spans lines gets an empty range at its start.
 fn node_range(node: &MarkedYamlOwned, lines: &[&str], enclosing: u32) -> (u32, u32, u32) {
-    let Some(start_node) = first_positioned(node) else {
-        return (enclosing, 0, 0);
-    };
-    let line = marker_to_line0(start_node.span.start.line(), enclosing);
-    let start = cp_to_utf16_col(lines, line, start_node.span.start.col() as u32);
-
-    // Only extend to the last descendant when it ends on the same line; a
-    // multi-line collection would otherwise produce a backwards range.
-    let end_node = last_positioned(node).unwrap_or(start_node);
-    let end_node = if marker_to_line0(end_node.span.end.line(), enclosing) == line {
-        end_node
+    let range = node_lsp_range(node, lines, enclosing);
+    let start = range.start.character;
+    let end = if range.end.line == range.start.line {
+        range.end.character
     } else {
-        start_node
+        start
     };
-    let end = cp_to_utf16_col(lines, line, end_node.span.end.col() as u32);
+    (range.start.line, start, end)
+}
 
-    (line, start, end)
+/// The source range of `node`, with UTF-16 columns.
+fn node_lsp_range(node: &MarkedYamlOwned, lines: &[&str], enclosing: u32) -> Range {
+    let position = |marker: Marker| {
+        let line = marker_to_line0(marker.line(), enclosing);
+        Position::new(line, cp_to_utf16_col(lines, line, marker.col() as u32))
+    };
+    Range::new(position(node.span.start), position(node.span.end))
 }
 
 /// Convert a saphyr `MarkedYamlOwned` node to `YamlValue`
@@ -794,26 +823,108 @@ fn node_to_yaml_value(node: &MarkedYamlOwned, lines: &[&str], enclosing_line: u3
 
 /// Load the documents in `content`, as `MarkedYamlOwned::load_from_str` does, along with
 /// each untagged scalar as it is written, by the codepoint index it starts at.
+///
+/// Unlike `load_from_str`, each collection node gets a span: `MarkedYamlOwned` drops the
+/// positions saphyr's events give collections.
 fn load_documents(
     content: &str,
 ) -> Result<(Vec<MarkedYamlOwned>, HashMap<usize, Scalar>), saphyr::ScanError> {
-    let mut loader = YamlLoader::default();
-    loader.early_parse(false);
+    let mut loader = SpannedLoader::default();
+    loader.loader.early_parse(false);
     Parser::new_from_iter(content.chars()).load(&mut loader, true)?;
-    let mut docs: Vec<MarkedYamlOwned> = loader.into_documents();
+    let mut docs: Vec<MarkedYamlOwned> = loader.loader.into_documents();
+    let mut collections = loader.collections.iter();
     let mut scalars = HashMap::new();
     for doc in &mut docs {
-        resolve_scalars(doc, &mut scalars);
+        resolve_nodes(doc, &mut scalars, &mut collections);
     }
     Ok((docs, scalars))
 }
 
+/// Where a collection starts, and where it ends if it is a flow collection. A block
+/// collection's end event is wherever the next token is, so its end is taken from its last
+/// entry instead.
+struct CollectionSpan {
+    start: Marker,
+    flow_end: Option<Marker>,
+}
+
+/// A `YamlLoader` that also records each collection's span from its events, in the order the
+/// collections start.
+#[derive(Default)]
+struct SpannedLoader<'input> {
+    loader: YamlLoader<'input, MarkedYamlOwned>,
+    collections: Vec<CollectionSpan>,
+    /// The collections that have started and not ended: their index, and whether they are flow
+    /// collections.
+    open: Vec<(usize, bool)>,
+}
+
+impl<'input> SpannedEventReceiver<'input> for SpannedLoader<'input> {
+    fn on_event(&mut self, event: Event<'input>, span: Span) {
+        match event {
+            Event::SequenceStart(..) | Event::MappingStart(..) => {
+                // A block collection's start event is empty, at its first `-` or key; a flow
+                // collection's covers its opening bracket.
+                let flow = span.end.index() > span.start.index();
+                self.open.push((self.collections.len(), flow));
+                self.collections.push(CollectionSpan {
+                    start: span.start,
+                    flow_end: None,
+                });
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                if let Some((index, true)) = self.open.pop() {
+                    self.collections[index].flow_end = Some(span.end);
+                }
+            }
+            _ => {}
+        }
+        self.loader.on_event(event, span);
+    }
+}
+
 /// Resolve each scalar below `node` into its YAML 1.2 value, recording its text and style in
-/// `scalars` first.
+/// `scalars` first, and give each collection its span from `collections`.
 ///
 /// saphyr's own `parse_representation_recursive` drops a tagged node, so this walks the
-/// tree itself.
-fn resolve_scalars(node: &mut MarkedYamlOwned, scalars: &mut HashMap<usize, Scalar>) {
+/// tree itself. The walk visits collections in the order they start in the source, as their
+/// events did.
+fn resolve_nodes<'a>(
+    node: &mut MarkedYamlOwned,
+    scalars: &mut HashMap<usize, Scalar>,
+    collections: &mut std::slice::Iter<'a, CollectionSpan>,
+) {
+    let collection = matches!(
+        node.data,
+        YamlDataOwned::Sequence(_) | YamlDataOwned::Mapping(_) | YamlDataOwned::Tagged(..)
+    );
+    if collection && node.span.start.line() != 0 {
+        // An alias's copy of its anchor's collection, which only the alias itself positions.
+        // Its collections had no events of their own.
+        resolve_children(node, scalars, &mut [].iter());
+        return;
+    }
+    let span = match node.data {
+        YamlDataOwned::Sequence(_) | YamlDataOwned::Mapping(_) => collections.next(),
+        _ => None,
+    };
+    resolve_children(node, scalars, collections);
+    if let Some(span) = span {
+        let end = span.flow_end.unwrap_or_else(|| {
+            last_child_end(&node.data).map_or(span.start, |end| max_marker(span.start, end))
+        });
+        node.span = Span::new(span.start, end);
+    } else if let YamlDataOwned::Tagged(_, inner) = &node.data {
+        node.span = inner.span;
+    }
+}
+
+fn resolve_children<'a>(
+    node: &mut MarkedYamlOwned,
+    scalars: &mut HashMap<usize, Scalar>,
+    collections: &mut std::slice::Iter<'a, CollectionSpan>,
+) {
     match &mut node.data {
         YamlDataOwned::Representation(text, style, tag) => {
             if tag.is_none() {
@@ -828,22 +939,38 @@ fn resolve_scalars(node: &mut MarkedYamlOwned, scalars: &mut HashMap<usize, Scal
         }
         YamlDataOwned::Sequence(items) => {
             for item in items {
-                resolve_scalars(item, scalars);
+                resolve_nodes(item, scalars, collections);
             }
         }
         YamlDataOwned::Mapping(map) => {
             *map = std::mem::take(map)
                 .into_iter()
                 .map(|(mut key, mut value)| {
-                    resolve_scalars(&mut key, scalars);
-                    resolve_scalars(&mut value, scalars);
+                    resolve_nodes(&mut key, scalars, collections);
+                    resolve_nodes(&mut value, scalars, collections);
                     (key, value)
                 })
                 .collect();
         }
-        YamlDataOwned::Tagged(_, inner) => resolve_scalars(inner, scalars),
+        YamlDataOwned::Tagged(_, inner) => resolve_nodes(inner, scalars, collections),
         YamlDataOwned::Value(_) | YamlDataOwned::Alias(_) | YamlDataOwned::BadValue => {}
     }
+}
+
+/// Where the last entry of a block collection ends.
+fn last_child_end(data: &YamlDataOwned<MarkedYamlOwned>) -> Option<Marker> {
+    match data {
+        YamlDataOwned::Sequence(items) => items.last().map(|item| item.span.end),
+        // An empty value, as in `key:`, can end before its key does.
+        YamlDataOwned::Mapping(map) => map
+            .back()
+            .map(|(key, value)| max_marker(key.span.end, value.span.end)),
+        _ => None,
+    }
+}
+
+fn max_marker(a: Marker, b: Marker) -> Marker {
+    if b.index() > a.index() { b } else { a }
 }
 
 /// The scalar `node` as it is written, or `None` for a collection or a tagged scalar.
@@ -1030,8 +1157,8 @@ impl YamlParser {
     ) {
         let mut line_to_parameters: HashMap<u32, (usize, usize)> = HashMap::new();
 
-        for &i in line_map.values() {
-            for (pi, param) in hydra_objects[i].parameters.iter().enumerate() {
+        for (i, object) in hydra_objects.iter().enumerate() {
+            for (pi, param) in object.parameters.iter().enumerate() {
                 line_to_parameters.insert(param.line, (i, pi));
             }
         }
@@ -1043,12 +1170,15 @@ impl YamlParser {
             }
             let rules = inline_suppressions(line);
             if !rules.is_empty() {
-                if let Some(&ti) = line_map.get(&line_num) {
-                    hydra_objects[ti].suppressed_rules.extend(rules);
-                } else if let Some(&(ti, pi)) = line_to_parameters.get(&line_num) {
+                // A nested `_target_` can start on its parent's parameter line, as in
+                // `- _target_: pkg.A` under `_args_`, so the comment applies to both.
+                if let Some(&(ti, pi)) = line_to_parameters.get(&line_num) {
                     hydra_objects[ti].parameters[pi]
                         .suppressed_rules
-                        .extend(rules);
+                        .extend(rules.iter().copied());
+                }
+                if let Some(&ti) = line_map.get(&line_num) {
+                    hydra_objects[ti].suppressed_rules.extend(rules);
                 }
             }
         }
@@ -1171,67 +1301,66 @@ impl YamlParser {
         line_text[value..].starts_with('[').then_some(value)
     }
 
-    /// Extract the `_args_` Hydra keyword from a mapping.
-    /// Returns the HydraParameter and any positional parameters parsed from the list.
+    /// Extract the `_args_` Hydra keyword, with a positional parameter for each entry. A
+    /// `_target_` mapping among them is extracted as a node of its own.
+    ///
     /// For inline flow sequences (`[a, b]`), the HydraParameter value carries
     /// an [`InlineArgsText`] with the bracket column and trailing text.
     fn extract_args_keyword(
-        map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
+        key_node: &MarkedYamlOwned,
+        val_node: &MarkedYamlOwned,
         lines: &[&str],
         scalars: &HashMap<usize, Scalar>,
-    ) -> Option<(HydraParameter<Option<InlineArgsText>>, Vec<Parameter>)> {
-        let (key_node, val_node) = find_entry(map, ARGS_KEY)?;
+        options: InstantiateOptions,
+        hydra_objects: &mut Vec<HydraObject>,
+    ) -> (HydraParameter<Option<InlineArgsText>>, Vec<Parameter>) {
         let span = entry_span(key_node, val_node, lines);
         let line = span.line;
-        if let Some(seq) = val_node.data.as_sequence() {
-            let positional_params: Vec<Parameter> = seq
-                .iter()
-                .map(|item| {
-                    // A nested list or mapping (`_args_: [[1, 2, 3]]`) carries no
-                    // position of its own; `node_range` borrows one from its
-                    // contents so block-style entries keep their own line.
-                    let (arg_line, arg_value_start, arg_value_end) = node_range(item, lines, line);
-                    Parameter {
-                        kind: ArgKind::Positional,
-                        value: node_to_yaml_value(item, lines, arg_line),
-                        scalar: scalar_of(item, scalars),
-                        child: None,
-                        line: arg_line,
-                        value_start: arg_value_start,
-                        value_end: arg_value_end,
-                        suppressed_rules: HashSet::new(),
-                    }
-                })
-                .collect();
+        let Some(seq) = val_node.data.as_sequence() else {
+            return (HydraParameter::new(None, true, span), Vec::new());
+        };
+        let positional_params: Vec<Parameter> = seq
+            .iter()
+            .map(|item| {
+                let config =
+                    Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects);
+                let value_range = node_lsp_range(item, lines, line);
+                Parameter {
+                    kind: ArgKind::Positional,
+                    value: node_to_yaml_value(item, lines, value_range.start.line),
+                    config,
+                    line: value_range.start.line,
+                    value_range,
+                    suppressed_rules: HashSet::new(),
+                }
+            })
+            .collect();
 
-            // Detect an inline flow sequence from the source itself: the value
-            // after `_args_:` opens with `[` on the key's own line. Inferring it
-            // from the entries' lines instead would be forgeable — an entry with
-            // no position of its own borrows the key's line, so a block sequence
-            // of empty collections would look inline — and a `[` anywhere on the
-            // line, a comment's included, would then be read as the sequence.
-            //
-            // `bracket_col` is reported in UTF-16 units; `text_after_bracket` is
-            // the raw remainder of the line.
-            let line_text = lines.get(line as usize).copied().unwrap_or("");
-            let inline_info =
-                Self::value_bracket_byte(line_text).map(|bracket_byte| InlineArgsText {
-                    bracket_col: utf16_len(&line_text[..bracket_byte]),
-                    text_after_bracket: line_text[bracket_byte + 1..].to_string(),
-                });
+        // Detect an inline flow sequence from the source itself: the value
+        // after `_args_:` opens with `[` on the key's own line. Inferring it
+        // from the entries' lines instead would be forgeable, and a `[`
+        // anywhere on the line, a comment's included, would then be read as
+        // the sequence.
+        //
+        // `bracket_col` is reported in UTF-16 units; `text_after_bracket` is
+        // the raw remainder of the line.
+        let line_text = lines.get(line as usize).copied().unwrap_or("");
+        let inline_info = Self::value_bracket_byte(line_text).map(|bracket_byte| InlineArgsText {
+            bracket_col: utf16_len(&line_text[..bracket_byte]),
+            text_after_bracket: line_text[bracket_byte + 1..].to_string(),
+        });
 
-            Some((
-                HydraParameter::new(inline_info, false, span),
-                positional_params,
-            ))
-        } else {
-            Some((HydraParameter::new(None, true, span), Vec::new()))
-        }
+        (
+            HydraParameter::new(inline_info, false, span),
+            positional_params,
+        )
     }
 
     /// Recursively extract all `_target_` references and their parameters
-    /// from a marked YAML node
+    /// from a marked YAML node, and return the node as a [`ConfigValue`] linked
+    /// to the nodes extracted from it.
     ///
+    /// A `_target_` mapping is pushed ahead of the nodes nested in it.
     /// `options` are the `_convert_` and `_recursive_` that `node` inherits from its ancestors.
     fn extract_hydra_objects(
         node: &MarkedYamlOwned,
@@ -1239,12 +1368,15 @@ impl YamlParser {
         scalars: &HashMap<usize, Scalar>,
         options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
-    ) {
+    ) -> ConfigValue {
         if node.data.contains_mapping_key(TARGET_KEY) {
             let map = node.data.as_mapping().expect("Expected a mapping node");
             let options = options.with_keys_of(map);
             let (key_node, value_node) =
                 find_entry(map, TARGET_KEY).expect("Expected _target_ key");
+            let Some(target_str) = value_node.data.as_str() else {
+                return ConfigValue::of(node, scalars);
+            };
 
             let bool_value = |node: &MarkedYamlOwned| node.data.as_bool();
             let partial = Self::extract_keyword(map, PARTIAL_KEY, lines, bool_value, false);
@@ -1256,57 +1388,67 @@ impl YamlParser {
                 |node| node.data.as_str()?.parse::<ConvertMode>().ok(),
                 ConvertMode::None,
             );
-            let args_result = Self::extract_args_keyword(map, lines, scalars);
+            let span = entry_span(key_node, value_node, lines);
 
-            if let Some(target_str) = value_node.data.as_str() {
-                let span = entry_span(key_node, value_node, lines);
+            // The target's value range is its text, inside any quotes.
+            let value_start = Self::compute_value_start(value_node, lines, span.line);
+            let target = HydraParameter {
+                value: target_str.to_string(),
+                line: span.line,
+                invalid: false,
+                key_start: span.key_start,
+                value_start,
+                value_end: value_start + utf16_len(target_str),
+            };
 
-                // The target's value range is its text, inside any quotes.
-                let value_start = Self::compute_value_start(value_node, lines, span.line);
-                let target = HydraParameter {
-                    value: target_str.to_string(),
-                    line: span.line,
-                    invalid: false,
-                    key_start: span.key_start,
-                    value_start,
-                    value_end: value_start + utf16_len(target_str),
-                };
+            // Create the target immediately to preserve order
+            let obj_index = hydra_objects.len();
+            hydra_objects.push(HydraObject {
+                target,
+                parameters: Vec::new(),
+                suppressed_rules: HashSet::new(),
+                partial,
+                recursive,
+                convert,
+                args: None,
+                instantiate_options: options,
+            });
+            let (parameters, args) =
+                Self::extract_parameters(map, lines, scalars, options, hydra_objects);
+            hydra_objects[obj_index].parameters = parameters;
+            hydra_objects[obj_index].args = args;
 
-                // Create the target immediately to preserve order
-                let obj_index = hydra_objects.len();
-                let (args, positional_params) = match args_result {
-                    Some((hp, params)) => (Some(hp), params),
-                    None => (None, Vec::new()),
-                };
-
-                hydra_objects.push(HydraObject {
-                    target,
-                    parameters: Vec::new(),
-                    suppressed_rules: HashSet::new(),
-                    partial,
-                    recursive,
-                    convert,
-                    args,
-                    instantiate_options: options,
-                });
-
-                // Extract keyword parameters from all other keys in this mapping
-                let mut parameters =
-                    Self::extract_parameters(map, lines, scalars, options, hydra_objects);
-                // Add positional parameters from _args_
-                parameters.extend(positional_params);
-                hydra_objects[obj_index].parameters = parameters;
+            match ConfigValue::of(node, scalars) {
+                ConfigValue::Mapping { entries, .. } => ConfigValue::Mapping {
+                    entries,
+                    node: Some(obj_index),
+                },
+                other => other,
             }
         } else if let Some(map) = node.data.as_mapping() {
-            // No _target_ found, recursively process nested mappings
             let options = options.with_keys_of(map);
-            for (_key, val) in map {
-                Self::extract_hydra_objects(val, lines, scalars, options, hydra_objects);
+            let entries = map
+                .iter()
+                .filter_map(|(key, value)| {
+                    let value =
+                        Self::extract_hydra_objects(value, lines, scalars, options, hydra_objects);
+                    Some((key.data.as_str()?.to_string(), value))
+                })
+                .collect();
+            ConfigValue::Mapping {
+                entries,
+                node: None,
             }
         } else if let Some(seq) = node.data.as_sequence() {
-            for item in seq {
-                Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects);
-            }
+            ConfigValue::Sequence(
+                seq.iter()
+                    .map(|item| {
+                        Self::extract_hydra_objects(item, lines, scalars, options, hydra_objects)
+                    })
+                    .collect(),
+            )
+        } else {
+            ConfigValue::of(node, scalars)
         }
     }
 
@@ -1330,46 +1472,61 @@ impl YamlParser {
         utf16_col
     }
 
-    /// Extract parameters from a mapping that contains a `_target_` key
+    /// Extract the parameters of a mapping that contains a `_target_` key, keyword arguments
+    /// first, and its `_args_` keyword. Nested `_target_` mappings are extracted as nodes, in
+    /// the order they appear.
     fn extract_parameters(
         map_entries: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
         lines: &[&str],
         scalars: &HashMap<usize, Scalar>,
         options: InstantiateOptions,
         hydra_objects: &mut Vec<HydraObject>,
-    ) -> Vec<Parameter> {
+    ) -> (
+        Vec<Parameter>,
+        Option<HydraParameter<Option<InlineArgsText>>>,
+    ) {
         let mut parameters = Vec::new();
+        let mut positional = Vec::new();
+        let mut args = None;
 
         for (key_node, val_node) in map_entries {
-            if let Some(key_str) = key_node.data.as_str()
-                && !HYDRA_KEYWORDS.contains(&key_str)
-            {
-                // Recursively check for nested targets. A `_target_` mapping is pushed
-                // first, ahead of the nodes nested in it.
-                let child = hydra_objects.len();
-                Self::extract_hydra_objects(val_node, lines, scalars, options, hydra_objects);
-                let child = (val_node.data.contains_mapping_key(TARGET_KEY)
-                    && hydra_objects.len() > child)
-                    .then_some(child);
-
-                let span = entry_span(key_node, val_node, lines);
-                parameters.push(Parameter {
-                    kind: ArgKind::Keyword {
-                        key: key_str.to_string(),
-                        key_start: span.key_start,
-                    },
-                    value: node_to_yaml_value(val_node, lines, span.line),
-                    scalar: scalar_of(val_node, scalars),
-                    child,
-                    line: span.line,
-                    value_start: span.value_start,
-                    value_end: span.value_end,
-                    suppressed_rules: HashSet::new(),
-                });
+            let Some(key_str) = key_node.data.as_str() else {
+                continue;
+            };
+            if key_str == ARGS_KEY {
+                let (hp, params) = Self::extract_args_keyword(
+                    key_node,
+                    val_node,
+                    lines,
+                    scalars,
+                    options,
+                    hydra_objects,
+                );
+                args = Some(hp);
+                positional = params;
+                continue;
             }
+            if HYDRA_KEYWORDS.contains(&key_str) {
+                continue;
+            }
+            let config =
+                Self::extract_hydra_objects(val_node, lines, scalars, options, hydra_objects);
+            let span = entry_span(key_node, val_node, lines);
+            parameters.push(Parameter {
+                kind: ArgKind::Keyword {
+                    key: key_str.to_string(),
+                    key_start: span.key_start,
+                },
+                value: node_to_yaml_value(val_node, lines, span.line),
+                config,
+                line: span.line,
+                value_range: node_lsp_range(val_node, lines, span.line),
+                suppressed_rules: HashSet::new(),
+            });
         }
 
-        parameters
+        parameters.extend(positional);
+        (parameters, args)
     }
 
     /// Count positional args and collect keyword keys from a parameter list.
@@ -1623,8 +1780,9 @@ impl YamlParser {
                     });
                 }
             } else {
-                let length = param.value_end.saturating_sub(param.value_start);
-                if length == 0 {
+                let range = param.value_range;
+                let length = range.end.character.saturating_sub(range.start.character);
+                if range.start.line != range.end.line || length == 0 {
                     continue;
                 }
                 let token_type = match &param.value {
@@ -1634,8 +1792,8 @@ impl YamlParser {
                     _ => SemanticTokenType::Property,
                 };
                 tokens.push(HydraSemanticToken {
-                    line: param.line,
-                    start_char: param.value_start,
+                    line: range.start.line,
+                    start_char: range.start.character,
                     length,
                     token_type,
                 });
@@ -3496,9 +3654,8 @@ model:
         );
     }
 
-    /// saphyr gives collection nodes no position at all, so a list nested
-    /// inside `_args_` used to underflow the 1-based line conversion and panic.
-    /// Passing a list as a single positional argument is exactly what
+    /// A list nested inside `_args_` is positioned bracket to bracket. Passing a
+    /// list as a single positional argument is exactly what
     /// `_target_: builtins.len` with `_args_: [[1, 2, 3]]` needs.
     #[test]
     fn test_args_with_nested_collections() {
@@ -3516,16 +3673,16 @@ model:
             .filter(|p| p.is_positional())
             .collect();
         assert_eq!(positional.len(), 2);
-        // Both nested values borrow a position from their contents, which puts
-        // them on the `_args_` line (index 3, counting the leading blank line)
-        // rather than on line 0.
+        // Both are on the `_args_` line (index 3, counting the leading blank line).
         assert!(positional.iter().all(|p| p.line == 3));
-        // The range covers the nested contents, not column 0.
-        assert!(positional.iter().all(|p| p.value_start > 0));
+        let ranges: Vec<_> = positional
+            .iter()
+            .map(|p| (p.value_range.start.character, p.value_range.end.character))
+            .collect();
+        assert_eq!(ranges, [(11, 20), (22, 28)]);
     }
 
-    /// A block-style `_args_` whose entries are themselves lists: each entry
-    /// has no position, so it inherits the `_args_` line.
+    /// A block-style `_args_` whose entries are themselves lists.
     #[test]
     fn test_args_block_style_with_nested_collections() {
         let content = r#"
@@ -3543,9 +3700,7 @@ model:
             .filter(|p| p.is_positional())
             .collect();
         assert_eq!(positional.len(), 2);
-        // Each entry keeps its own line, so signature help can find it. Both
-        // would collapse onto the `_args_` line if the nested lists fell back to
-        // the enclosing position instead of borrowing one from their contents.
+        // Each entry keeps its own line, so signature help can find it.
         assert_eq!(positional[0].line, 4);
         assert_eq!(positional[1].line, 5);
 
@@ -3554,9 +3709,8 @@ model:
         assert!(parsed.param_line_map.contains_key(&5));
     }
 
-    /// An empty collection has no descendant to borrow a position from, so it
-    /// falls back to the enclosing line. It is still counted as an argument —
-    /// the documented cost is that it gets no signature help of its own.
+    /// An empty collection keeps its own line too, and is still counted as an
+    /// argument.
     #[test]
     fn test_args_with_empty_nested_collections() {
         let content = r#"
@@ -3575,16 +3729,14 @@ model:
             .collect();
 
         assert_eq!(positional.len(), 2, "both entries are still arguments");
-        // The empty one has no position of its own and lands on `_args_`; the
-        // one with contents keeps its own line.
-        assert_eq!(positional[0].line, 3);
+        assert_eq!(positional[0].line, 4);
         assert_eq!(positional[1].line, 5);
+        assert!(parsed.param_line_map.contains_key(&4));
         assert!(parsed.param_line_map.contains_key(&5));
     }
 
-    /// A block sequence whose entries are *all* unpositioned must still be read
-    /// as block style. Inferring that from the entries' lines would call it
-    /// inline, and the comment's bracket would then be mistaken for the
+    /// A block sequence must be read as block style even when a comment after
+    /// `_args_:` holds a bracket, which would otherwise be mistaken for the
     /// sequence's opening one.
     #[test]
     fn test_block_args_with_a_bracket_in_a_comment_is_not_inline() {
@@ -3621,7 +3773,7 @@ model:
         let inline = args
             .value
             .as_ref()
-            .expect("a genuine flow sequence, even with an unpositioned entry");
+            .expect("a genuine flow sequence, even with an empty entry");
         assert!(inline.text_after_bracket.starts_with("[1, 2], []]"));
     }
 
@@ -4050,7 +4202,7 @@ model:
             .iter()
             .find_map(|p| match &p.kind {
                 ArgKind::Keyword { key, key_start } if key == "😀x" => {
-                    Some((*key_start, p.value_start))
+                    Some((*key_start, p.value_range.start.character))
                 }
                 _ => None,
             })
@@ -4163,7 +4315,7 @@ m:
                 style,
             })
         };
-        let scalars: Vec<_> = parameters.iter().map(|p| p.scalar.clone()).collect();
+        let scalars: Vec<_> = parameters.iter().map(|p| p.scalar().cloned()).collect();
         assert_eq!(
             scalars,
             [
@@ -4189,7 +4341,7 @@ m:
     fn test_tagged_collection_is_kept() {
         let parameters = first_parameters("m:\n  _target_: pkg.f\n  xs: !custom [1, 2]\n");
         assert_eq!(parameters.len(), 1);
-        assert_eq!(parameters[0].scalar, None);
+        assert_eq!(parameters[0].scalar(), None);
     }
 
     #[test]
@@ -4223,10 +4375,87 @@ m:
         let children: Vec<_> = parsed.hydra_objects[0]
             .parameters
             .iter()
-            .map(|p| p.child)
+            .map(|p| p.child())
             .collect();
         assert_eq!(children, [Some(1), None, None, None]);
-        assert_eq!(parsed.hydra_objects[1].parameters[0].child, Some(2));
+        assert_eq!(parsed.hydra_objects[1].parameters[0].child(), Some(2));
+        // A `_target_` mapping in a list is linked from the list's entry.
+        let ConfigValue::Sequence(listed) = &parsed.hydra_objects[0].parameters[2].config else {
+            panic!("expected a sequence");
+        };
+        assert!(matches!(
+            listed[..],
+            [ConfigValue::Mapping { node: Some(3), .. }]
+        ));
+    }
+
+    #[test]
+    fn test_targets_in_args_are_nodes() {
+        let content = "\
+m:
+  _target_: pkg.Outer
+  _args_:
+    - _target_: pkg.Block
+      width: 1
+    - 2
+  flow:
+    _target_: pkg.Flow
+    _args_: [{_target_: pkg.Inline, x: 1}, [{_target_: pkg.Deep}]]
+  key: 3
+";
+        let parsed = YamlParser::parse(content).unwrap();
+        let summary: Vec<_> = parsed
+            .hydra_objects
+            .iter()
+            .map(|object| (object.target.value.as_str(), object.target.line))
+            .collect();
+        // In the order they appear, each ahead of the nodes nested in it.
+        assert_eq!(
+            summary,
+            [
+                ("pkg.Outer", 1),
+                ("pkg.Block", 3),
+                ("pkg.Flow", 7),
+                ("pkg.Inline", 8),
+                ("pkg.Deep", 8),
+            ]
+        );
+        let block = &parsed.hydra_objects[1];
+        assert_eq!(block.target.value_start, 16);
+        assert_eq!(block.parameters[0].line, 4);
+
+        let parameters = |index: usize| -> Vec<_> {
+            parsed.hydra_objects[index]
+                .parameters
+                .iter()
+                .map(|p| (p.key().map(str::to_string), p.child(), p.line))
+                .collect()
+        };
+        assert_eq!(
+            parameters(0),
+            [
+                (Some("flow".to_string()), Some(2), 6),
+                (Some("key".to_string()), None, 9),
+                (None, Some(1), 3),
+                (None, None, 5),
+            ]
+        );
+        assert_eq!(parameters(2), [(None, Some(3), 8), (None, None, 8)]);
+
+        let inline = &parsed.hydra_objects[3];
+        assert_eq!((inline.target.line, inline.target.value_start), (8, 24));
+        let ranges: Vec<_> = parsed.hydra_objects[2]
+            .parameters
+            .iter()
+            .map(|p| p.value_range)
+            .collect();
+        assert_eq!(
+            ranges,
+            [
+                Range::new(Position::new(8, 13), Position::new(8, 41)),
+                Range::new(Position::new(8, 43), Position::new(8, 65)),
+            ]
+        );
     }
 
     /// `(target, convert, recursive)` for each node of `content`.

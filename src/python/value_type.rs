@@ -3,24 +3,21 @@
 use ty_module_resolver::ModuleName;
 use ty_python_semantic::ProgramEnvironment;
 use ty_python_semantic::embed::{
-    dict_of_str_unknown, float_instance, instance_of, int_literal, list_of_unknown, module_member,
-    str_instance, str_literal,
+    ArgValue, float_instance, instance_of, int_literal, module_member, str_instance, str_literal,
 };
 use ty_python_semantic::types::Type;
 
-use crate::yaml::{ConfigScalar, ConvertMode, Parameter, TARGET_KEY, YamlValue};
+use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode};
 
 /// OmegaConf's marker for a value that must be supplied by an override.
 const MISSING: &str = "???";
 
-/// The container types a list or mapping is passed as.
+/// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
 pub(super) struct ContainerTypes<'db> {
     /// `omegaconf.ListConfig` and `omegaconf.DictConfig`, or `Unknown` when omegaconf does not
     /// resolve.
     list_config: Type<'db>,
     dict_config: Type<'db>,
-    list: Type<'db>,
-    dict: Type<'db>,
 }
 
 /// A container Hydra passes as an OmegaConf config rather than a plain `list` or `dict`.
@@ -39,59 +36,58 @@ impl<'db> ContainerTypes<'db> {
         ContainerTypes {
             list_config: config("ListConfig").unwrap_or_else(Type::unknown),
             dict_config: config("DictConfig").unwrap_or_else(Type::unknown),
-            list: list_of_unknown(db, env),
-            dict: dict_of_str_unknown(db, env),
         }
     }
 
-    fn container(&self, mapping: bool, convert: ConvertMode) -> Type<'db> {
-        match (mapping, convert) {
-            (false, ConvertMode::None) => self.list_config,
-            (true, ConvertMode::None) => self.dict_config,
-            (false, _) => self.list,
-            (true, _) => self.dict,
-        }
-    }
-
-    pub(super) fn config_container(&self, ty: Type<'db>) -> Option<(ConfigContainer, Type<'db>)> {
+    /// The OmegaConf container `ty` is.
+    pub(super) fn config_container(&self, ty: Type<'db>) -> Option<ConfigContainer> {
         if ty.is_unknown() {
             None
         } else if ty == self.list_config {
-            Some((ConfigContainer::ListConfig, self.list))
+            Some(ConfigContainer::ListConfig)
         } else if ty == self.dict_config {
-            Some((ConfigContainer::DictConfig, self.dict))
+            Some(ConfigContainer::DictConfig)
         } else {
             None
         }
     }
 }
 
-/// The type of the value Hydra passes for `parameter`
+/// The value Hydra passes for `value`, as ty types it: a type, or a list or dict whose type ty
+/// infers in the context of the parameter it is passed to.
 ///
 /// `child` gives the type a nested `_target_` node instantiates to, by its index in
 /// `ParsedContent::hydra_objects`.
-pub(super) fn parameter_type<'db>(
+pub(super) fn argument_value<'db>(
     db: &'db dyn ty_python_semantic::Db,
     env: &ProgramEnvironment<'db>,
     containers: &ContainerTypes<'db>,
-    parameter: &Parameter,
+    value: &ConfigValue,
     convert: ConvertMode,
     recursive: bool,
-    child: impl FnOnce(usize) -> Type<'db>,
-) -> Type<'db> {
-    match &parameter.value {
-        YamlValue::Mapping(map) if map.contains_key(TARGET_KEY) && recursive => {
-            // A `_target_` that is not a string, or one in `_args_`, which hydrust does not
-            // parse as a node.
-            parameter.child.map_or_else(Type::unknown, child)
+    child: &impl Fn(usize) -> Type<'db>,
+) -> ArgValue<'db> {
+    let nested = |value| argument_value(db, env, containers, value, convert, recursive, child);
+    match value {
+        ConfigValue::Mapping { node, .. } if recursive && value.has_target() => {
+            // A `_target_` that is not a string is not parsed as a node.
+            ArgValue::Type(node.map_or_else(Type::unknown, child))
         }
-        YamlValue::Mapping(_) => containers.container(true, convert),
-        YamlValue::Sequence(_) => containers.container(false, convert),
-        _ => match &parameter.scalar {
-            Some(scalar) => scalar_type(db, env, scalar.config_value()),
-            // A tagged scalar.
-            None => Type::unknown(),
-        },
+        ConfigValue::Mapping { .. } if convert == ConvertMode::None => {
+            ArgValue::Type(containers.dict_config)
+        }
+        ConfigValue::Sequence(_) if convert == ConvertMode::None => {
+            ArgValue::Type(containers.list_config)
+        }
+        ConfigValue::Mapping { entries, .. } => ArgValue::Dict(
+            entries
+                .iter()
+                .map(|(key, value)| (str_literal(db, key), nested(value)))
+                .collect(),
+        ),
+        ConfigValue::Sequence(items) => ArgValue::List(items.iter().map(nested).collect()),
+        ConfigValue::Scalar(scalar) => ArgValue::Type(scalar_type(db, env, scalar.config_value())),
+        ConfigValue::Other => ArgValue::Type(Type::unknown()),
     }
 }
 
@@ -139,15 +135,14 @@ fn is_interpolation(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use saphyr::ScalarStyle;
+    use ty_python_semantic::embed::literal_type;
 
     use super::*;
     use crate::database::HydraDatabase;
     use crate::python::cache::{PythonConfig, program};
     use crate::python::test_support::{canonicalize, system_path, test_db, write_file};
-    use crate::yaml::{ArgKind, Scalar};
+    use crate::yaml::{Scalar, TARGET_KEY};
 
     fn database(workspace: &std::path::Path) -> (HydraDatabase, PythonConfig) {
         let mut db = test_db();
@@ -160,53 +155,44 @@ mod tests {
         (db, config)
     }
 
-    fn parameter(value: YamlValue, scalar: Option<(&str, ScalarStyle)>) -> Parameter {
-        Parameter {
-            kind: ArgKind::Positional,
-            value,
-            scalar: scalar.map(|(text, style)| Scalar {
-                text: text.to_string(),
-                style,
-            }),
-            child: None,
-            line: 0,
-            value_start: 0,
-            value_end: 0,
-            suppressed_rules: HashSet::new(),
+    fn scalar(text: &str, style: ScalarStyle) -> ConfigValue {
+        ConfigValue::Scalar(Scalar {
+            text: text.to_string(),
+            style,
+        })
+    }
+
+    fn plain(text: &str) -> ConfigValue {
+        scalar(text, ScalarStyle::Plain)
+    }
+
+    fn mapping(entries: Vec<(&str, ConfigValue)>, node: Option<usize>) -> ConfigValue {
+        ConfigValue::Mapping {
+            entries: entries
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect(),
+            node,
         }
     }
 
-    fn plain(text: &str) -> Parameter {
-        // The YAML 1.2 value is not read for a scalar.
-        parameter(YamlValue::Null, Some((text, ScalarStyle::Plain)))
+    fn target(node: Option<usize>) -> ConfigValue {
+        mapping(vec![(TARGET_KEY, plain("pkg.f")), ("x", plain("1"))], node)
     }
 
-    fn mapping(target: bool, child: Option<usize>) -> Parameter {
-        let mut map = hashlink::LinkedHashMap::new();
-        if target {
-            map.insert(
-                TARGET_KEY.to_string(),
-                YamlValue::String("pkg.f".to_string()),
-            );
-        }
-        Parameter {
-            child,
-            ..parameter(YamlValue::Mapping(map), None)
-        }
-    }
-
-    /// The displayed type of `parameter` under `convert` and `recursive`, with a nested node
-    /// typed as `Child`.
+    /// The displayed type of `value` under `convert` and `recursive`, with a nested node
+    /// typed as `float`, as ty infers it with no parameter type to fit.
     fn display(
         (db, config): &(HydraDatabase, PythonConfig),
-        parameter: &Parameter,
+        value: &ConfigValue,
         convert: ConvertMode,
         recursive: bool,
     ) -> String {
         let env = ProgramEnvironment::from_program(program(db, *config));
         let containers = ContainerTypes::new(db, &env);
-        let child = |_| str_literal(db, "Child");
-        parameter_type(db, &env, &containers, parameter, convert, recursive, child)
+        let child = |_| float_instance(db, &env);
+        let value = argument_value(db, &env, &containers, value, convert, recursive, &child);
+        literal_type(db, &env, &value, None)
             .display(db, &env)
             .to_string()
     }
@@ -225,7 +211,7 @@ mod tests {
         let tmp = omegaconf_workspace();
         let db = database(&canonicalize(tmp.path()));
         let none = ConvertMode::None;
-        for (parameter, expected) in [
+        for (value, expected) in [
             (plain("~"), "None"),
             (plain(""), "None"),
             (plain("yes"), "Literal[True]"),
@@ -235,35 +221,18 @@ mod tests {
             (plain("1e5"), "float*"),
             (plain("0o17"), "Literal[\"0o17\"]"),
             (plain("adam"), "Literal[\"adam\"]"),
-            (
-                parameter(YamlValue::Null, Some(("yes", ScalarStyle::DoubleQuoted))),
-                "Literal[\"yes\"]",
-            ),
-            (
-                parameter(YamlValue::Null, Some(("017", ScalarStyle::SingleQuoted))),
-                "Literal[\"017\"]",
-            ),
+            (scalar("yes", ScalarStyle::DoubleQuoted), "Literal[\"yes\"]"),
+            (scalar("017", ScalarStyle::SingleQuoted), "Literal[\"017\"]"),
             (plain("${model.width}"), "Unknown"),
             (plain("${oc.env:HOME,${x}}"), "Unknown"),
-            (
-                parameter(YamlValue::Null, Some(("${x}", ScalarStyle::DoubleQuoted))),
-                "Unknown",
-            ),
+            (scalar("${x}", ScalarStyle::DoubleQuoted), "Unknown"),
             (plain("run_${x}"), "str"),
             (plain("${x}_${y}"), "str"),
             (plain("???"), "Unknown"),
             // A tagged scalar.
-            (
-                parameter(YamlValue::String("12".to_string()), None),
-                "Unknown",
-            ),
+            (ConfigValue::Other, "Unknown"),
         ] {
-            assert_eq!(
-                display(&db, &parameter, none, true),
-                expected,
-                "{:?}",
-                parameter.scalar
-            );
+            assert_eq!(display(&db, &value, none, true), expected, "{value:?}");
         }
     }
 
@@ -271,13 +240,13 @@ mod tests {
     fn containers_follow_convert() {
         let tmp = omegaconf_workspace();
         let db = database(&canonicalize(tmp.path()));
-        let list = parameter(YamlValue::Sequence(Vec::new()), None);
-        let map = mapping(false, None);
+        let list = ConfigValue::Sequence(vec![plain("1"), plain("2")]);
+        let map = mapping(vec![("a", plain("1"))], None);
         for (convert, expected_list, expected_map) in [
             (ConvertMode::None, "ListConfig", "DictConfig"),
-            (ConvertMode::Partial, "list[Unknown]", "dict[str, Unknown]"),
-            (ConvertMode::Object, "list[Unknown]", "dict[str, Unknown]"),
-            (ConvertMode::All, "list[Unknown]", "dict[str, Unknown]"),
+            (ConvertMode::Partial, "list[int]", "dict[str, int]"),
+            (ConvertMode::Object, "list[int]", "dict[str, int]"),
+            (ConvertMode::All, "list[int]", "dict[str, int]"),
         ] {
             assert_eq!(display(&db, &list, convert, true), expected_list);
             assert_eq!(display(&db, &map, convert, true), expected_map);
@@ -285,39 +254,82 @@ mod tests {
     }
 
     #[test]
+    fn container_elements() {
+        let tmp = omegaconf_workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let all = ConvertMode::All;
+        for (value, expected) in [
+            (ConfigValue::Sequence(vec![]), "list[Unknown]"),
+            (
+                ConfigValue::Sequence(vec![plain("1"), plain("a"), plain("~")]),
+                "list[int | str | None]",
+            ),
+            (
+                ConfigValue::Sequence(vec![plain("1"), plain("${x}"), plain("???")]),
+                "list[int | Unknown]",
+            ),
+            (
+                ConfigValue::Sequence(vec![ConfigValue::Sequence(vec![plain("1")])]),
+                "list[list[int]]",
+            ),
+            (
+                mapping(vec![("a", ConfigValue::Sequence(vec![plain("1.5")]))], None),
+                "dict[str, list[float]]",
+            ),
+            // Nested `_target_` mappings are built.
+            (
+                ConfigValue::Sequence(vec![target(Some(1)), target(Some(2))]),
+                "list[float]",
+            ),
+        ] {
+            assert_eq!(display(&db, &value, all, true), expected, "{value:?}");
+        }
+        // Under `_convert_: none`, nested lists are `ListConfig`s too, but the outer one is
+        // all that is passed.
+        let nested = ConfigValue::Sequence(vec![ConfigValue::Sequence(vec![plain("1")])]);
+        assert_eq!(display(&db, &nested, ConvertMode::None, true), "ListConfig");
+    }
+
+    #[test]
     fn containers_without_omegaconf_are_unknown() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let db = database(&canonicalize(tmp.path()));
-        let list = parameter(YamlValue::Sequence(Vec::new()), None);
+        let list = ConfigValue::Sequence(vec![plain("1")]);
         assert_eq!(display(&db, &list, ConvertMode::None, true), "Unknown");
         assert_eq!(
-            display(&db, &mapping(false, None), ConvertMode::None, true),
+            display(&db, &mapping(vec![], None), ConvertMode::None, true),
             "Unknown"
         );
-        assert_eq!(display(&db, &list, ConvertMode::All, true), "list[Unknown]");
+        assert_eq!(display(&db, &list, ConvertMode::All, true), "list[int]");
     }
 
     #[test]
     fn nested_targets() {
         let tmp = omegaconf_workspace();
         let db = database(&canonicalize(tmp.path()));
-        let nested = mapping(true, Some(1));
-        assert_eq!(
-            display(&db, &nested, ConvertMode::None, true),
-            "Literal[\"Child\"]"
-        );
-        // Not instantiated under `_recursive_: false`.
+        let nested = target(Some(1));
+        assert_eq!(display(&db, &nested, ConvertMode::None, true), "float*");
+        // Not instantiated under `_recursive_: false`, in a list either.
         assert_eq!(
             display(&db, &nested, ConvertMode::None, false),
             "DictConfig"
         );
         assert_eq!(
             display(&db, &nested, ConvertMode::All, false),
-            "dict[str, Unknown]"
+            "dict[str, str | int]"
+        );
+        assert_eq!(
+            display(
+                &db,
+                &ConfigValue::Sequence(vec![nested]),
+                ConvertMode::All,
+                false
+            ),
+            "list[dict[str, str | int]]"
         );
         // A `_target_` mapping hydrust did not parse as a node.
         assert_eq!(
-            display(&db, &mapping(true, None), ConvertMode::None, true),
+            display(&db, &target(None), ConvertMode::None, true),
             "Unknown"
         );
     }
@@ -328,23 +340,15 @@ mod tests {
         let (db, config) = database(&canonicalize(tmp.path()));
         let env = ProgramEnvironment::from_program(program(&db, config));
         let containers = ContainerTypes::new(&db, &env);
-        let found = |ty| {
-            containers
-                .config_container(ty)
-                .map(|(container, plain)| (container, plain.display(&db, &env).to_string()))
-        };
         assert_eq!(
-            found(containers.list_config),
-            Some((ConfigContainer::ListConfig, "list[Unknown]".to_string()))
+            containers.config_container(containers.list_config),
+            Some(ConfigContainer::ListConfig)
         );
         assert_eq!(
-            found(containers.dict_config),
-            Some((
-                ConfigContainer::DictConfig,
-                "dict[str, Unknown]".to_string()
-            ))
+            containers.config_container(containers.dict_config),
+            Some(ConfigContainer::DictConfig)
         );
-        assert_eq!(found(containers.list), None);
+        assert_eq!(containers.config_container(str_instance(&db, &env)), None);
 
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let (db, config) = database(&canonicalize(tmp.path()));

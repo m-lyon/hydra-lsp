@@ -347,7 +347,7 @@ mod tests {
     use super::*;
     use crate::diagnostics::test_support::{build_hydra_object, codes, make_param};
     use crate::python::test_support::{sig_for, sig_param};
-    use crate::yaml::{HydraParameter, YamlValue};
+    use crate::yaml::{ConfigValue, HydraParameter, YamlValue};
 
     // ==================== validate_parameters tests ====================
 
@@ -870,11 +870,9 @@ mod tests {
                 Parameter {
                     kind: ArgKind::Positional,
                     value: YamlValue::Integer(1),
-                    scalar: None,
-                    child: None,
+                    config: ConfigValue::Other,
                     line: 2,
-                    value_start: 0,
-                    value_end: 0,
+                    value_range: Default::default(),
                     suppressed_rules: HashSet::new(),
                 },
             ],

@@ -106,6 +106,7 @@ pub fn validate_document(
             });
             diagnostics.extend(argument_type_diagnostics(
                 target,
+                &parsed_content.hydra_objects,
                 check,
                 keys_match_an_overload,
                 &suppressions,
@@ -164,7 +165,7 @@ mod test_support {
     use crate::database::HydraDatabase;
     use crate::python::cache::PythonConfig;
     use crate::python::test_support::{filesystem_root, system_path, test_db};
-    use crate::yaml::{ArgKind, HydraObject, HydraParameter, Parameter, YamlValue};
+    use crate::yaml::{ArgKind, ConfigValue, HydraObject, HydraParameter, Parameter, YamlValue};
 
     /// Build a fresh salsa db + PythonConfig for tests. Uses `HydraDatabase`
     /// (not `TestDb`) so analyzer file reads can hit the real workspace files.
@@ -222,11 +223,9 @@ mod test_support {
                 key_start: 0,
             },
             value,
-            scalar: None,
-            child: None,
+            config: ConfigValue::Other,
             line,
-            value_start: 0,
-            value_end: 0,
+            value_range: Default::default(),
             suppressed_rules: HashSet::new(),
         }
     }
