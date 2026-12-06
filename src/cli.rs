@@ -23,7 +23,7 @@ use tracing_subscriber::prelude::*;
 
 use hydrust::{
     ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, InstantiateDefaults, PythonConfig,
-    ResolveError, YamlParser, call_checks, parsed_yaml, render_params, validate_document,
+    ResolveError, YamlParser, parsed_yaml, render_params, validate_document_input,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -662,15 +662,7 @@ fn check_target(
     }
 
     debug!("Running diagnostics...");
-    let checks = (!disabled_rules.contains(&DiagnosticRule::InvalidArgumentType))
-        .then(|| call_checks(db, input, python_config, defaults));
-    let diagnostics = validate_document(
-        db,
-        parsed_content,
-        disabled_rules,
-        python_config,
-        checks.as_ref(),
-    );
+    let diagnostics = validate_document_input(db, input, disabled_rules, defaults, python_config);
 
     CheckOutcome::Report(FileReport {
         path: target.display.clone(),

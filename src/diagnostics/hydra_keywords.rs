@@ -12,9 +12,9 @@ use crate::yaml::{
 /// Validate Hydra keyword values (_partial_, _recursive_, _convert_, _args_).
 pub(super) fn validate_hydra_keywords(
     hydra_obj: &HydraObject,
-    file_suppressions: &HashSet<DiagnosticRule>,
+    suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
-    if hydra_obj.rule_suppressed(DiagnosticRule::InvalidHydraParameter, file_suppressions) {
+    if hydra_obj.rule_suppressed(DiagnosticRule::InvalidHydraParameter, suppressions) {
         return Vec::new();
     }
 
@@ -52,10 +52,10 @@ fn expected_hydra_keyword_value(keyword: &str) -> String {
 /// `# hydrust: recursive[...]` directives.
 pub(super) fn validate_instantiate_directives(
     directives: &InstantiateDirectives,
-    file_suppressions: &HashSet<DiagnosticRule>,
+    suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
     let rule = DiagnosticRule::InvalidHydraParameter;
-    if file_suppressions.contains(&rule) {
+    if suppressions.contains(&rule) {
         return Vec::new();
     }
     [

@@ -18,7 +18,7 @@ use crate::yaml::HydraObject;
 pub(super) fn validate_target(
     db: &dyn ty_python_semantic::Db,
     hydra_obj: &HydraObject,
-    file_suppressions: &HashSet<DiagnosticRule>,
+    suppressions: &HashSet<DiagnosticRule>,
     python_config: PythonConfig,
 ) -> (Vec<Diagnostic>, Option<DefinitionInfo>) {
     let mut diagnostics = Vec::new();
@@ -37,7 +37,7 @@ pub(super) fn validate_target(
                     err.to_string()
                 }
             };
-            if !hydra_obj.rule_suppressed(rule, file_suppressions) {
+            if !hydra_obj.rule_suppressed(rule, suppressions) {
                 diagnostics.push(diagnostic_in(
                     hydra_obj.target_range(),
                     DiagnosticSeverity::ERROR,
