@@ -20,7 +20,8 @@ use salsa::Durability;
 use tracing::debug;
 use ty_module_resolver::{
     ModuleName, ResolverEnvironment, ResolverFile, SearchPath, SearchPathSettings,
-    UseDefaultStrategy, file_to_module, resolve_module_confident, system_module_search_paths,
+    UseDefaultStrategy, file_to_module, resolve_module_confident, stub_file_to_real_module,
+    system_module_search_paths,
 };
 use ty_python_core::Program;
 use ty_python_core::platform::PythonPlatform;
@@ -284,6 +285,22 @@ pub(super) fn resolve_module_by_name<'db>(
     environment: ResolverEnvironment<'db>,
 ) -> Option<File> {
     resolved_module_file(db, ModuleRef::new(db, module.to_string()), environment)
+}
+
+pub(crate) fn module_file_for_config(
+    db: &dyn ty_module_resolver::Db,
+    config: PythonConfig,
+    module: &str,
+) -> Option<File> {
+    let environment = resolver_environment(db, config);
+    let file = resolve_module_by_name(db, module, environment)?;
+    if file.is_stub(db)
+        && let Some(real) = stub_file_to_real_module(db, ResolverFile::new(db, file, environment))
+            .and_then(|m| m.file(db))
+    {
+        return Some(real);
+    }
+    Some(file)
 }
 
 #[salsa::tracked(returns(copy), lru = 1024)]
