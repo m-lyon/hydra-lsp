@@ -145,15 +145,12 @@ pub(super) fn validate_input(
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Vec<Diagnostic> {
-    let parsed_yaml = yaml_cache::parsed_yaml(db, input);
-    match parsed_yaml.result() {
-        Ok(_) => {
-            diagnostics::validate_document_input(db, input, disabled_rules, defaults, python_config)
-        }
+    match diagnostics::validate_document(db, input, disabled_rules, defaults, python_config) {
+        Ok(diagnostics) => diagnostics,
         // A document that fails to parse has no suppression comments to read,
         // so `disabledRules` is the only way to silence this one.
         Err(_) if disabled_rules.contains(&DiagnosticRule::YamlSyntaxError) => Vec::new(),
-        Err(e) => vec![yaml_syntax_error_diagnostic(e)],
+        Err(e) => vec![yaml_syntax_error_diagnostic(&e)],
     }
 }
 

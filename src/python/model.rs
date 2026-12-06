@@ -273,7 +273,7 @@ impl DefinitionInfo {
     }
 
     /// The signature to check a call's arguments against, and the name diagnostics give
-    /// it, such as `Model.__init__`. `None` when no signature is sound to check against.
+    /// it, such as `Model.__init__`. `None` when no signature is ok to check against.
     pub fn checked_call(&self) -> Option<(&FunctionSignature, String)> {
         let signature = self.call_signature()?;
         let name = match self {

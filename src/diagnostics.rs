@@ -57,31 +57,32 @@ fn diagnostic_in(
     }
 }
 
-/// [`validate_document`] for `input`, with the argument type checks unless
-/// `invalid-argument-type` is off for the whole document. Empty when `input` does not
-/// parse: the caller reports that.
-pub fn validate_document_input(
+/// Parse the document in `input` and return its diagnostics.
+///
+/// Runs [`validate_parsed_content`] with the argument type checks, unless
+/// `invalid-argument-type` is off for the whole document.
+///
+/// Returns `Err` with the parse error message when `input` does not parse.
+pub fn validate_document(
     db: &dyn ty_python_semantic::Db,
     input: DocumentInput,
     disabled_rules: &HashSet<DiagnosticRule>,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
-) -> Vec<Diagnostic> {
+) -> Result<Vec<Diagnostic>, String> {
     let parsed = parsed_yaml(db, input);
-    let Ok(parsed_content) = parsed.result() else {
-        return Vec::new();
-    };
+    let parsed_content = parsed.result().map_err(str::to_owned)?;
     let rule = DiagnosticRule::InvalidArgumentType;
     let checks = (!disabled_rules.contains(&rule)
         && !parsed_content.file_suppressions.contains(&rule))
     .then(|| call_checks(db, input, python_config, defaults));
-    validate_document(
+    Ok(validate_parsed_content(
         db,
         parsed_content,
         disabled_rules,
         python_config,
         checks.as_ref(),
-    )
+    ))
 }
 
 /// Validate all targets in a document.
@@ -94,9 +95,8 @@ pub fn validate_document_input(
 /// mutating the cached `ParsedContent`.
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
-/// same document, adds the argument type diagnostics. Most callers want
-/// [`validate_document_input`], which keeps the two in step.
-pub fn validate_document(
+/// same document, adds the argument type diagnostics.
+pub(crate) fn validate_parsed_content(
     db: &dyn ty_python_semantic::Db,
     parsed_content: &ParsedContent,
     disabled_rules: &HashSet<DiagnosticRule>,
@@ -259,10 +259,10 @@ mod tests {
     use crate::yaml::{CONVERT_KEY, ConvertMode, HydraParameter, YamlValue};
     use std::collections::HashMap;
 
-    // ==================== validate_document tests ====================
+    // ==================== validate_parsed_content tests ====================
 
     #[test]
-    fn test_validate_document_multiple_targets() {
+    fn test_validate_parsed_content_multiple_targets() {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let targets = vec![
             build_hydra_object("my_module.simple_function", Vec::new(), 0, 10, vs, false),
@@ -279,7 +279,8 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         // Should have at least 2 errors (invalid format and module not found)
         let errors: Vec<_> = diagnostics
@@ -319,13 +320,14 @@ mod tests {
         let (db, config) = test_env(Some(dir.path()));
         let yaml = "m:\n  _target_: mod.Thing\n  width: wide\n  size: 1\n";
         let input = DocumentInput::new(&db, yaml.to_string(), 0);
-        let diagnostics = validate_document_input(
+        let diagnostics = validate_document(
             &db,
             input,
             &HashSet::new(),
             InstantiateDefaults::default(),
             config,
-        );
+        )
+        .expect("the YAML parses");
         assert!(
             diagnostics.is_empty(),
             "`__new__` may not be the constructor Hydra calls, got: {:?}",
@@ -368,7 +370,8 @@ mod tests {
         };
 
         let (db, config) = test_env(Some(dir.path()));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
         assert_eq!(
             codes(&diagnostics),
             vec![DiagnosticRule::UnknownArgument.as_code().to_string()],
@@ -400,7 +403,8 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         assert!(
             diagnostics.iter().any(|d| d.message.contains(CONVERT_KEY)),
@@ -410,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_document_with_parameter_validation() {
+    fn test_validate_parsed_content_with_parameter_validation() {
         let params = vec![make_param("value", YamlValue::Integer(42), 1)];
         let vs = 10 + "_target_:".len() as u32 + 1;
         let targets = vec![build_hydra_object(
@@ -431,7 +435,8 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         let missing_param_diag = diagnostics.iter().find(|d| {
             d.message.contains("Missing required parameter") && d.message.contains("name")
@@ -453,13 +458,14 @@ mod tests {
                 "m:\n  _target_: my_module.function_with_params\n  arg1:\n{nested}  arg2: 2\n"
             );
             let input = DocumentInput::new(&db, yaml, 0);
-            let diagnostics = validate_document_input(
+            let diagnostics = validate_document(
                 &db,
                 input,
                 &HashSet::new(),
                 InstantiateDefaults::default(),
                 config,
-            );
+            )
+            .expect("the YAML parses");
             diagnostics
                 .iter()
                 .map(|d| format!("{}: {}", d.range.start.line, d.message))
@@ -486,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_document_with_file_suppression() {
+    fn test_validate_parsed_content_with_file_suppression() {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 2, 10, vs, false);
         let mut file_suppressions = HashSet::new();
@@ -501,7 +507,8 @@ mod tests {
         };
 
         let (db, config) = test_env(None);
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         assert!(
             diagnostics.is_empty(),
@@ -511,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_document_with_inline_suppression_on_target() {
+    fn test_validate_parsed_content_with_inline_suppression_on_target() {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let mut hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 2, 10, vs, false);
         hydra_object
@@ -527,7 +534,8 @@ mod tests {
         };
 
         let (db, config) = test_env(None);
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         assert!(
             diagnostics.is_empty(),

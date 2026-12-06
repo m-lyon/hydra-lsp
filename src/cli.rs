@@ -23,7 +23,7 @@ use tracing_subscriber::prelude::*;
 
 use hydrust::{
     ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, InstantiateDefaults, PythonConfig,
-    ResolveError, YamlParser, parsed_yaml, render_params, validate_document_input,
+    ResolveError, YamlParser, parsed_yaml, render_params, validate_document,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -627,11 +627,10 @@ fn check_target(
         );
     }
 
-    debug!("Parsing YAML content...");
+    debug!("Parsing and validating YAML content...");
     let input = DocumentInput::new(db, content, 0);
-    let parsed = parsed_yaml(db, input);
-    let parsed_content = match parsed.result() {
-        Ok(result) => result,
+    let diagnostics = match validate_document(db, input, disabled_rules, defaults, python_config) {
+        Ok(diagnostics) => diagnostics,
         Err(e) => {
             error!("Failed to parse YAML: {}", e);
             return CheckOutcome::Report(FileReport {
@@ -643,13 +642,11 @@ fn check_target(
         }
     };
 
-    debug!(
-        "Found {} _target_ definitions",
-        parsed_content.hydra_objects.len()
-    );
-
-    // If trace_resolution is enabled, show detailed info for each target
-    if args.trace_resolution {
+    // If trace_resolution is enabled, show detailed info for each target. The
+    // parse is a salsa cache hit here: `validate_document` already did it.
+    if args.trace_resolution
+        && let Ok(parsed_content) = parsed_yaml(db, input).result()
+    {
         eprintln!(
             "\n{} {}",
             "=== Target Resolution Trace ===".cyan().bold(),
@@ -660,9 +657,6 @@ fn check_target(
         }
         eprintln!();
     }
-
-    debug!("Running diagnostics...");
-    let diagnostics = validate_document_input(db, input, disabled_rules, defaults, python_config);
 
     CheckOutcome::Report(FileReport {
         path: target.display.clone(),

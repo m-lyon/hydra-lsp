@@ -266,9 +266,7 @@ impl From<saphyr::ScanError> for YamlParseError {
 /// describes how a Python parameter accepts arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgKind {
-    /// A keyword argument, `key: value`, with the key's UTF-16 start column.
     Keyword { key: String, key_start: u32 },
-    /// A positional argument from `_args_`.
     Positional,
 }
 
@@ -278,11 +276,8 @@ pub enum ArgKind {
 pub struct Parameter {
     pub kind: ArgKind,
     pub value: YamlValue,
-    /// The value as it is written, for typing it as OmegaConf loads it.
     pub config: ConfigValue,
-    /// The key's line for a keyword argument, or the value's first line for a positional one.
     pub line: u32,
-    /// The value's range. A list or mapping can span several lines.
     pub value_range: Range,
     pub suppressed_rules: HashSet<DiagnosticRule>,
 }
@@ -319,8 +314,9 @@ impl Parameter {
     }
 }
 
-/// A value as it is written, with each scalar's text and each `_target_` mapping's node: what
-/// typing a value as OmegaConf loads it, and Hydra builds it, needs.
+/// A value as it is written in the yaml config.
+///
+/// Mapping values with a `_target_` key are linked to their `HydraObject` by index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigValue {
     Scalar(Scalar),
@@ -1387,14 +1383,6 @@ impl YamlParser {
             })
             .collect();
 
-        // Detect an inline flow sequence from the source itself: the value
-        // after `_args_:` opens with `[` on the key's own line. Inferring it
-        // from the entries' lines instead would be forgeable, and a `[`
-        // anywhere on the line, a comment's included, would then be read as
-        // the sequence.
-        //
-        // `bracket_col` is reported in UTF-16 units; `text_after_bracket` is
-        // the raw remainder of the line.
         let line_text = lines.get(line as usize).copied().unwrap_or("");
         let inline_info = Self::value_bracket_byte(line_text).map(|bracket_byte| InlineArgsText {
             bracket_col: utf16_len(&line_text[..bracket_byte]),

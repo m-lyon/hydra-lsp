@@ -39,7 +39,6 @@ impl<'db> ContainerTypes<'db> {
         }
     }
 
-    /// The OmegaConf container `ty` is.
     pub(super) fn config_container(&self, ty: Type<'db>) -> Option<ConfigContainer> {
         if ty.is_unknown() {
             None

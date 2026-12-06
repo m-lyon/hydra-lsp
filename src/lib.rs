@@ -12,7 +12,7 @@ mod yaml_cache;
 
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures};
 pub use database::HydraDatabase;
-pub use diagnostics::{validate_document, validate_document_input};
+pub use diagnostics::validate_document;
 pub use python::cache::{
     DefinitionResult, PythonConfig, ResolvedDefinition, TargetString, resolved_definition,
 };
