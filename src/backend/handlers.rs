@@ -255,9 +255,8 @@ impl HydraLspBackend {
         let Some(target_info) = content.target_at_position(position).cloned() else {
             return Ok(None);
         };
-        let segment_prefix = content
-            .segment_target_at_position(position)
-            .filter(|prefix| prefix.len() < target_info.target.value.len())
+        let segment_prefix = target_info
+            .target_prefix_at(position.character)
             .map(str::to_owned);
 
         let segment_location = match segment_prefix {

@@ -377,6 +377,28 @@ impl HydraObject {
         )
     }
 
+    /// The dotted prefix of the target value ending at the segment under the
+    /// UTF-16 column `character`: `package.module` for a cursor on `module` in
+    /// `package.module.Class`. A cursor right before a '.' belongs to the
+    /// segment on its left. `None` on the last segment, which is the whole
+    /// target, or outside the value.
+    pub fn target_prefix_at(&self, character: u32) -> Option<&str> {
+        let value = &self.target.value;
+        let offset = character.checked_sub(self.target.value_start)?;
+        let mut seg_start = 0u32;
+        let mut byte_end = 0usize;
+        for part in value.split('.') {
+            byte_end += part.len();
+            let seg_end = seg_start + utf16_len(part);
+            if offset <= seg_end {
+                return (byte_end < value.len()).then(|| &value[..byte_end]);
+            }
+            seg_start = seg_end + 1;
+            byte_end += 1;
+        }
+        None
+    }
+
     /// Whether `rule` is off.
     pub(crate) fn rule_suppressed(
         &self,
@@ -506,39 +528,6 @@ impl ParsedContent {
         } else {
             None
         }
-    }
-
-    /// Get the prefix of a hydra object based on the position of the cursor
-    /// For example, if the hydra object refers to `package.module.sub_module.Class.function`,
-    /// and the cursor is at position `8`, the return `package.module`.
-    ///
-    /// If the cursor is right before or after '.', prefix to the left is returned
-    ///
-    /// Return None if the position if out of bounds.
-    pub fn segment_target_at_position(&self, position: Position) -> Option<&str> {
-        let hydra_object = self.target_at_position(position)?;
-        let value = &hydra_object.target.value;
-        // Cursor column relative to the start of the value (UTF-16 units).
-        // `target_at_position` guarantees `character > value_start`.
-        let offset = position.character - hydra_object.target.value_start;
-        // Walk the dotted segments, tracking the UTF-16 start of each segment
-        // and the matching byte index into `value`. Return the prefix ending
-        // at the first segment whose end is at or after the cursor, so a cursor
-        // inside a segment, at its start, or right before the following '.'
-        // all resolve to that segment.
-        let mut seg_start = 0u32;
-        let mut byte_end = 0usize;
-        for part in value.split('.') {
-            byte_end += part.len();
-            let seg_end = seg_start + utf16_len(part);
-            if offset <= seg_end {
-                return Some(&value[..byte_end]);
-            }
-            // Skip the '.' separator (1 UTF-16 unit, 1 byte).
-            seg_start = seg_end + 1;
-            byte_end += 1;
-        }
-        None
     }
 
     /// The Hydra object a parameter line belongs to, or `None` on a `_target_`
