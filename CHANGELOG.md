@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Added the `invalid-argument-type` diagnostic.
+- Fix: A `_target_` mapping inside `_args_` is now checked like any other nested target.
 - Added the `# hydrust: convert[...]` and `# hydrust: recursive[...]` header directives, which sets the default `_convert_` and `_recursive_` for every node in the file.
 - One `# hydrust:` comment can now hold several comma-separated directives, such as `# hydrust: convert[all], recursive[false], ignore[missing-argument]`.
 - Added the `defaultConvert` and `defaultRecursive` settings, and the `--default-convert` and `--default-recursive` options of `hydrust check`.

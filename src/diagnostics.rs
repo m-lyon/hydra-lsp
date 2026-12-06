@@ -10,10 +10,10 @@ use std::collections::HashSet;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
 use crate::python::cache::PythonConfig;
-use crate::python::call_check::DocumentCallChecks;
-use crate::python::model::DefinitionInfo;
+use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::rules::DiagnosticRule;
-use crate::yaml::ParsedContent;
+use crate::yaml::{InstantiateDefaults, ParsedContent};
+use crate::yaml_cache::{DocumentInput, parsed_yaml};
 use argument_types::argument_type_diagnostics;
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
 use parameters::validate_parameters;
@@ -57,6 +57,34 @@ fn diagnostic_in(
     }
 }
 
+/// Parse the document in `input` and return its diagnostics.
+///
+/// Runs [`validate_parsed_content`] with the argument type checks, unless
+/// `invalid-argument-type` is off for the whole document.
+///
+/// Returns `Err` with the parse error message when `input` does not parse.
+pub fn validate_document(
+    db: &dyn ty_python_semantic::Db,
+    input: DocumentInput,
+    disabled_rules: &HashSet<DiagnosticRule>,
+    defaults: InstantiateDefaults,
+    python_config: PythonConfig,
+) -> Result<Vec<Diagnostic>, String> {
+    let parsed = parsed_yaml(db, input);
+    let parsed_content = parsed.result().map_err(str::to_owned)?;
+    let rule = DiagnosticRule::InvalidArgumentType;
+    let checks = (!disabled_rules.contains(&rule)
+        && !parsed_content.file_suppressions.contains(&rule))
+    .then(|| call_checks(db, input, python_config, defaults));
+    Ok(validate_parsed_content(
+        db,
+        parsed_content,
+        disabled_rules,
+        python_config,
+        checks.as_ref(),
+    ))
+}
+
 /// Validate all targets in a document.
 ///
 /// Takes a salsa database and `PythonConfig` so target resolution shares the
@@ -68,7 +96,7 @@ fn diagnostic_in(
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics.
-pub fn validate_document(
+pub(crate) fn validate_parsed_content(
     db: &dyn ty_python_semantic::Db,
     parsed_content: &ParsedContent,
     disabled_rules: &HashSet<DiagnosticRule>,
@@ -106,44 +134,26 @@ pub fn validate_document(
             });
             diagnostics.extend(argument_type_diagnostics(
                 target,
+                &parsed_content.hydra_objects,
                 check,
                 keys_match_an_overload,
                 &suppressions,
             ));
         }
 
-        // Try to resolve the target and validate parameters. `None` here means
-        // there is nothing sound to validate against.
-        let callable = definition_info.as_ref().and_then(|definition_info| {
-            // A class with no constructor has no parameters to check.
-            let signature = definition_info.call_signature()?;
-            let display_name = match definition_info {
-                DefinitionInfo::Class(class_info) if class_info.constructor_is_uncertain() => {
-                    return None;
-                }
-                DefinitionInfo::Class(class_info) => {
-                    format!("{}.{}", class_info.name, signature.name)
-                }
-                DefinitionInfo::Function(_) | DefinitionInfo::Method(_) => signature.name.clone(),
-            };
-            Some((signature, display_name, definition_info.implicit_param()))
-        });
-
-        if let Some((signature, display_name, implicit_param)) = callable {
-            let parameter_diagnostics = validate_parameters(
+        if let Some(info) = &definition_info
+            && let Some((signature, display_name)) = info.checked_call()
+        {
+            diagnostics.extend(validate_parameters(
                 target,
                 signature,
                 &display_name,
-                implicit_param,
+                info.implicit_param(),
                 &suppressions,
-            );
-            diagnostics.extend(parameter_diagnostics);
+            ));
         }
-        // If Python analysis fails, we've already added a basic validation diagnostic above
 
-        // Validate Hydra keyword values
-        let keyword_diagnostics = validate_hydra_keywords(target, &suppressions);
-        diagnostics.extend(keyword_diagnostics);
+        diagnostics.extend(validate_hydra_keywords(target, &suppressions));
     }
 
     // Sort all diagnostics by position for consistent ordering. The sort is
@@ -164,7 +174,7 @@ mod test_support {
     use crate::database::HydraDatabase;
     use crate::python::cache::PythonConfig;
     use crate::python::test_support::{filesystem_root, system_path, test_db};
-    use crate::yaml::{ArgKind, HydraObject, HydraParameter, Parameter, YamlValue};
+    use crate::yaml::{ArgKind, ConfigValue, HydraObject, HydraParameter, Parameter, YamlValue};
 
     /// Build a fresh salsa db + PythonConfig for tests. Uses `HydraDatabase`
     /// (not `TestDb`) so analyzer file reads can hit the real workspace files.
@@ -222,11 +232,9 @@ mod test_support {
                 key_start: 0,
             },
             value,
-            scalar: None,
-            child: None,
+            config: ConfigValue::Other,
             line,
-            value_start: 0,
-            value_end: 0,
+            value_range: Default::default(),
             suppressed_rules: HashSet::new(),
         }
     }
@@ -249,13 +257,12 @@ mod tests {
     use crate::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
     use crate::python::test_support::get_simple_test_dir;
     use crate::yaml::{CONVERT_KEY, ConvertMode, HydraParameter, YamlValue};
-    use hashlink::LinkedHashMap;
     use std::collections::HashMap;
 
-    // ==================== validate_document tests ====================
+    // ==================== validate_parsed_content tests ====================
 
     #[test]
-    fn test_validate_document_multiple_targets() {
+    fn test_validate_parsed_content_multiple_targets() {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let targets = vec![
             build_hydra_object("my_module.simple_function", Vec::new(), 0, 10, vs, false),
@@ -272,7 +279,8 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         // Should have at least 2 errors (invalid format and module not found)
         let errors: Vec<_> = diagnostics
@@ -303,33 +311,26 @@ mod tests {
                 "from not_installed import Widget\n",
                 "\n",
                 "class Thing(Widget):\n",
-                "    def __new__(cls):\n",
+                "    def __new__(cls, width: int):\n",
                 "        pass\n",
             ),
         )
         .unwrap();
 
-        let vs = 10 + "_target_:".len() as u32 + 1;
-        let parsed_content: ParsedContent = ParsedContent {
-            hydra_objects: vec![build_hydra_object(
-                "mod.Thing",
-                vec![make_param("size", YamlValue::Integer(1), 1)],
-                0,
-                10,
-                vs,
-                false,
-            )],
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
-        };
-
         let (db, config) = test_env(Some(dir.path()));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let yaml = "m:\n  _target_: mod.Thing\n  width: wide\n  size: 1\n";
+        let input = DocumentInput::new(&db, yaml.to_string(), 0);
+        let diagnostics = validate_document(
+            &db,
+            input,
+            &HashSet::new(),
+            InstantiateDefaults::default(),
+            config,
+        )
+        .expect("the YAML parses");
         assert!(
             diagnostics.is_empty(),
-            "`__new__(cls)` may not be the constructor Hydra calls, got: {:?}",
+            "`__new__` may not be the constructor Hydra calls, got: {:?}",
             diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
     }
@@ -369,7 +370,8 @@ mod tests {
         };
 
         let (db, config) = test_env(Some(dir.path()));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
         assert_eq!(
             codes(&diagnostics),
             vec![DiagnosticRule::UnknownArgument.as_code().to_string()],
@@ -401,7 +403,8 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         assert!(
             diagnostics.iter().any(|d| d.message.contains(CONVERT_KEY)),
@@ -411,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_document_with_parameter_validation() {
+    fn test_validate_parsed_content_with_parameter_validation() {
         let params = vec![make_param("value", YamlValue::Integer(42), 1)];
         let vs = 10 + "_target_:".len() as u32 + 1;
         let targets = vec![build_hydra_object(
@@ -432,7 +435,8 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         let missing_param_diag = diagnostics.iter().find(|d| {
             d.message.contains("Missing required parameter") && d.message.contains("name")
@@ -444,52 +448,51 @@ mod tests {
         );
     }
 
+    /// A nested `_target_` mapping is validated as a node of its own, and its type is
+    /// checked against the parent's parameter.
     #[test]
-    fn test_validate_nested_target_valid() {
-        let mut mapping = LinkedHashMap::new();
-        mapping.insert(
-            "_target_".to_string(),
-            YamlValue::String("test_module.SimpleClass".to_string()),
-        );
-        let params = vec![make_param("value", YamlValue::Mapping(mapping), 1)];
-        let vs = 10 + "_target_:".len() as u32 + 1;
-        let targets = vec![build_hydra_object(
-            "my_module.function_with_params",
-            params,
-            0,
-            10,
-            vs,
-            false,
-        )];
-
-        let resources_dir = get_simple_test_dir();
-        let parsed_content: ParsedContent = ParsedContent {
-            hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+    fn test_validate_nested_target() {
+        let (db, config) = test_env(Some(&get_simple_test_dir()));
+        let diagnose = |nested: &str| {
+            let yaml = format!(
+                "m:\n  _target_: my_module.function_with_params\n  arg1:\n{nested}  arg2: 2\n"
+            );
+            let input = DocumentInput::new(&db, yaml, 0);
+            let diagnostics = validate_document(
+                &db,
+                input,
+                &HashSet::new(),
+                InstantiateDefaults::default(),
+                config,
+            )
+            .expect("the YAML parses");
+            diagnostics
+                .iter()
+                .map(|d| format!("{}: {}", d.range.start.line, d.message))
+                .collect::<Vec<_>>()
         };
 
-        let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let valid = "    _target_: my_module.ClassWithInit\n    name: a\n";
+        assert_eq!(diagnose(valid), Vec::<String>::new());
 
-        assert!(
-            !diagnostics
-                .iter()
-                .any(|d| d.message.contains("Cannot resolve module")),
-            "Should not have module not found error"
+        let unknown_key = "    _target_: my_module.ClassWithInit\n    name: a\n    size: 1\n";
+        assert_eq!(
+            diagnose(unknown_key),
+            ["5: Unknown parameter 'size' for 'ClassWithInit.__init__'"]
         );
-        assert!(
-            !diagnostics
-                .iter()
-                .any(|d| d.message.contains("Symbol") && d.message.contains("not found")),
-            "Should not have symbol not found error"
+
+        let wrong_type = "    _target_: my_module.ClassWithInit\n    name: 1\n";
+        assert_eq!(
+            diagnose(wrong_type),
+            [
+                "4: Invalid value for 'name' of 'ClassWithInit.__init__': expected 'str', \
+                 found 'Literal[1]'"
+            ]
         );
     }
 
     #[test]
-    fn test_validate_document_with_file_suppression() {
+    fn test_validate_parsed_content_with_file_suppression() {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 2, 10, vs, false);
         let mut file_suppressions = HashSet::new();
@@ -504,7 +507,8 @@ mod tests {
         };
 
         let (db, config) = test_env(None);
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         assert!(
             diagnostics.is_empty(),
@@ -514,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_document_with_inline_suppression_on_target() {
+    fn test_validate_parsed_content_with_inline_suppression_on_target() {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let mut hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 2, 10, vs, false);
         hydra_object
@@ -530,7 +534,8 @@ mod tests {
         };
 
         let (db, config) = test_env(None);
-        let diagnostics = validate_document(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics =
+            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
 
         assert!(
             diagnostics.is_empty(),

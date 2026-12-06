@@ -426,6 +426,52 @@ test:
     }
 }
 
+/// Segments of a `_target_` mapping inside `_args_`, block and flow.
+#[tokio::test]
+async fn test_goto_definition_segment_in_args() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+test:
+  _target_: my_module.function_with_params
+  _args_:
+    - _target_: class_methods.ModelFactory.from_config
+    - {_target_: class_methods.ModelFactory.from_config}
+"#;
+    ctx.open_document("test.yaml", content.to_string()).await;
+
+    let uri = ctx.doc_uri("test.yaml");
+    // A cursor inside `ModelFactory` on each line.
+    for (line, character) in [(4, 32), (5, 33)] {
+        let res = ctx
+            .request::<request::GotoDefinition>(GotoDefinitionParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    position: Position { line, character },
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                },
+                work_done_progress_params: WorkDoneProgressParams {
+                    work_done_token: None,
+                },
+                partial_result_params: PartialResultParams {
+                    partial_result_token: None,
+                },
+            })
+            .await;
+        match res {
+            Some(GotoDefinitionResponse::Scalar(location)) => {
+                assert_eq!(
+                    get_filepath_components(&location.uri, 1),
+                    "class_methods.py"
+                );
+                // `class ModelFactory:` is on line 7 (1-based).
+                assert_eq!(location.range.start.line, 6, "line {line}");
+            }
+            other => panic!("Expected scalar location on line {line}, got {other:?}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn test_goto_definition_module_segment_with_stub() {
     let mut ctx = TestContext::new(TestWorkspace::Reexport);

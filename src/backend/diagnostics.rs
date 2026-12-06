@@ -8,7 +8,6 @@ use super::pools::PoolOutcome;
 use crate::database::HydraDatabase;
 use crate::diagnostics;
 use crate::python::cache::PythonConfig;
-use crate::python::call_check::call_checks;
 use crate::rules::DiagnosticRule;
 use crate::yaml::InstantiateDefaults;
 use crate::yaml_cache::{self, DocumentInput};
@@ -146,23 +145,12 @@ pub(super) fn validate_input(
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Vec<Diagnostic> {
-    let parsed_yaml = yaml_cache::parsed_yaml(db, input);
-    match parsed_yaml.result() {
-        Ok(content) => {
-            let checks = (!disabled_rules.contains(&DiagnosticRule::InvalidArgumentType))
-                .then(|| call_checks(db, input, python_config, defaults));
-            diagnostics::validate_document(
-                db,
-                content,
-                disabled_rules,
-                python_config,
-                checks.as_ref(),
-            )
-        }
+    match diagnostics::validate_document(db, input, disabled_rules, defaults, python_config) {
+        Ok(diagnostics) => diagnostics,
         // A document that fails to parse has no suppression comments to read,
         // so `disabledRules` is the only way to silence this one.
         Err(_) if disabled_rules.contains(&DiagnosticRule::YamlSyntaxError) => Vec::new(),
-        Err(e) => vec![yaml_syntax_error_diagnostic(e)],
+        Err(e) => vec![yaml_syntax_error_diagnostic(&e)],
     }
 }
 

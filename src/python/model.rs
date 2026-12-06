@@ -272,6 +272,20 @@ impl DefinitionInfo {
         }
     }
 
+    /// The signature to check a call's arguments against, and the name diagnostics give
+    /// it, such as `Model.__init__`. `None` when no signature is ok to check against.
+    pub fn checked_call(&self) -> Option<(&FunctionSignature, String)> {
+        let signature = self.call_signature()?;
+        let name = match self {
+            DefinitionInfo::Class(class_info) if class_info.constructor_is_uncertain() => {
+                return None;
+            }
+            DefinitionInfo::Class(class_info) => format!("{}.{}", class_info.name, signature.name),
+            DefinitionInfo::Function(_) | DefinitionInfo::Method(_) => signature.name.clone(),
+        };
+        Some((signature, name))
+    }
+
     /// Mutable access to [`DefinitionInfo::call_signature`].
     pub fn call_signature_mut(&mut self) -> Option<&mut FunctionSignature> {
         match self {
