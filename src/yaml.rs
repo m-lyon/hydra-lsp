@@ -441,6 +441,28 @@ impl HydraObject {
         )
     }
 
+    /// The dotted prefix of the target value ending at the segment under the
+    /// UTF-16 column `character`: `package.module` for a cursor on `module` in
+    /// `package.module.Class`. A cursor right before a '.' belongs to the
+    /// segment on its left. `None` on the last segment, which is the whole
+    /// target, or outside the value.
+    pub fn target_prefix_at(&self, character: u32) -> Option<&str> {
+        let value = &self.target.value;
+        let offset = character.checked_sub(self.target.value_start)?;
+        let mut seg_start = 0u32;
+        let mut byte_end = 0usize;
+        for part in value.split('.') {
+            byte_end += part.len();
+            let seg_end = seg_start + utf16_len(part);
+            if offset <= seg_end {
+                return (byte_end < value.len()).then(|| &value[..byte_end]);
+            }
+            seg_start = seg_end + 1;
+            byte_end += 1;
+        }
+        None
+    }
+
     /// Whether `rule` is off.
     pub(crate) fn rule_suppressed(
         &self,
@@ -1714,7 +1736,7 @@ impl YamlParser {
 
             // Tokenize module path (could have multiple dots)
             let mut current_pos = start;
-            for (idx, part) in module_path.split('.').enumerate() {
+            for part in module_path.split('.') {
                 if !part.is_empty() {
                     tokens.push(HydraSemanticToken {
                         line,
@@ -1724,52 +1746,35 @@ impl YamlParser {
                     });
                     current_pos += utf16_len(part);
                 }
-                // Skip the dot (unless it's the last segment)
-                if idx < module_path.split('.').count() - 1 {
-                    current_pos += 1;
-                }
+                // Skip the '.' after this segment (for the last segment, that's `last_dot`)
+                current_pos += 1;
             }
-            // Skip the last dot
-            current_pos += 1;
 
             // Tokenize the class/function name
-            // Heuristic: CamelCase = Class, snake_case = Function
-            let token_type = if symbol_name
-                .chars()
-                .next()
-                .map(|c| c.is_uppercase())
-                .unwrap_or(false)
-            {
-                SemanticTokenType::Class
-            } else {
-                SemanticTokenType::Function
-            };
-
             tokens.push(HydraSemanticToken {
                 line,
                 start_char: current_pos,
                 length: utf16_len(symbol_name),
-                token_type,
+                token_type: Self::symbol_token_type(symbol_name),
             });
         } else {
             // No dots, treat the whole thing as a class/function name
-            let token_type = if value
-                .chars()
-                .next()
-                .map(|c| c.is_uppercase())
-                .unwrap_or(false)
-            {
-                SemanticTokenType::Class
-            } else {
-                SemanticTokenType::Function
-            };
-
             tokens.push(HydraSemanticToken {
                 line,
                 start_char: start,
                 length: utf16_len(value),
-                token_type,
+                token_type: Self::symbol_token_type(value),
             });
+        }
+    }
+
+    /// Get token type from name
+    /// Heuristic: CamelCase = Class, snake_case = Function
+    fn symbol_token_type(name: &str) -> SemanticTokenType {
+        if name.chars().next().is_some_and(char::is_uppercase) {
+            SemanticTokenType::Class
+        } else {
+            SemanticTokenType::Function
         }
     }
 
