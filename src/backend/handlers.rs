@@ -20,7 +20,7 @@ use super::presentation::{definition_ranges, signature_information};
 use super::session::SessionSnapshot;
 use crate::database::HydraDatabase;
 use crate::diagnostics;
-use crate::python::cache::{self as python_cache, ResolvedDefinition, TargetString};
+use crate::python::cache::{self as python_cache, PythonConfig, ResolvedDefinition, TargetString};
 use crate::python::format::{format_class, format_function, format_method};
 use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError, SourceRange};
 use crate::python::typeshed::cached_vendored_path;
@@ -53,12 +53,7 @@ impl HydraLspBackend {
         target_value: String,
         project: impl FnOnce(&HydraDatabase, &ResolvedDefinition) -> T + Send + 'static,
     ) -> std::result::Result<T, LookupError> {
-        let Some(snapshot) = self.snapshot() else {
-            return Err(LookupError::NotInitialized);
-        };
-        let SessionSnapshot { db, python_config } = snapshot;
-
-        let received = spawn_on_pool(&self.latency_pool, db, move |db| {
+        self.spawn_lookup("definition", move |db, python_config| {
             let start = Instant::now();
             let target = TargetString::new(db, target_value);
             let cached = python_cache::resolved_definition(db, python_config, target);
@@ -74,14 +69,51 @@ impl HydraLspBackend {
             );
             result
         })
-        .await;
+        .await
+    }
+
+    /// The file to open for the module named `module`, resolved on the latency
+    /// pool. `Ok(None)` means no such module.
+    async fn spawn_module_lookup(
+        &self,
+        module: String,
+    ) -> std::result::Result<Option<SystemPathBuf>, LookupError> {
+        self.spawn_lookup("module", move |db, python_config| {
+            let start = Instant::now();
+            let file = python_cache::module_file_for_config(db, python_config, &module);
+            tracing::debug!(
+                elapsed_us = start.elapsed().as_micros() as u64,
+                module,
+                found = file.is_some(),
+                "module lookup"
+            );
+            Ok(file.and_then(|file| path_to_open(db, file)))
+        })
+        .await
+    }
+
+    /// Run `lookup` on the latency pool against a session snapshot. `kind`
+    /// names the lookup in the panic log.
+    async fn spawn_lookup<T: Send + 'static>(
+        &self,
+        kind: &'static str,
+        lookup: impl FnOnce(&HydraDatabase, PythonConfig) -> std::result::Result<T, LookupError>
+        + Send
+        + 'static,
+    ) -> std::result::Result<T, LookupError> {
+        let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
+            return Err(LookupError::NotInitialized);
+        };
+
+        let received =
+            spawn_on_pool(&self.latency_pool, db, move |db| lookup(db, python_config)).await;
         // A dropped sender (e.g. pool shutdown) counts as cancellation: the
         // request is stale.
         match PoolOutcome::from_received(received) {
             PoolOutcome::Completed(result) => result,
             PoolOutcome::Cancelled => Err(LookupError::Superseded),
             PoolOutcome::Panicked(msg) => {
-                tracing::error!(%msg, "definition lookup panicked");
+                tracing::error!(%msg, kind, "lookup panicked");
                 Err(LookupError::Panicked(msg))
             }
         }
@@ -260,7 +292,13 @@ impl HydraLspBackend {
             .map(str::to_owned);
 
         let segment_location = match segment_prefix {
-            Some(prefix) => self.segment_location(prefix).await,
+            Some(prefix) => match self.segment_location(prefix).await {
+                Ok(location) => location,
+                Err(e) => {
+                    self.log_lookup_failure(&e, None);
+                    return Ok(None);
+                }
+            },
             None => None,
         };
 
@@ -313,55 +351,33 @@ impl HydraLspBackend {
     }
 
     /// The module, or else the definition, that `prefix` (a `_target_` cut
-    /// before its last segment) names. `None` falls back to the full target.
-    async fn segment_location(&self, prefix: String) -> Option<(SystemPathBuf, Vec<SourceRange>)> {
-        if let Some(module_file) = self.spawn_module_lookup(prefix.clone()).await {
+    /// before its last segment) names. `Ok(None)` falls back to the full
+    /// target; an error means the request should give up.
+    async fn segment_location(
+        &self,
+        prefix: String,
+    ) -> std::result::Result<Option<(SystemPathBuf, Vec<SourceRange>)>, LookupError> {
+        if let Some(module_file) = self.spawn_module_lookup(prefix.clone()).await? {
             tracing::debug!(path = %module_file, "goto_definition: resolved module segment");
-            return Some((module_file, vec![SourceRange::default()]));
+            return Ok(Some((module_file, vec![SourceRange::default()])));
         }
 
         // A definition always lives in a module, so a single segment cannot be
-        // one. Failures are not logged: the prefix is a guess, and the
+        // one. Resolve failures are not logged: the prefix is a guess, and the
         // full-target lookup reports real problems.
         if !prefix.contains('.') {
-            return None;
+            return Ok(None);
         }
         let location = self
             .spawn_definition_lookup(prefix, |db, def| definition_location(db, def, None))
             .await;
-        let Ok((Some(file), ranges)) = location else {
-            return None;
-        };
-        tracing::debug!(path = %file, "goto_definition: resolved definition segment");
-        Some((file, ranges))
-    }
-
-    /// The file to open for the module named `module`, resolved on the latency
-    /// pool. `None` also covers an uninitialized session and a cancelled or
-    /// panicked lookup.
-    async fn spawn_module_lookup(&self, module: String) -> Option<SystemPathBuf> {
-        let SessionSnapshot { db, python_config } = self.snapshot()?;
-
-        let received = spawn_on_pool(&self.latency_pool, db, move |db| {
-            let start = Instant::now();
-            let file = python_cache::module_file_for_config(db, python_config, &module);
-            tracing::debug!(
-                elapsed_us = start.elapsed().as_micros() as u64,
-                module,
-                found = file.is_some(),
-                "module lookup"
-            );
-            file.and_then(|file| path_to_open(db, file))
-        })
-        .await;
-
-        match PoolOutcome::from_received(received) {
-            PoolOutcome::Completed(path) => path,
-            PoolOutcome::Cancelled => None,
-            PoolOutcome::Panicked(msg) => {
-                tracing::error!(%msg, "module lookup panicked");
-                None
+        match location {
+            Ok((Some(file), ranges)) => {
+                tracing::debug!(path = %file, "goto_definition: resolved definition segment");
+                Ok(Some((file, ranges)))
             }
+            Ok((None, _)) | Err(LookupError::Resolve(_)) => Ok(None),
+            Err(err) => Err(err),
         }
     }
 
@@ -431,8 +447,8 @@ impl std::fmt::Display for LookupError {
         match self {
             Self::Resolve(err) => err.fmt(f),
             Self::NotInitialized => f.write_str("session not initialized"),
-            Self::Superseded => f.write_str("definition lookup superseded by a newer edit"),
-            Self::Panicked(msg) => write!(f, "definition lookup panicked: {msg}"),
+            Self::Superseded => f.write_str("lookup superseded by a newer edit"),
+            Self::Panicked(msg) => write!(f, "lookup panicked: {msg}"),
         }
     }
 }
