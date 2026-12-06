@@ -425,3 +425,49 @@ test:
         other => panic!("Expected scalar location response, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn test_goto_definition_module_segment_with_stub() {
+    let mut ctx = TestContext::new(TestWorkspace::Reexport);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+test:
+  _target_: mylib.stubbed.Stubbed
+  value: 1
+"#;
+    ctx.open_document("test.yaml", content.to_string()).await;
+
+    // Cursor inside `stubbed`: open the `.py` implementation, not the `.pyi`
+    // beside it.
+    let res = ctx
+        .request::<request::GotoDefinition>(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                position: Position {
+                    line: 2,
+                    character: 20,
+                },
+                text_document: TextDocumentIdentifier {
+                    uri: ctx.doc_uri("test.yaml"),
+                },
+            },
+            work_done_progress_params: WorkDoneProgressParams {
+                work_done_token: None,
+            },
+            partial_result_params: PartialResultParams {
+                partial_result_token: None,
+            },
+        })
+        .await;
+
+    match res {
+        Some(GotoDefinitionResponse::Scalar(location)) => {
+            assert_eq!(
+                get_filepath_components(&location.uri, 2),
+                "mylib/stubbed.py"
+            );
+            assert_eq!(location.range, Range::default());
+        }
+        other => panic!("Expected scalar location response, got {other:?}"),
+    }
+}
