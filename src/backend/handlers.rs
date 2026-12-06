@@ -312,31 +312,28 @@ impl HydraLspBackend {
         }))
     }
 
-    /// The module, or else the class, that `prefix` (a `_target_` cut before
-    /// its last segment) names. `None` falls back to the full target.
+    /// The module, or else the definition, that `prefix` (a `_target_` cut
+    /// before its last segment) names. `None` falls back to the full target.
     async fn segment_location(&self, prefix: String) -> Option<(SystemPathBuf, Vec<SourceRange>)> {
         if let Some(module_file) = self.spawn_module_lookup(prefix.clone()).await {
             tracing::debug!(path = %module_file, "goto_definition: resolved module segment");
             return Some((module_file, vec![SourceRange::default()]));
         }
 
-        // A class always lives in a module, so a single segment cannot be one.
-        // Failures are not logged: the prefix is a guess, and the full-target
-        // lookup reports real problems.
+        // A definition always lives in a module, so a single segment cannot be
+        // one. Failures are not logged: the prefix is a guess, and the
+        // full-target lookup reports real problems.
         if !prefix.contains('.') {
             return None;
         }
-        let class_location = self
-            .spawn_definition_lookup(prefix, |db, def| {
-                matches!(def.definition_info, DefinitionInfo::Class(_))
-                    .then(|| definition_location(db, def, None))
-            })
+        let location = self
+            .spawn_definition_lookup(prefix, |db, def| definition_location(db, def, None))
             .await;
-        let Ok(Some((Some(class_file), ranges))) = class_location else {
+        let Ok((Some(file), ranges)) = location else {
             return None;
         };
-        tracing::debug!(path = %class_file, "goto_definition: resolved class segment");
-        Some((class_file, ranges))
+        tracing::debug!(path = %file, "goto_definition: resolved definition segment");
+        Some((file, ranges))
     }
 
     /// The file to open for the module named `module`, resolved on the latency

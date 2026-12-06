@@ -471,3 +471,91 @@ test:
         other => panic!("Expected scalar location response, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn test_goto_definition_segment_with_broken_target() {
+    let mut ctx = TestContext::new(TestWorkspace::Reexport);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+test:
+  _target_: mylib.modules.linear.DirectClas
+  value: 1
+"#;
+    ctx.open_document("test.yaml", content.to_string()).await;
+
+    // `DirectClas` is a typo, but `modules` still resolves on its own.
+    let res = ctx
+        .request::<request::GotoDefinition>(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                position: Position {
+                    line: 2,
+                    character: 20,
+                },
+                text_document: TextDocumentIdentifier {
+                    uri: ctx.doc_uri("test.yaml"),
+                },
+            },
+            work_done_progress_params: WorkDoneProgressParams {
+                work_done_token: None,
+            },
+            partial_result_params: PartialResultParams {
+                partial_result_token: None,
+            },
+        })
+        .await;
+
+    match res {
+        Some(GotoDefinitionResponse::Scalar(location)) => {
+            assert_eq!(
+                get_filepath_components(&location.uri, 3),
+                "mylib/modules/__init__.py"
+            );
+            assert_eq!(location.range, Range::default());
+        }
+        other => panic!("Expected scalar location response, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_goto_definition_function_segment() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+test:
+  _target_: my_module.simple_function.build
+"#;
+    ctx.open_document("test.yaml", content.to_string()).await;
+
+    // Cursor inside `simple_function`: the full target cannot resolve through
+    // a function, but the segment itself still lands on it.
+    let res = ctx
+        .request::<request::GotoDefinition>(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                position: Position {
+                    line: 2,
+                    character: 25,
+                },
+                text_document: TextDocumentIdentifier {
+                    uri: ctx.doc_uri("test.yaml"),
+                },
+            },
+            work_done_progress_params: WorkDoneProgressParams {
+                work_done_token: None,
+            },
+            partial_result_params: PartialResultParams {
+                partial_result_token: None,
+            },
+        })
+        .await;
+
+    match res {
+        Some(GotoDefinitionResponse::Scalar(location)) => {
+            assert_eq!(get_filepath_components(&location.uri, 1), "my_module.py");
+            // `def simple_function():` is on line 47 (1-based).
+            assert_eq!(location.range.start.line, 46);
+        }
+        other => panic!("Expected scalar location response, got {other:?}"),
+    }
+}
