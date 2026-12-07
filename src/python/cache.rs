@@ -1020,7 +1020,6 @@ mod tests {
 
     #[test]
     fn test_cached_definition_info_invalidation_on_file_sync() {
-        use filetime::{FileTime, set_file_mtime};
         use ruff_db::files::File;
         use std::fs;
         use tempfile::TempDir;
@@ -1040,8 +1039,7 @@ mod tests {
         // Pin the initial mtime so the post-write bump below is unambiguous,
         // even on filesystems with second-resolution mtimes (network mounts,
         // older HFS+, ext3) where relying on the wall clock is flaky.
-        set_file_mtime(&py_file, FileTime::from_unix_time(1_000_000, 0))
-            .expect("set initial mtime");
+        set_mtime(&py_file, 1_000_000).expect("set initial mtime");
 
         let mut db = test_db();
         let config = PythonConfig::frozen(&db, system_path(workspace), None);
@@ -1059,8 +1057,7 @@ mod tests {
             "class WatchedClass:\n    \"\"\"v2\"\"\"\n    pass\n",
         )
         .expect("write v2");
-        set_file_mtime(&py_file, FileTime::from_unix_time(2_000_000, 0))
-            .expect("set updated mtime");
+        set_mtime(&py_file, 2_000_000).expect("set updated mtime");
 
         let sys_path = SystemPath::from_std_path(&py_file).unwrap();
         File::sync_path(&mut db, sys_path);
@@ -1077,7 +1074,6 @@ mod tests {
 
     #[test]
     fn test_cached_definition_info_invalidation_on_pth_file_sync() {
-        use filetime::{FileTime, set_file_mtime};
         use ruff_db::files::File;
         use std::fs;
         use tempfile::TempDir;
@@ -1091,8 +1087,7 @@ mod tests {
 
         let pth_file = site_packages.join("editable_package.pth");
         fs::write(&pth_file, "../src\n").expect("write initial pth");
-        set_file_mtime(&pth_file, FileTime::from_unix_time(1_000_000, 0))
-            .expect("set initial pth mtime");
+        set_mtime(&pth_file, 1_000_000).expect("set initial pth mtime");
 
         let mut db = test_db();
         let result1 = editables(&db, &site_packages);
@@ -1100,8 +1095,7 @@ mod tests {
         assert_eq!(canonicalize(&result1[0]), canonicalize(&editable_src),);
 
         fs::write(&pth_file, "../missing\n").expect("write updated pth");
-        set_file_mtime(&pth_file, FileTime::from_unix_time(2_000_000, 0))
-            .expect("set updated pth mtime");
+        set_mtime(&pth_file, 2_000_000).expect("set updated pth mtime");
 
         let sys_path = SystemPath::from_std_path(&pth_file).unwrap();
         File::sync_path(&mut db, sys_path);
@@ -1297,6 +1291,14 @@ mod tests {
 
     /// Sync `path` as the LSP client reports it on a `did_change_watched_files`
     /// event: by its lexical path, not resolving symlinks.
+    /// Sets `path`'s mtime to `secs` after the Unix epoch.
+    fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+    }
+
     fn sync_lexical(db: &mut HydraDatabase, path: &Path) {
         File::sync_path(db, &system_path(path));
     }
@@ -1304,7 +1306,6 @@ mod tests {
     /// Write a 3-file `Child -> Parent -> GrandParent` workspace and return the
     /// file paths. `gp_body` is the body of the GrandParent class file.
     fn write_mro_workspace(workspace: &Path, gp_body: &str) -> (PathBuf, PathBuf, PathBuf) {
-        use filetime::{FileTime, set_file_mtime};
         use std::fs;
 
         let gp = workspace.join("gp.py");
@@ -1322,14 +1323,13 @@ mod tests {
         )
         .expect("write child");
         for f in [&gp, &parent, &child] {
-            set_file_mtime(f, FileTime::from_unix_time(1_000_000, 0)).expect("set mtime");
+            set_mtime(f, 1_000_000).expect("set mtime");
         }
         (gp, parent, child)
     }
 
     #[test]
     fn test_class_parent_docs_backdates_on_irrelevant_ancestor_edit() {
-        use filetime::{FileTime, set_file_mtime};
         use std::fs;
         use tempfile::TempDir;
 
@@ -1361,7 +1361,7 @@ mod tests {
         // Append an unrelated function AFTER the class so GrandParent's own
         // docstring and __init__ spans are byte-for-byte unchanged.
         fs::write(&gp, format!("{gp_v1}\n\ndef unrelated():\n    pass\n")).expect("write gp v2");
-        set_file_mtime(&gp, FileTime::from_unix_time(2_000_000, 0)).expect("bump gp mtime");
+        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
         sync_lexical(&mut db, &gp);
 
         let r2 = {
@@ -1382,7 +1382,6 @@ mod tests {
 
     #[test]
     fn test_class_parent_docs_invalidates_on_relevant_ancestor_edit() {
-        use filetime::{FileTime, set_file_mtime};
         use std::fs;
         use tempfile::TempDir;
 
@@ -1408,7 +1407,7 @@ mod tests {
             "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a, b):\n        pass\n",
         )
         .expect("write gp v2");
-        set_file_mtime(&gp, FileTime::from_unix_time(2_000_000, 0)).expect("bump gp mtime");
+        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
         sync_lexical(&mut db, &gp);
 
         let r2 = {
@@ -1426,7 +1425,6 @@ mod tests {
 
     #[test]
     fn test_class_parent_attribute_backdates_on_irrelevant_ancestor_edit() {
-        use filetime::{FileTime, set_file_mtime};
         use std::fs;
         use tempfile::TempDir;
 
@@ -1450,7 +1448,7 @@ mod tests {
 
         // Append unrelated content; the `factory` assignment is unchanged.
         fs::write(&gp, format!("{gp_v1}\n\ndef unrelated():\n    pass\n")).expect("write gp v2");
-        set_file_mtime(&gp, FileTime::from_unix_time(2_000_000, 0)).expect("bump gp mtime");
+        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
         sync_lexical(&mut db, &gp);
 
         let r2 = {
@@ -1468,7 +1466,6 @@ mod tests {
 
     #[test]
     fn test_class_parent_attribute_invalidates_on_relevant_ancestor_edit() {
-        use filetime::{FileTime, set_file_mtime};
         use std::fs;
         use tempfile::TempDir;
 
@@ -1488,7 +1485,7 @@ mod tests {
 
         // Change the attribute's value: the inherited result MUST update.
         fs::write(&gp, "class GrandParent:\n    factory = OtherFactory\n").expect("write gp v2");
-        set_file_mtime(&gp, FileTime::from_unix_time(2_000_000, 0)).expect("bump gp mtime");
+        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
         sync_lexical(&mut db, &gp);
 
         let r2 = {
@@ -1510,7 +1507,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_class_parent_docs_invalidates_via_symlinked_workspace() {
-        use filetime::{FileTime, set_file_mtime};
         use std::fs;
         use tempfile::TempDir;
 
@@ -1555,7 +1551,7 @@ mod tests {
             "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a, b):\n        pass\n",
         )
         .expect("write gp v2");
-        set_file_mtime(&gp, FileTime::from_unix_time(2_000_000, 0)).expect("bump gp mtime");
+        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
         sync_lexical(&mut db, &link_ws.join("gp.py"));
 
         let r2 = query(&db);
