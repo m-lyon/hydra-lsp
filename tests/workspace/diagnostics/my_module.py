@@ -31,3 +31,11 @@ def strict_func(arg1, arg2):
 
 def mixed_func(arg1, *args, kw_only):
     pass
+
+
+class Base:
+    def __init__(self, x: int) -> None:
+        self.x = x
+
+    def scaled(self, factor: int) -> int:
+        return self.x * factor

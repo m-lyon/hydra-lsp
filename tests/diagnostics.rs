@@ -1586,3 +1586,45 @@ async fn test_invalid_argument_type_can_be_disabled() {
     .await;
     assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
 }
+
+/// An instance-method `_target_` resolves to the plain function, so Python binds
+/// nothing and the config must pass `self` itself.
+#[tokio::test]
+async fn test_instance_method_target_requires_self() {
+    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+missing_self:
+  _target_: my_module.Base.scaled
+  factor: 2
+
+self_positional:
+  _target_: my_module.Base.scaled
+  _args_:
+    - _target_: my_module.Base
+      x: 3
+  factor: 2
+
+self_keyword:
+  _target_: my_module.Base.scaled
+  self:
+    _target_: my_module.Base
+    x: 3
+  factor: 2
+"#;
+    ctx.open_document("instance_method.yaml", content.to_string())
+        .await;
+
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    let summary: Vec<_> = dp
+        .diagnostics
+        .iter()
+        .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+        .collect();
+    assert_eq!(summary.len(), 1, "got: {summary:?}");
+    assert!(
+        summary[0].starts_with("2: missing-argument:") && summary[0].contains("'self'"),
+        "got: {summary:?}"
+    );
+}

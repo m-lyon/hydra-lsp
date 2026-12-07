@@ -236,9 +236,9 @@ impl DefinitionInfo {
     /// Rather than hard-coding `"self"` and `"cls"`, this inspects the method
     /// kind and returns the *actual* name of the first parameter:
     ///
-    /// * Regular instance methods / `__init__` → first parameter (conventionally `self`)
+    /// * `__init__` of a class target → first parameter (conventionally `self`)
     /// * `@classmethod` → first parameter (conventionally `cls`)
-    /// * `@staticmethod` / plain functions → `None`
+    /// * Instance methods, `@staticmethod` and plain functions → `None`
     pub fn implicit_param(&self) -> Option<&str> {
         match self {
             DefinitionInfo::Function(_) => None,
@@ -248,15 +248,14 @@ impl DefinitionInfo {
                 .and_then(|sig| sig.parameters.first())
                 .map(|p| p.name.as_str()),
             DefinitionInfo::Method(method_info) => {
-                if method_info.is_staticmethod {
-                    None
-                } else {
-                    // Both instance methods and classmethods have an implicit first param
+                if method_info.is_classmethod {
                     method_info
                         .signature
                         .parameters
                         .first()
                         .map(|p| p.name.as_str())
+                } else {
+                    None
                 }
             }
         }
@@ -541,7 +540,7 @@ mod tests {
             is_classmethod: false,
             is_staticmethod: false,
         });
-        assert_eq!(def.implicit_param(), Some("self"));
+        assert_eq!(def.implicit_param(), None);
     }
 
     #[test]
