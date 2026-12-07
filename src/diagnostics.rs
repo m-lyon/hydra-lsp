@@ -271,8 +271,7 @@ mod tests {
         ];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
+            line_entries: HashMap::new(),
             file_suppressions: HashSet::new(),
             instantiate_directives: Default::default(),
         };
@@ -363,8 +362,7 @@ mod tests {
                 vs,
                 false,
             )],
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
+            line_entries: HashMap::new(),
             file_suppressions: HashSet::new(),
             instantiate_directives: Default::default(),
         };
@@ -395,8 +393,7 @@ mod tests {
         });
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: vec![target],
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
+            line_entries: HashMap::new(),
             file_suppressions: HashSet::new(),
             instantiate_directives: Default::default(),
         };
@@ -427,8 +424,7 @@ mod tests {
         )];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
+            line_entries: HashMap::new(),
             file_suppressions: HashSet::new(),
             instantiate_directives: Default::default(),
         };
@@ -500,8 +496,7 @@ mod tests {
         let targets = vec![hydra_object];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
+            line_entries: HashMap::new(),
             file_suppressions,
             instantiate_directives: Default::default(),
         };
@@ -527,8 +522,7 @@ mod tests {
         let targets = vec![hydra_object];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
+            line_entries: HashMap::new(),
             file_suppressions: HashSet::new(),
             instantiate_directives: Default::default(),
         };

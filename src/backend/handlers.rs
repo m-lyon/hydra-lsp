@@ -25,8 +25,7 @@ use crate::python::format::{format_class, format_function, format_method};
 use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError, SourceRange};
 use crate::python::typeshed::cached_vendored_path;
 use crate::yaml::{
-    ARGS_KEY, CONVERT_KEY, CompletionContext, ConvertMode, HydraObject, HydraSemanticToken,
-    PARTIAL_KEY, RECURSIVE_KEY, YamlParser,
+    CompletionContext, ConvertMode, HydraKeyword, HydraObject, HydraSemanticToken, YamlParser,
 };
 use crate::yaml_cache::{self, DocumentInput};
 
@@ -815,31 +814,18 @@ impl LanguageServer for HydraLspBackend {
 
                 Ok(None) // Placeholder: no completions yet
             }
-            CompletionContext::ParameterValue {
-                target,
-                parameter,
-                partial,
-            } => {
-                // Provide completions for Hydra keyword values
-                let param_str = parameter.as_str();
-                if param_str == PARTIAL_KEY || param_str == RECURSIVE_KEY {
-                    return Ok(Some(CompletionResponse::Array(vec![
-                        CompletionItem {
-                            label: "true".to_string(),
+            CompletionContext::HydraKeywordValue { keyword, .. } => {
+                let items = match keyword {
+                    HydraKeyword::Partial | HydraKeyword::Recursive => ["true", "false"]
+                        .into_iter()
+                        .map(|label| CompletionItem {
+                            label: label.to_string(),
                             kind: Some(CompletionItemKind::VALUE),
                             detail: Some("Boolean value".to_string()),
                             ..Default::default()
-                        },
-                        CompletionItem {
-                            label: "false".to_string(),
-                            kind: Some(CompletionItemKind::VALUE),
-                            detail: Some("Boolean value".to_string()),
-                            ..Default::default()
-                        },
-                    ])));
-                }
-                if param_str == CONVERT_KEY {
-                    let items = ConvertMode::variants()
+                        })
+                        .collect(),
+                    HydraKeyword::Convert => ConvertMode::variants()
                         .iter()
                         .map(|v| CompletionItem {
                             label: v.to_string(),
@@ -847,13 +833,15 @@ impl LanguageServer for HydraLspBackend {
                             detail: Some(format!("{} convert mode", v)),
                             ..Default::default()
                         })
-                        .collect();
-                    return Ok(Some(CompletionResponse::Array(items)));
-                }
-                if param_str == ARGS_KEY {
-                    return Ok(None);
-                }
-
+                        .collect(),
+                };
+                Ok(Some(CompletionResponse::Array(items)))
+            }
+            CompletionContext::ParameterValue {
+                target,
+                parameter,
+                partial,
+            } => {
                 tracing::debug!(%target, %parameter, %partial, "parameter value completion requested");
 
                 Ok(None) // Placeholder: no completions yet
