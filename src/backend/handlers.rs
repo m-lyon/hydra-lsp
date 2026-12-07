@@ -658,14 +658,21 @@ impl LanguageServer for HydraLspBackend {
         );
 
         // The sync above invalidated Python-dependent salsa queries but did not
-        // refresh diagnostics, now we refresh diagnostics, unless none to refresh.
-        if !self.settings.read().features.diagnostics || synced == 0 {
+        // refresh tokens or diagnostics, so refresh them now, unless none changed.
+        if synced == 0 {
+            return;
+        }
+        let features = self.settings.read().features;
+        let negotiated = self.negotiated();
+        if features.semantic_tokens && negotiated.semantic_tokens_refresh {
+            self.outbox.semantic_tokens_refresh();
+        }
+        if !features.diagnostics {
             return;
         }
 
         // Pull clients with refresh support: a single `workspace/diagnostic/refresh`
         // nudges the client to re-pull every open document — no per-doc work here.
-        let negotiated = self.negotiated();
         if negotiated.pull_diagnostics && negotiated.diagnostic_refresh {
             self.outbox.workspace_diagnostic_refresh();
             return;
@@ -888,7 +895,7 @@ impl LanguageServer for HydraLspBackend {
         self.outbox
             .log(MessageType::INFO, "Generating semantic tokens".to_string());
 
-        let Some(SessionSnapshot { db, .. }) = self.snapshot() else {
+        let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
             return Ok(None);
         };
 
@@ -901,7 +908,7 @@ impl LanguageServer for HydraLspBackend {
             if !yaml_cache::is_hydra_file(db, input) {
                 return None;
             }
-            let tokens = yaml_cache::semantic_tokens(db, input);
+            let tokens = yaml_cache::semantic_tokens(db, input, python_config);
             Some(HydraSemanticToken::to_lsp_tokens(tokens))
         })
         .await;

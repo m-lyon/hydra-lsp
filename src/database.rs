@@ -222,11 +222,44 @@ pub mod tests {
             Self::default()
         }
 
+        /// A database that records each query it executes. Read the record
+        /// with [`TestDb::take_executed`].
+        pub fn with_execution_log() -> (Self, ExecutionLog) {
+            let log = ExecutionLog::default();
+            let keys = log.0.clone();
+            let storage = salsa::Storage::new(Some(Box::new(move |event: salsa::Event| {
+                if let salsa::EventKind::WillExecute { database_key } = event.kind {
+                    keys.lock().push(database_key);
+                }
+            })));
+            let db = Self {
+                storage,
+                ..Self::default()
+            };
+            (db, log)
+        }
+
         /// See [`HydraDatabase::set_python_config`].
         pub fn set_python_config(&mut self, config: PythonConfig) {
             self.python_config = Some(config);
         }
+
+        /// The names of the queries executed since the last call, in order.
+        pub fn take_executed(&self, log: &ExecutionLog) -> Vec<String> {
+            let db: &dyn salsa::Database = self;
+            std::mem::take(&mut *log.0.lock())
+                .into_iter()
+                .map(|key| {
+                    db.ingredient_debug_name(key.ingredient_index())
+                        .into_owned()
+                })
+                .collect()
+        }
     }
+
+    /// The queries a [`TestDb::with_execution_log`] database has executed.
+    #[derive(Clone, Default)]
+    pub struct ExecutionLog(std::sync::Arc<parking_lot::Mutex<Vec<salsa::DatabaseKeyIndex>>>);
 
     #[salsa::db]
     impl ruff_db::Db for TestDb {

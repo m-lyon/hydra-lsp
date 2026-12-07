@@ -6,6 +6,7 @@ use std::error::Error;
 use std::fmt;
 use tower_lsp::lsp_types::{Position, Range};
 
+use crate::python::cache::{TargetShape, TargetSymbolKind};
 use crate::rules::DiagnosticRule;
 
 mod comments;
@@ -34,6 +35,7 @@ pub enum SemanticTokenType {
     Property,  // YAML property keys
     String,    // String values
     Number,    // Numeric values
+    Method,    // Method name in _target_
 }
 
 /// Declares the semantic-token legend once and derives from it a legend.
@@ -80,6 +82,7 @@ semantic_token_legend! {
     5 => VARIABLE,
     6 => STRING => String,
     7 => NUMBER => Number,
+    8 => METHOD => Method,
 }
 
 impl HydraSemanticToken {
@@ -445,18 +448,8 @@ impl HydraObject {
     pub fn target_prefix_at(&self, character: u32) -> Option<&str> {
         let value = &self.target.value;
         let offset = character.checked_sub(self.target.value_start)?;
-        let mut seg_start = 0u32;
-        let mut byte_end = 0usize;
-        for part in value.split('.') {
-            byte_end += part.len();
-            let seg_end = seg_start + utf16_len(part);
-            if offset <= seg_end {
-                return (byte_end < value.len()).then(|| &value[..byte_end]);
-            }
-            seg_start = seg_end + 1;
-            byte_end += 1;
-        }
-        None
+        let segment = target_segments(value).find(|seg| offset <= seg.start + seg.len)?;
+        (segment.byte_end < value.len()).then(|| &value[..segment.byte_end])
     }
 
     /// Whether `rule` is off.
@@ -707,10 +700,16 @@ impl ParsedContent {
 
     /// Generate semantic tokens for syntax highlighting from the already
     /// parsed content. Returns tokens sorted by `(line, start_char)`.
-    pub fn extract_semantic_tokens(&self) -> Vec<HydraSemanticToken> {
+    ///
+    /// `shape_of` gives the resolved shape of a `_target_` value, or `None`
+    /// to fall back to guessing it from the spelling.
+    pub fn extract_semantic_tokens(
+        &self,
+        shape_of: impl Fn(&str) -> Option<TargetShape>,
+    ) -> Vec<HydraSemanticToken> {
         let mut tokens = Vec::new();
         for hydra_obj in &self.hydra_objects {
-            YamlParser::tokenize_hydra_keywords(hydra_obj, &mut tokens);
+            YamlParser::tokenize_hydra_keywords(hydra_obj, &shape_of, &mut tokens);
             YamlParser::tokenize_parameters(hydra_obj, &mut tokens);
         }
         tokens.sort_by_key(|t| (t.line, t.start_char));
@@ -727,6 +726,43 @@ pub(crate) fn marker_to_line0(marker_line: usize, enclosing: u32) -> u32 {
     match marker_line.checked_sub(1) {
         Some(line) => line as u32,
         None => enclosing,
+    }
+}
+
+/// One dotted segment of a `_target_` value. `start` and `len` are UTF-16
+/// offsets within the value; `byte_end` is the byte offset where it ends.
+struct TargetSegment<'a> {
+    text: &'a str,
+    start: u32,
+    len: u32,
+    byte_end: usize,
+}
+
+/// The dotted segments of a `_target_` value, empty ones included.
+fn target_segments(value: &str) -> impl Iterator<Item = TargetSegment<'_>> {
+    let mut start = 0u32;
+    let mut byte_end = 0usize;
+    value.split('.').map(move |text| {
+        let len = utf16_len(text);
+        let segment = TargetSegment {
+            text,
+            start,
+            len,
+            byte_end: byte_end + text.len(),
+        };
+        start += len + 1;
+        byte_end += text.len() + 1;
+        segment
+    })
+}
+
+impl From<TargetSymbolKind> for SemanticTokenType {
+    fn from(kind: TargetSymbolKind) -> Self {
+        match kind {
+            TargetSymbolKind::Class => SemanticTokenType::Class,
+            TargetSymbolKind::Function => SemanticTokenType::Function,
+            TargetSymbolKind::Method => SemanticTokenType::Method,
+        }
     }
 }
 
@@ -1709,49 +1745,39 @@ impl YamlParser {
         Ok(None)
     }
 
-    /// Tokenize a _target_ value, splitting it into namespace and class/function parts
+    /// Tokenize a _target_ value. With a resolved `shape`, the module
+    /// segments are namespaces, the last segment takes the resolved kind, and
+    /// the segments between them (a method's owner, or an outer class) are
+    /// classes. Without one, everything before the last dot is a namespace and
+    /// the last segment's kind is guessed from its spelling.
     fn tokenize_target_value(
         value: &str,
         line: u32,
         start: u32,
+        shape: Option<TargetShape>,
         tokens: &mut Vec<HydraSemanticToken>,
     ) {
-        // Split by dots to identify module path vs class/function name
-        if let Some(last_dot) = value.rfind('.') {
-            // Everything before the last dot is the module path
-            let module_path = &value[..last_dot];
-            let symbol_name = &value[last_dot + 1..];
-
-            // Tokenize module path (could have multiple dots)
-            let mut current_pos = start;
-            for part in module_path.split('.') {
-                if !part.is_empty() {
-                    tokens.push(HydraSemanticToken {
-                        line,
-                        start_char: current_pos,
-                        length: utf16_len(part),
-                        token_type: SemanticTokenType::Namespace,
-                    });
-                    current_pos += utf16_len(part);
-                }
-                // Skip the '.' after this segment (for the last segment, that's `last_dot`)
-                current_pos += 1;
+        let last = value.split('.').count() - 1;
+        let module_segments = shape.map_or(last, |s| s.module_segments);
+        for (i, segment) in target_segments(value).enumerate() {
+            if segment.text.is_empty() {
+                continue;
             }
-
-            // Tokenize the class/function name
+            let token_type = if i == last {
+                match shape {
+                    Some(shape) => shape.kind.into(),
+                    None => Self::symbol_token_type(segment.text),
+                }
+            } else if i < module_segments {
+                SemanticTokenType::Namespace
+            } else {
+                SemanticTokenType::Class
+            };
             tokens.push(HydraSemanticToken {
                 line,
-                start_char: current_pos,
-                length: utf16_len(symbol_name),
-                token_type: Self::symbol_token_type(symbol_name),
-            });
-        } else {
-            // No dots, treat the whole thing as a class/function name
-            tokens.push(HydraSemanticToken {
-                line,
-                start_char: start,
-                length: utf16_len(value),
-                token_type: Self::symbol_token_type(value),
+                start_char: start + segment.start,
+                length: segment.len,
+                token_type,
             });
         }
     }
@@ -1824,7 +1850,11 @@ impl YamlParser {
     }
 
     /// Tokenize all hydra keyword keys and their values, including `_target_`
-    fn tokenize_hydra_keywords(hydra_object: &HydraObject, tokens: &mut Vec<HydraSemanticToken>) {
+    fn tokenize_hydra_keywords(
+        hydra_object: &HydraObject,
+        shape_of: impl Fn(&str) -> Option<TargetShape>,
+        tokens: &mut Vec<HydraSemanticToken>,
+    ) {
         // Tokenize _target_ key and value
         let target = &hydra_object.target;
         tokens.push(HydraSemanticToken {
@@ -1833,7 +1863,13 @@ impl YamlParser {
             length: utf16_len(TARGET_KEY),
             token_type: SemanticTokenType::Property,
         });
-        Self::tokenize_target_value(&target.value, target.line, target.value_start, tokens);
+        Self::tokenize_target_value(
+            &target.value,
+            target.line,
+            target.value_start,
+            shape_of(&target.value),
+            tokens,
+        );
 
         for (keyword, hp) in hydra_object.keywords() {
             let Some(hp) = hp else { continue };
@@ -2670,6 +2706,77 @@ model:
         assert_eq!(hydra_object.target.line, 2);
     }
 
+    /// The `(start, length, type)` of each token `tokenize_target_value`
+    /// emits for `value` at column 10.
+    fn target_value_tokens(
+        value: &str,
+        shape: Option<TargetShape>,
+    ) -> Vec<(u32, u32, SemanticTokenType)> {
+        let mut tokens = Vec::new();
+        YamlParser::tokenize_target_value(value, 0, 10, shape, &mut tokens);
+        tokens
+            .iter()
+            .map(|t| (t.start_char, t.length, t.token_type))
+            .collect()
+    }
+
+    fn shape(module_segments: usize, kind: TargetSymbolKind) -> Option<TargetShape> {
+        Some(TargetShape {
+            module_segments,
+            kind,
+        })
+    }
+
+    #[test]
+    fn test_tokenize_target_value_with_resolved_shapes() {
+        use SemanticTokenType::{Class, Function, Method, Namespace};
+
+        assert_eq!(
+            target_value_tokens("functools.partial", shape(1, TargetSymbolKind::Class)),
+            [(10, 9, Namespace), (20, 7, Class)]
+        );
+        assert_eq!(
+            target_value_tokens("pkg.MakeModel", shape(1, TargetSymbolKind::Function)),
+            [(10, 3, Namespace), (14, 9, Function)]
+        );
+        assert_eq!(
+            target_value_tokens(
+                "transformers.AutoModel.from_pretrained",
+                shape(1, TargetSymbolKind::Method)
+            ),
+            [(10, 12, Namespace), (23, 9, Class), (33, 15, Method)]
+        );
+        assert_eq!(
+            target_value_tokens("pkg.mod.Outer.Inner", shape(2, TargetSymbolKind::Class)),
+            [
+                (10, 3, Namespace),
+                (14, 3, Namespace),
+                (18, 5, Class),
+                (24, 5, Class)
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tokenize_target_value_falls_back_to_spelling() {
+        use SemanticTokenType::{Class, Function, Namespace};
+
+        assert_eq!(
+            target_value_tokens("functools.partial", None),
+            [(10, 9, Namespace), (20, 7, Function)]
+        );
+        assert_eq!(
+            target_value_tokens("pkg.Outer.Inner", None),
+            [(10, 3, Namespace), (14, 5, Namespace), (20, 5, Class)]
+        );
+        assert_eq!(target_value_tokens("Model", None), [(10, 5, Class)]);
+        assert_eq!(
+            target_value_tokens("pkg.", None),
+            [(10, 3, Namespace)],
+            "an empty segment gets no token"
+        );
+    }
+
     #[test]
     fn test_semantic_tokens_simple_target() {
         let content = r#"
@@ -2679,7 +2786,7 @@ model:
 "#;
         let tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
 
         // Should have tokens for: "myproject" (namespace), "Model" (class),
         // "hidden_size" (parameter), "256" (number)
@@ -2723,7 +2830,7 @@ model:
 "#;
         let tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
 
         // Should have 3 namespace tokens (my, project, models) and 1 class token (Transformer)
         let namespace_tokens: Vec<_> = tokens
@@ -2748,7 +2855,7 @@ func:
 "#;
         let tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
 
         // Function name (lowercase) should be tokenized as Function
         let function_tokens: Vec<_> = tokens
@@ -2768,7 +2875,7 @@ model:
 "#;
         let tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
         let lsp_tokens = HydraSemanticToken::to_lsp_tokens(&tokens);
 
         // Should have tokens in LSP format
@@ -2808,7 +2915,7 @@ model:
 "#;
         let tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
 
         // Should have string tokens for both quoted strings
         let string_tokens: Vec<_> = tokens
@@ -2828,7 +2935,7 @@ model:
         let content = "m:\n  _target_: pkg.f\n  model: {_target_: pkg.A, x: 1}\n";
         let tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
         assert!(
             !tokens.iter().any(|t| t.line == 2 && t.start_char == 9),
             "{tokens:?}"
@@ -2842,7 +2949,7 @@ model:
         let content = "outer:\n  _target_: pkg.Outer\n  items:\n    - _target_: pkg.ItemA\n    - _target_: pkg.ItemB\n      size: 3\n    - 4\n";
         let mut tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
         tokens.sort_by_key(|t| (t.line, t.start_char));
         for pair in tokens.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
@@ -4324,7 +4431,7 @@ model:
         let content = "model:\n  _target_: café.Modèle\n";
         let tokens = YamlParser::parse(content)
             .unwrap()
-            .extract_semantic_tokens();
+            .extract_semantic_tokens(|_| None);
         let ns = tokens
             .iter()
             .find(|t| t.token_type == SemanticTokenType::Namespace)

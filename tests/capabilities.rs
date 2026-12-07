@@ -15,6 +15,7 @@ fn all_negotiated() -> NegotiatedFeatures {
         pull_diagnostics: true,
         watched_files: true,
         diagnostic_refresh: true,
+        semantic_tokens_refresh: true,
     }
 }
 
@@ -63,7 +64,12 @@ fn test_capability_block_shape_with_all_features() {
                 "yaml-syntax-error",
                 "invalid-argument-type"
             ],
-            "features": ["pullDiagnostics", "watchedFiles", "diagnosticRefresh"]
+            "features": [
+                "pullDiagnostics",
+                "watchedFiles",
+                "diagnosticRefresh",
+                "semanticTokensRefresh"
+            ]
         })
     );
 }
@@ -99,6 +105,7 @@ fn test_capability_block_shape_with_some_features() {
         pull_diagnostics: true,
         watched_files: false,
         diagnostic_refresh: false,
+        semantic_tokens_refresh: false,
     }))
     .unwrap();
     assert_eq!(value["features"], serde_json::json!(["pullDiagnostics"]));
@@ -107,11 +114,22 @@ fn test_capability_block_shape_with_some_features() {
         pull_diagnostics: false,
         watched_files: true,
         diagnostic_refresh: true,
+        semantic_tokens_refresh: false,
     }))
     .unwrap();
     assert_eq!(
         value["features"],
         serde_json::json!(["watchedFiles", "diagnosticRefresh"])
+    );
+
+    let value = serde_json::to_value(HydrustCapabilities::new(NegotiatedFeatures {
+        semantic_tokens_refresh: true,
+        ..NegotiatedFeatures::default()
+    }))
+    .unwrap();
+    assert_eq!(
+        value["features"],
+        serde_json::json!(["semanticTokensRefresh"])
     );
 }
 
@@ -158,8 +176,10 @@ fn test_supported_settings_are_read_by_the_server() {
 #[tokio::test]
 async fn test_initialize_advertises_negotiated_features() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    // Watched files, pull diagnostics and diagnostic refresh all advertised.
-    let result = ctx.initialize_with_capabilities(true, true, true).await;
+    // Every optional client capability advertised.
+    let result = ctx
+        .initialize_with_capabilities(true, true, true, true)
+        .await;
 
     let hydrust = hydrust_block(&result);
     assert_eq!(
@@ -172,8 +192,10 @@ async fn test_initialize_advertises_negotiated_features() {
 #[tokio::test]
 async fn test_initialize_advertises_no_features_for_a_bare_client() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    // A client advertising none of the three capabilities.
-    let result = ctx.initialize_with_capabilities(false, false, false).await;
+    // A client advertising none of the optional capabilities.
+    let result = ctx
+        .initialize_with_capabilities(false, false, false, false)
+        .await;
 
     let hydrust = hydrust_block(&result);
     assert_eq!(hydrust["features"], serde_json::json!([]));
@@ -189,10 +211,82 @@ async fn test_initialize_advertises_no_features_for_a_bare_client() {
 async fn test_initialize_advertises_partial_features() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     // Pull diagnostics only: no watchers, and no way to ask for a re-pull.
-    let result = ctx.initialize_with_capabilities(false, true, false).await;
+    let result = ctx
+        .initialize_with_capabilities(false, true, false, false)
+        .await;
 
     assert_eq!(
         hydrust_block(&result)["features"],
         serde_json::json!(["pullDiagnostics"])
     );
+}
+
+/// Change `my_module.py` on disk, tell the server, then request tokens. Return
+/// whether `workspace/semanticTokens/refresh` arrived before the server began
+/// that request. The outbox sends in order, so a refresh queued by the
+/// watched-files handler arrives before the request's own log message. The
+/// outbox then waits for the client's reply, so stop reading at the refresh.
+async fn watched_py_change_sends_tokens_refresh(semantic_tokens_refresh: bool) -> bool {
+    use tower_lsp::lsp_types::notification::DidChangeWatchedFiles;
+    use tower_lsp::lsp_types::request::SemanticTokensFullRequest;
+    use tower_lsp::lsp_types::*;
+
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize_with_capabilities(false, false, false, semantic_tokens_refresh)
+        .await;
+    ctx.open_document(
+        "config.yaml",
+        "# @hydra\nmodel:\n  _target_: my_module.DataLoader\n".to_string(),
+    )
+    .await;
+
+    std::fs::write(
+        ctx.workspace.path().join("my_module.py"),
+        "def DataLoader():\n    pass\n",
+    )
+    .unwrap();
+    ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: ctx.doc_uri("my_module.py"),
+            typ: FileChangeType::CHANGED,
+        }],
+    })
+    .await;
+
+    let request =
+        tower_lsp::jsonrpc::Request::build(<SemanticTokensFullRequest as request::Request>::METHOD)
+            .id(9999)
+            .params(
+                serde_json::to_value(SemanticTokensParams {
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                    text_document: TextDocumentIdentifier {
+                        uri: ctx.doc_uri("config.yaml"),
+                    },
+                })
+                .unwrap(),
+            )
+            .finish();
+    ctx.send(&request).await;
+    let is_refresh =
+        |message: &serde_json::Value| message["method"] == "workspace/semanticTokens/refresh";
+    let seen = ctx
+        .recv_until(|message| {
+            is_refresh(message)
+                || message["params"]["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Generating semantic tokens"))
+        })
+        .await;
+    seen.last().is_some_and(is_refresh)
+}
+
+#[tokio::test]
+async fn test_watched_py_change_refreshes_tokens_with_refresh_support() {
+    assert!(watched_py_change_sends_tokens_refresh(true).await);
+}
+
+#[tokio::test]
+async fn test_watched_py_change_sends_no_tokens_refresh_without_refresh_support() {
+    assert!(!watched_py_change_sends_tokens_refresh(false).await);
 }

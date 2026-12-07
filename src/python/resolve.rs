@@ -62,18 +62,21 @@ fn resolve_attribute_chain<'db>(
         let class_key = ClassKey::new(db, current_file, current_class.as_str());
         let attr_key = SymbolName::new(db, attr.to_string());
         let cached_attr = class_parent_attribute(db, class_key, attr_key, environment);
-        let value = cached_attr.get()?.info.value.as_str();
+        let attribute = cached_attr.get()?;
+        let value = attribute.info.value.as_str();
 
-        // The value could be a simple name or a dotted path
+        // The value could be a simple name or a dotted path. A simple name is
+        // looked up in the file of the class that defines the attribute, which
+        // for an inherited attribute is the parent's file.
         if let Some((module_path, class_name)) = split_target(value) {
             current_file = resolver.resolve_module_file(module_path)?;
             current_class = class_name.to_string();
-        } else if extract_class_info(db, current_file, value, python_version).is_some() {
-            // A simple name defined in the same file
+        } else if extract_class_info(db, attribute.file, value, python_version).is_some() {
+            current_file = attribute.file;
             current_class = value.to_string();
         } else {
             // A simple name imported into the file
-            let resolved = resolver.resolve_symbol(current_file, value)?;
+            let resolved = resolver.resolve_symbol(attribute.file, value)?;
             current_file = resolved.file;
             current_class = resolved.name;
         }
@@ -317,6 +320,7 @@ pub(super) fn extract_definition_info<'db>(
 /// - Simple method: `module.Class.method`
 /// - Nested method: `module.OuterClass.nested_attr.nested_attr.method`
 /// - Nested class: `module.OuterClass.nested_attr.nested_class`
+/// - Class defined in a class body: `module.OuterClass.Inner`
 ///
 /// Returns either a Method or Class result depending on what the chain resolves to, with the
 /// number of the target's dotted parts that name the module.
@@ -354,31 +358,16 @@ fn resolve_class_attribute_chain<'db>(
         // Check if this is a class
         if let Some((class_info, resolved_file)) =
             extract_class_info_with_imports(db, file, first_symbol, environment)
+            && let Some(result) = resolve_attribute_chain(
+                db,
+                resolved_file,
+                &class_info.name,
+                &remaining_parts[1..],
+                environment,
+            )
         {
-            if remaining_parts.len() == 2 {
-                // Simple case: Class.method
-                if let Some(method) = method_in_mro(
-                    db,
-                    resolved_file,
-                    &class_info.name,
-                    remaining_parts[1],
-                    environment,
-                ) {
-                    return Some((module_end_idx, method));
-                }
-            } else if remaining_parts.len() > 2 {
-                // Nested case: Class.attr1.attr2...method_or_class
-                let attribute_chain = &remaining_parts[1..];
-                if let Some(result) = resolve_attribute_chain(
-                    db,
-                    resolved_file,
-                    &class_info.name,
-                    attribute_chain,
-                    environment,
-                ) {
-                    return Some((module_end_idx, result));
-                }
-            }
+            // Class.method, Class.Nested, or Class.attr1.attr2...method_or_class
+            return Some((module_end_idx, result));
         }
     }
 
@@ -444,7 +433,7 @@ mod tests {
     use ruff_python_ast::PythonVersion;
 
     use crate::python::test_support::{
-        disk_path, extract_definition_info, get_simple_test_dir, system_file, test_db,
+        disk_path, extract_definition_info, get_simple_test_dir, system_file, test_db, write_file,
     };
     use std::path::{Path, PathBuf};
 
@@ -761,6 +750,66 @@ mod tests {
             &[get_simple_test_dir(), PathBuf::from(".")],
         );
         assert!(result.is_err());
+    }
+
+    /// A class defined in a class body resolves, on its own, through another
+    /// nested class, to one of its methods, and through inheritance from a
+    /// parent in another module.
+    #[test]
+    fn test_nested_class_statement_targets() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("base.py"),
+            "class Base:\n    class Config:\n        def __init__(self, depth: int): ...\n",
+        );
+        write_file(
+            &root.join("models.py"),
+            "\
+from base import Base
+
+
+class Outer:
+    class Inner:
+        class Deep:
+            pass
+
+        @classmethod
+        def build(cls, size: int): ...
+
+
+class Child(Base):
+    pass
+",
+        );
+        let resolve = |target: &str| {
+            let def = extract_definition_info(&test_db(), target, &[root.to_path_buf()])
+                .unwrap_or_else(|e| panic!("{target} should resolve: {e:?}"));
+            (def.target_path.module, def.definition_info)
+        };
+
+        let (module, info) = resolve("models.Outer.Inner");
+        assert_eq!(module, "models");
+        assert!(matches!(info, DefinitionInfo::Class(c) if c.name == "Inner"));
+
+        let (module, info) = resolve("models.Outer.Inner.Deep");
+        assert_eq!(module, "models");
+        assert!(matches!(info, DefinitionInfo::Class(c) if c.name == "Deep"));
+
+        let (module, info) = resolve("models.Outer.Inner.build");
+        assert_eq!(module, "models");
+        assert!(matches!(info, DefinitionInfo::Method(m) if m.method_name == "build"));
+
+        let (module, info) = resolve("models.Child.Config");
+        assert_eq!(module, "models");
+        let DefinitionInfo::Class(config) = info else {
+            panic!("Child.Config should be a class");
+        };
+        assert_eq!(config.name, "Config");
+        assert!(
+            config.init_signature.is_some(),
+            "Config's __init__ comes from base.py"
+        );
     }
 
     /// The module and attribute path each target resolves through.

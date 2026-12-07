@@ -248,7 +248,7 @@ impl TestContext {
     }
 
     pub async fn initialize(&mut self) {
-        self.initialize_inner(false, false, false).await;
+        self.initialize_inner(false, false, false, false).await;
     }
 
     /// Like [`initialize`], but lets the test pick which client capabilities are
@@ -259,11 +259,13 @@ impl TestContext {
         watched_files_dynamic_registration: bool,
         pull_diagnostics: bool,
         diagnostic_refresh: bool,
+        semantic_tokens_refresh: bool,
     ) -> lsp_types::InitializeResult {
         self.initialize_inner(
             watched_files_dynamic_registration,
             pull_diagnostics,
             diagnostic_refresh,
+            semantic_tokens_refresh,
         )
         .await
     }
@@ -273,14 +275,14 @@ impl TestContext {
     /// `initialized`. Use [`recv_request`]/[`reply_ok`] to observe and answer
     /// the resulting `client/registerCapability` request.
     pub async fn initialize_with_watched_files_support(&mut self) {
-        self.initialize_inner(true, false, false).await;
+        self.initialize_inner(true, false, false, false).await;
     }
 
     /// Like [`initialize`], but advertises `textDocument/diagnostic` pull
     /// support so the server answers pull requests and suppresses proactive
     /// pushes.
     pub async fn initialize_with_pull_support(&mut self) {
-        self.initialize_inner(false, true, false).await;
+        self.initialize_inner(false, true, false, false).await;
     }
 
     async fn initialize_inner(
@@ -288,6 +290,7 @@ impl TestContext {
         watched_files_dynamic_registration: bool,
         pull_diagnostics: bool,
         diagnostic_refresh: bool,
+        semantic_tokens_refresh: bool,
     ) -> lsp_types::InitializeResult {
         // Real set of initialize params with workspace configuration
         let initialize = r#"{
@@ -355,6 +358,14 @@ impl TestContext {
                 refresh_support: Some(true),
             });
         }
+        if semantic_tokens_refresh
+            && let Some(workspace) = initialize.capabilities.workspace.as_mut()
+        {
+            workspace.semantic_tokens =
+                Some(lsp_types::SemanticTokensWorkspaceClientCapabilities {
+                    refresh_support: Some(true),
+                });
+        }
         let workspace_url = Url::from_file_path(self.workspace.path()).unwrap();
         initialize.root_uri = Some(workspace_url.clone());
         initialize.workspace_folders = Some(vec![WorkspaceFolder {
@@ -397,6 +408,33 @@ impl TestContext {
             }
             let id = id.expect("server-initiated request must carry an id");
             return (id, params.unwrap_or(serde_json::Value::Null));
+        }
+    }
+
+    /// Read messages off the pipe until one satisfies `stop`, and return every
+    /// message read, that one included.
+    pub async fn recv_until(
+        &mut self,
+        stop: impl Fn(&serde_json::Value) -> bool,
+    ) -> Vec<serde_json::Value> {
+        let mut seen = Vec::new();
+        loop {
+            let mut clh = String::new();
+            self.response_rx.read_line(&mut clh).await.unwrap();
+            let length = clh
+                .trim_start_matches("Content-Length: ")
+                .trim()
+                .parse::<usize>()
+                .expect("missing content length header");
+            self.response_rx.read_line(&mut clh).await.unwrap();
+            let mut content = vec![0; length];
+            self.response_rx.read_exact(&mut content).await.unwrap();
+            let message: serde_json::Value = serde_json::from_slice(&content).unwrap();
+            let done = stop(&message);
+            seen.push(message);
+            if done {
+                return seen;
+            }
         }
     }
 

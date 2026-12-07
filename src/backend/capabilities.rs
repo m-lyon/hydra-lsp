@@ -168,6 +168,9 @@ pub struct NegotiatedFeatures {
     /// The client accepts `workspace/diagnostic/refresh`, so we can ask it to
     /// re-pull after a watched Python file changes.
     pub diagnostic_refresh: bool,
+    /// The client accepts `workspace/semanticTokens/refresh`, so we can ask it
+    /// to re-request tokens after a watched Python file changes.
+    pub semantic_tokens_refresh: bool,
 }
 
 /// What the client said it can do, read once from its `initialize`
@@ -209,6 +212,12 @@ impl ClientFeatures {
                     .and_then(|w| w.diagnostic.as_ref())
                     .and_then(|d| d.refresh_support)
                     .unwrap_or(false),
+                semantic_tokens_refresh: capabilities
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| w.semantic_tokens.as_ref())
+                    .and_then(|s| s.refresh_support)
+                    .unwrap_or(false),
             },
             relative_patterns: watched_files_caps
                 .and_then(|d| d.relative_pattern_support)
@@ -236,10 +245,15 @@ type FeatureGate = (&'static str, fn(&NegotiatedFeatures) -> bool);
 /// - `diagnosticRefresh` — we send `workspace/diagnostic/refresh` after a
 ///   watched Python file changes. Absent when the client did not advertise
 ///   refresh support, in which case it would need to re-pull on its own.
+/// - `semanticTokensRefresh` — we send `workspace/semanticTokens/refresh` after
+///   a watched Python file changes, since a `_target_`'s token type comes from
+///   the Python it resolves to. Absent when the client did not advertise
+///   refresh support, in which case tokens update on the next edit.
 const SUPPORTED_FEATURES: &[FeatureGate] = &[
     ("pullDiagnostics", |f| f.pull_diagnostics),
     ("watchedFiles", |f| f.watched_files),
     ("diagnosticRefresh", |f| f.diagnostic_refresh),
+    ("semanticTokensRefresh", |f| f.semantic_tokens_refresh),
 ];
 
 /// What this build of the server understands, sent back from `initialize` as

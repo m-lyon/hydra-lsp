@@ -266,15 +266,23 @@ impl<'a> Visitor<'a> for ClassAttributeExtractor {
         if let Stmt::ClassDef(class_def) = stmt
             && class_def.name.as_str() == self.class_name
         {
-            // `attr = SomeClass` or `attr: Type = SomeClass` in the class body.
+            // `attr = SomeClass` or `attr: Type = SomeClass` in the class body,
+            // or a nested `class attr:`, whose value is its own name.
             for class_stmt in &class_def.body {
-                if let Some(Some(value)) = assigned_value(class_stmt, &self.attribute_name) {
-                    self.result = Some(ClassAttributeInfo {
-                        name: self.attribute_name.clone(),
-                        value: expr_to_string(value),
-                    });
-                    return;
-                }
+                let value = match class_stmt {
+                    Stmt::ClassDef(nested) if nested.name.as_str() == self.attribute_name => {
+                        self.attribute_name.clone()
+                    }
+                    _ => match assigned_value(class_stmt, &self.attribute_name) {
+                        Some(Some(value)) => expr_to_string(value),
+                        _ => continue,
+                    },
+                };
+                self.result = Some(ClassAttributeInfo {
+                    name: self.attribute_name.clone(),
+                    value,
+                });
+                return;
             }
         }
 

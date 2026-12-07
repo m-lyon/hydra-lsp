@@ -40,6 +40,7 @@ enum ClientCall {
     },
     RegisterCapability(Vec<Registration>),
     WorkspaceDiagnosticRefresh,
+    SemanticTokensRefresh,
     /// Replies once every message queued before it has been sent.
     Flush(oneshot::Sender<()>),
 }
@@ -91,6 +92,11 @@ impl ClientOutbox {
     /// Ask the client to re-pull diagnostics for every open document.
     pub fn workspace_diagnostic_refresh(&self) {
         self.send(ClientCall::WorkspaceDiagnosticRefresh);
+    }
+
+    /// Ask the client to re-request semantic tokens for every open document.
+    pub fn semantic_tokens_refresh(&self) {
+        self.send(ClientCall::SemanticTokensRefresh);
     }
 
     /// Wait for everything queued so far to reach the client, or for
@@ -152,6 +158,11 @@ async fn drain(client: Client, mut rx: mpsc::UnboundedReceiver<ClientCall>) {
             ClientCall::WorkspaceDiagnosticRefresh => {
                 if let Err(error) = client.workspace_diagnostic_refresh().await {
                     tracing::warn!(%error, "failed to request workspace diagnostic refresh");
+                }
+            }
+            ClientCall::SemanticTokensRefresh => {
+                if let Err(error) = client.semantic_tokens_refresh().await {
+                    tracing::warn!(%error, "failed to request semantic tokens refresh");
                 }
             }
             ClientCall::Flush(reply) => {

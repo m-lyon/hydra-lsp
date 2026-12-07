@@ -414,6 +414,53 @@ pub fn resolved_definition<'db>(
     DefinitionResult::from_result(result)
 }
 
+/// What a resolved `_target_` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetSymbolKind {
+    Class,
+    Function,
+    Method,
+}
+
+/// How a resolved `_target_` splits into its module path and the symbol it
+/// names, for semantic tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetShape {
+    /// Number of dotted segments that form the module path.
+    pub module_segments: usize,
+    pub kind: TargetSymbolKind,
+}
+
+/// The [`TargetShape`] of `target`, or `None` when it does not resolve.
+///
+/// `resolved_definition` is `no_eq`, so anything that reads it re-runs on
+/// every Python edit. This small `Eq` value lets salsa backdate, so a reader
+/// re-runs only when the shape changes.
+#[salsa::tracked(returns(copy))]
+pub fn target_shape<'db>(
+    db: &'db dyn ty_python_semantic::Db,
+    config: PythonConfig,
+    target: TargetString<'db>,
+) -> Option<TargetShape> {
+    let result = resolved_definition(db, config, target);
+    let definition = result.get().ok()?;
+    let kind = match definition.definition_info {
+        DefinitionInfo::Class(_) => TargetSymbolKind::Class,
+        DefinitionInfo::Function(_) => TargetSymbolKind::Function,
+        DefinitionInfo::Method(_) => TargetSymbolKind::Method,
+    };
+    let module = &definition.target_path.module;
+    let module_segments = if module.is_empty() {
+        0
+    } else {
+        module.split('.').count()
+    };
+    Some(TargetShape {
+        module_segments,
+        kind,
+    })
+}
+
 /// The dotted name of the module the vendored stub `file` stands for, such as
 /// `builtins` for `stdlib/builtins.pyi`. `None` for a file on disk.
 ///

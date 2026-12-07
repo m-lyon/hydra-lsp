@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+- Semantic tokens for a `_target_` now take the symbol kind from the Python definition the target resolves to, instead of guessing it from the spelling. `functools.partial` is coloured as a class, and in a `Class.method` target such as `transformers.AutoModel.from_pretrained`, the class is coloured as a class and the method as a method. The guess stays as a fallback for a target that does not resolve.
+- Added the `method` semantic token type to the legend.
+- A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves, as does a method on it (`pkg.Outer.Inner.build`) and one inherited from a parent class (`pkg.Child.Inner`). Hover, go-to-definition, signature help and diagnostics all use the nested class.
+- A `Class.attr` target where `attr = SomeClass` is assigned in the class body now resolves to `SomeClass`. Before, this worked only with a longer chain such as `Class.attr.method`.
+- After a watched Python file changes, the server sends `workspace/semanticTokens/refresh` to a client that supports it, and advertises this as the `semanticTokensRefresh` feature.
+
 ## [0.8.0]
 
 - Added the `invalid-argument-type` diagnostic.

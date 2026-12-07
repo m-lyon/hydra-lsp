@@ -104,7 +104,7 @@ The default is 2 + 3 however large the machine is. Scaling with cores is the obv
 
 Neither pool's useful width grows with cores:
 
-- **Latency = 2.** `semanticTokens/full` and `signatureHelp` fire together on an edit and are badly matched in cost — token extraction is nearly free once the document is parsed, while signature help can sit in a cold `resolved_definition` reading and parsing Python. Two threads stop the cheap one queueing behind the expensive one. A third would need a third concurrent request, and in practice that means hover, which happens when the pointer rests rather than while typing.
+- **Latency = 2.** `semanticTokens/full` and `signatureHelp` fire together on an edit and are badly matched in cost — token extraction is cheap once the document is parsed and its targets are resolved, while signature help can sit in a cold `resolved_definition` reading and parsing Python. Two threads stop the cheap one queueing behind the expensive one. A third would need a third concurrent request, and in practice that means hover, which happens when the pointer rests rather than while typing.
 - **Worker = 3.** The one real fan-out is re-validating every open Hydra document after a watched `.py` file changes. That fan-out is already well below the open-document count, because documents sharing a `_target_` share one `resolved_definition` key. Three rather than two because this pool absorbs whole-workspace bursts while the latency pool only ever has one cursor position to answer for.
 
 Reference point: ruff and ty cap their background pool at `min(available_parallelism, 4)` and run a single fmt thread (`ty_server/src/lib.rs`, `ty_server/src/server/schedule.rs`).
@@ -161,6 +161,8 @@ Worth stating explicitly because getting it wrong is silent and affects everybod
 It runs on a snapshot on the latency pool — not the worker pool, because highlighting is on the render path for each keystroke.
 
 Running it inline under `s.db.lock()` is the obvious alternative and was how it started. The `semantic_tokens` query depends on `parsed_yaml`, so the first request after an edit pays a full YAML parse; holding the lock across that blocks the next `did_change` write, which is what every other handler waits behind.
+
+Since #118 the query also reads `target_shape` for each `_target_`, so a target that is not yet resolved makes the request read and parse Python, as signature help does. In practice the diagnostics pass has usually resolved the same targets first, so this cold case is rare. If measurements show token requests waiting on cold resolution, the next step is to return fallback tokens at once and send `workspace/semanticTokens/refresh` when resolution finishes.
 
 A request superseded mid-flight returns `ContentModified` rather than `Ok(None)`, because `Ok(None)` would blank the client's highlighting until some later edit happened to produce a clean round.
 
