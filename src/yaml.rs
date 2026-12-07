@@ -1788,11 +1788,13 @@ impl YamlParser {
                     if length == 0 {
                         continue;
                     }
+                    // Only scalars get a value token: nested Hydra objects emit their own
+                    // tokens, and a plain mapping or sequence has no single value to colour.
                     let token_type = match &elem.value {
                         YamlValue::Integer(_) | YamlValue::Float(_) => SemanticTokenType::Number,
                         YamlValue::String(_) => SemanticTokenType::String,
-                        YamlValue::Bool(_) => SemanticTokenType::Property,
-                        _ => SemanticTokenType::Property,
+                        YamlValue::Bool(_) | YamlValue::Null => SemanticTokenType::Property,
+                        YamlValue::Mapping(_) | YamlValue::Sequence(_) => continue,
                     };
                     tokens.push(HydraSemanticToken {
                         line: elem.line,
@@ -2831,6 +2833,38 @@ model:
             .extract_semantic_tokens();
         assert!(
             !tokens.iter().any(|t| t.line == 2 && t.start_char == 9),
+            "{tokens:?}"
+        );
+    }
+
+    /// A Hydra object inside a list parameter emits its own tokens, so the list
+    /// element gets none that would overlap them.
+    #[test]
+    fn test_semantic_tokens_do_not_overlap_for_list_targets() {
+        let content = "outer:\n  _target_: pkg.Outer\n  items:\n    - _target_: pkg.ItemA\n    - _target_: pkg.ItemB\n      size: 3\n    - 4\n";
+        let mut tokens = YamlParser::parse(content)
+            .unwrap()
+            .extract_semantic_tokens();
+        tokens.sort_by_key(|t| (t.line, t.start_char));
+        for pair in tokens.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert!(
+                a.line != b.line || a.start_char + a.length <= b.start_char,
+                "overlapping tokens {a:?} and {b:?} in {tokens:?}"
+            );
+        }
+        for line in [3, 4] {
+            assert!(
+                tokens.iter().any(|t| t.line == line
+                    && t.start_char == 20
+                    && t.token_type == SemanticTokenType::Class),
+                "{tokens:?}"
+            );
+        }
+        assert!(
+            tokens.iter().any(|t| t.line == 6
+                && t.start_char == 6
+                && t.token_type == SemanticTokenType::Number),
             "{tokens:?}"
         );
     }

@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - Added the `invalid-argument-type` diagnostic.
+- Fix: An instance-method `_target_` such as `pkg.Base.scaled` now needs `self` passed in the config, through `_args_` or a `self` key, as Hydra does. A missing `self` is reported, a passed `self` is no longer flagged, and signature help and hover show `self`.
+- Fix: A `_target_` mapping inside a list parameter no longer gets a semantic token that overlaps its own, so its `_target_` value is coloured as it is outside a list.
 - Fix: A `_target_` mapping inside `_args_` is now checked like any other nested target.
 - Added the `# hydrust: convert[...]` and `# hydrust: recursive[...]` header directives, which sets the default `_convert_` and `_recursive_` for every node in the file.
 - One `# hydrust:` comment can now hold several comma-separated directives, such as `# hydrust: convert[all], recursive[false], ignore[missing-argument]`.
