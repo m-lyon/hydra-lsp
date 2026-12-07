@@ -239,9 +239,6 @@ impl DefinitionInfo {
     /// * `__init__` of a class target → first parameter (conventionally `self`)
     /// * `@classmethod` → first parameter (conventionally `cls`)
     /// * Instance methods, `@staticmethod` and plain functions → `None`
-    ///
-    /// An instance method target such as `pkg.Base.scaled` resolves to the plain
-    /// function, so Python binds nothing and the config must pass `self` itself.
     pub fn implicit_param(&self) -> Option<&str> {
         match self {
             DefinitionInfo::Function(_) => None,

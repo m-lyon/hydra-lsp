@@ -1788,8 +1788,6 @@ impl YamlParser {
                     if length == 0 {
                         continue;
                     }
-                    // Only scalars get a value token: nested Hydra objects emit their own
-                    // tokens, and a plain mapping or sequence has no single value to colour.
                     let token_type = match &elem.value {
                         YamlValue::Integer(_) | YamlValue::Float(_) => SemanticTokenType::Number,
                         YamlValue::String(_) => SemanticTokenType::String,

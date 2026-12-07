@@ -77,7 +77,7 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 #### Options
 
 | Option | Description |
-|--------|-------------|
+| ------ | ----------- |
 | `-w, --workspace <PATH>` | Working directory for resolving Python modules |
 | `-p, --python <PATH>` | Path to Python interpreter for module resolution |
 | `-v, --verbosity <LEVEL>` | Logging verbosity: error, warn, info, debug, trace |
