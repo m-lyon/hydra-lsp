@@ -144,13 +144,14 @@ pub(super) fn extract_method_info(
 }
 
 /// Extract class attribute from source code via salsa-cached parsing.
+/// `Some(None)` when the class defines the attribute but it cannot resolve.
 pub(super) fn extract_class_attribute(
     db: &dyn ruff_db::Db,
     file: File,
     class_name: &str,
     attribute_name: &str,
     python_version: PythonVersion,
-) -> Option<ClassAttributeInfo> {
+) -> Option<Option<ClassAttributeInfo>> {
     let parsed = parsed_python_module(db, file, python_version);
 
     let mut visitor = ClassAttributeExtractor {
@@ -170,10 +171,10 @@ pub(super) fn extract_class_attribute(
         };
         counter.visit_body(parsed.suite());
         if counter.count > 1 {
-            return None;
+            return Some(None);
         }
     }
-    visitor.result
+    visitor.result.map(Some)
 }
 
 /// Counts the classes named `name` anywhere in a module.

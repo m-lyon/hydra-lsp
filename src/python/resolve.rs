@@ -821,12 +821,20 @@ class Child(Base):
         write_file(
             &root.join("models.py"),
             "\
+class Other:
+    def __init__(self, c: float): ...
+
+
+class Base:
+    Config = Other
+
+
 class A:
     class Config:
         def __init__(self, a: int): ...
 
 
-class B:
+class B(Base):
     class Config:
         def __init__(self, b: str): ...
 ",
