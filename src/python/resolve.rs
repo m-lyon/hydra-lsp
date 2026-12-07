@@ -812,6 +812,29 @@ class Child(Base):
         );
     }
 
+    /// A nested class whose name is shared by another class in the file does
+    /// not resolve, since lookup by its bare name could pick the wrong one.
+    #[test]
+    fn test_ambiguous_nested_class_does_not_resolve() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("models.py"),
+            "\
+class A:
+    class Config:
+        def __init__(self, a: int): ...
+
+
+class B:
+    class Config:
+        def __init__(self, b: str): ...
+",
+        );
+        let result = extract_definition_info(&test_db(), "models.B.Config", &[root.to_path_buf()]);
+        assert!(result.is_err(), "models.B.Config should not resolve");
+    }
+
     /// The module and attribute path each target resolves through.
     #[test]
     fn test_target_path_module_boundary() {

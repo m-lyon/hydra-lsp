@@ -157,10 +157,40 @@ pub(super) fn extract_class_attribute(
         class_name: class_name.to_string(),
         attribute_name: attribute_name.to_string(),
         result: None,
+        nested_class: false,
     };
 
     visitor.visit_body(parsed.suite());
+    // A nested class is later looked up by its bare name, so resolve it only
+    // when that name picks out one class in the file.
+    if visitor.nested_class {
+        let mut counter = ClassNameCounter {
+            name: attribute_name,
+            count: 0,
+        };
+        counter.visit_body(parsed.suite());
+        if counter.count > 1 {
+            return None;
+        }
+    }
     visitor.result
+}
+
+/// Counts the classes named `name` anywhere in a module.
+struct ClassNameCounter<'s> {
+    name: &'s str,
+    count: usize,
+}
+
+impl<'a> Visitor<'a> for ClassNameCounter<'_> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::ClassDef(class_def) = stmt
+            && class_def.name.as_str() == self.name
+        {
+            self.count += 1;
+        }
+        ast::visitor::walk_stmt(self, stmt);
+    }
 }
 
 /// What `stmt` assigns to the bare name `name`, if it is an assignment to it:
@@ -255,6 +285,7 @@ struct ClassAttributeExtractor {
     class_name: String,
     attribute_name: String,
     result: Option<ClassAttributeInfo>,
+    nested_class: bool,
 }
 
 impl<'a> Visitor<'a> for ClassAttributeExtractor {
@@ -271,6 +302,7 @@ impl<'a> Visitor<'a> for ClassAttributeExtractor {
             for class_stmt in &class_def.body {
                 let value = match class_stmt {
                     Stmt::ClassDef(nested) if nested.name.as_str() == self.attribute_name => {
+                        self.nested_class = true;
                         self.attribute_name.clone()
                     }
                     _ => match assigned_value(class_stmt, &self.attribute_name) {
