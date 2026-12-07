@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`. These values no longer report `invalid-hydra-parameter`, and nested targets inherit `_recursive_: off` from their parent.
+- Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
 
 ## [0.8.0]
 
