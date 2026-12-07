@@ -397,11 +397,14 @@ fn has_decorator(decorators: &[ast::Decorator], name: &str, qualifier: Option<&s
     })
 }
 
-/// Check if a function has @classmethod or @staticmethod decorators
+/// Check if a function has @classmethod or @staticmethod decorators, or their deprecated
+/// `abc` subclasses
 fn check_method_decorators(decorators: &[ast::Decorator]) -> (bool, bool) {
     (
-        has_decorator(decorators, "classmethod", Some("builtins")),
-        has_decorator(decorators, "staticmethod", Some("builtins")),
+        has_decorator(decorators, "classmethod", Some("builtins"))
+            || has_decorator(decorators, "abstractclassmethod", Some("abc")),
+        has_decorator(decorators, "staticmethod", Some("builtins"))
+            || has_decorator(decorators, "abstractstaticmethod", Some("abc")),
     )
 }
 
@@ -837,6 +840,28 @@ mod tests {
             (method.is_classmethod, method.is_staticmethod)
         });
         assert_eq!(kinds, [(false, true), (true, false), (false, false)]);
+    }
+
+    #[test]
+    fn test_extract_abc_abstract_method_decorators() {
+        let path = get_simple_test_dir().join("class_methods.py");
+        let db = test_db();
+
+        let kinds = ["make", "from_config", "make_bare", "from_config_bare"].map(|name| {
+            let method = extract_method_info(
+                &db,
+                system_file(&db, &path),
+                "AbstractFactory",
+                name,
+                PythonVersion::latest_ty(),
+            )
+            .unwrap();
+            (method.is_classmethod, method.is_staticmethod)
+        });
+        assert_eq!(
+            kinds,
+            [(false, true), (true, false), (false, true), (true, false)]
+        );
     }
 
     // ==================== source range tests ====================
