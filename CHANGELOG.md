@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods. A `_target_` on an `abstractclassmethod` no longer reports `cls` as a missing argument, and hover shows the method's kind.
+- Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.
 
 ## [0.8.0]
 
