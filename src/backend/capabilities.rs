@@ -7,7 +7,7 @@ use tower_lsp::lsp_types::*;
 use super::HydraLspBackend;
 use super::pools::clamp_num_threads;
 use crate::rules::DiagnosticRule;
-use crate::yaml_parser::SEMANTIC_TOKEN_LEGEND;
+use crate::yaml::{InstantiateDefaults, SEMANTIC_TOKEN_LEGEND};
 
 /// Declare the per-capability feature toggles once, as
 /// `field => "settingKey", "logName"` triples.
@@ -71,13 +71,12 @@ pub struct Settings {
     pub python_interpreter: Option<String>,
     pub disabled_rules: HashSet<DiagnosticRule>,
     pub features: FeatureToggles,
+    pub instantiate_defaults: InstantiateDefaults,
 }
 
 impl Settings {
     /// Parse the `initializationOptions.settings` object. Unknown keys, and
-    /// values of the wrong type, are ignored. `numThreads` is not kept here: it
-    /// only sizes the pools, once, so `HydraLspBackend::apply_settings` reads
-    /// it itself.
+    /// values of the wrong type, are ignored.
     fn from_json(settings: &serde_json::Value) -> Self {
         let python_interpreter = settings
             .get("pythonInterpreter")
@@ -97,10 +96,23 @@ impl Settings {
             }
         }
 
+        let mut instantiate_defaults = InstantiateDefaults::default();
+        if let Some(mode) = settings
+            .get("defaultConvert")
+            .and_then(|v| v.as_str())
+            .and_then(|mode| mode.parse().ok())
+        {
+            instantiate_defaults.convert = mode;
+        }
+        if let Some(recursive) = settings.get("defaultRecursive").and_then(|v| v.as_bool()) {
+            instantiate_defaults.recursive = recursive;
+        }
+
         Self {
             python_interpreter,
             disabled_rules,
             features: FeatureToggles::from_json(settings),
+            instantiate_defaults,
         }
     }
 }
@@ -122,7 +134,13 @@ const HYDRUST_PROTOCOL_VERSION: u32 = 1;
 /// `numThreads`); the feature toggles alongside it come from
 /// [`FeatureToggles::SETTING_KEYS`], which is generated with the toggles
 /// themselves.
-const CORE_SETTINGS: &[&str] = &["pythonInterpreter", "disabledRules", "numThreads"];
+const CORE_SETTINGS: &[&str] = &[
+    "pythonInterpreter",
+    "disabledRules",
+    "numThreads",
+    "defaultConvert",
+    "defaultRecursive",
+];
 
 /// Every key the server actually reads out of `initializationOptions.settings`.
 /// Anything else a client sends is silently ignored.
@@ -284,7 +302,7 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
         // `..Default::default()` below). Per the LSP spec, an unset
         // encoding means the default: UTF-16. Every position we emit and
         // consume is therefore counted in UTF-16 code units (see
-        // `cp_to_utf16_col` / `utf16_col_to_byte_offset` in yaml_parser
+        // `cp_to_utf16_col` / `utf16_col_to_byte_offset` in yaml
         // and the `PositionEncoding::Utf16` conversion in python::extract).
         // The only realistic client is the UTF-16-native VSCode extension,
         // so explicit negotiation buys nothing; revisit only if a client
@@ -387,6 +405,7 @@ impl HydraLspBackend {
             }
             s.disabled_rules = parsed.disabled_rules;
             s.features = parsed.features;
+            s.instantiate_defaults = parsed.instantiate_defaults;
         }
 
         if let Some(warning) = num_threads_warning {

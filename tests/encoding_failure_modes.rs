@@ -82,10 +82,10 @@ fn fm3_param_value_end_counts_utf16_not_codepoints() {
         .expect("tag parameter should be parsed");
 
     // ASCII prefix => encoding-agnostic.
-    assert_eq!(tag.value_start, 7);
+    assert_eq!(tag.value_range.start.character, 7);
     // Discriminator: 🎯 counts as 2 UTF-16 units, so end = 10 not 9.
     assert_eq!(
-        tag.value_end, 10,
+        tag.value_range.end.character, 10,
         "value end must count 🎯 as 2 UTF-16 units, not 1 codepoint"
     );
 }

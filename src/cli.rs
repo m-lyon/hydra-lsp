@@ -18,10 +18,12 @@ use ruff_db::files::{File, FilePath};
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 use tracing::{Level, debug, error, info, warn};
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::prelude::*;
 
 use hydrust::{
-    DiagnosticRule, HydraDatabase, PythonConfig, ResolveError, YamlParser, render_params,
-    validate_document,
+    ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, InstantiateDefaults, PythonConfig,
+    ResolveError, YamlParser, parsed_yaml, render_params, validate_document,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -103,6 +105,21 @@ struct CheckCommand {
         ),
     )]
     disable_rules: Vec<String>,
+
+    /// Apply a default `_convert_` value. Hydra nodes with an inline `_convert_`, or a
+    /// file-wide directive take precedence over this default.
+    #[arg(
+        long = "default-convert",
+        value_name = "MODE",
+        default_value = "none",
+        value_parser = clap::builder::PossibleValuesParser::new(ConvertMode::variants()),
+    )]
+    convert: String,
+
+    /// Apply a default `_recursive_` value. Hydra nodes with an inline `_recursive_`,
+    /// or a file-wide directive take precedence over this default.
+    #[arg(long = "default-recursive", value_name = "BOOL", default_value_t = true, action = clap::ArgAction::Set)]
+    recursive: bool,
 }
 
 struct OptionalPath<'a>(Option<&'a PathBuf>);
@@ -127,6 +144,8 @@ impl fmt::Debug for CheckCommand {
             .field("format", &self.format)
             .field("trace_resolution", &self.trace_resolution)
             .field("disable_rules", &self.disable_rules)
+            .field("convert", &self.convert)
+            .field("recursive", &self.recursive)
             .finish()
     }
 }
@@ -215,12 +234,23 @@ fn main() {
         }
     };
 
-    // Initialize tracing with the specified verbosity
+    // Initialize tracing with the specified verbosity. salsa logs every query ty
+    // runs at info level, so it is only shown at trace.
     let level: Level = args.verbosity.into();
-    tracing_subscriber::fmt()
-        .with_max_level(level)
-        .with_writer(stderr)
-        .with_ansi(true)
+    let salsa_level = match args.verbosity {
+        Verbosity::Trace => Level::TRACE,
+        _ => level.min(Level::WARN),
+    };
+    let filter = Targets::new()
+        .with_default(level)
+        .with_target("salsa", salsa_level);
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(stderr)
+                .with_ansi(true),
+        )
+        .with(filter)
         .init();
 
     info!("hydrust starting");
@@ -269,6 +299,10 @@ fn run(args: &CheckCommand) -> anyhow::Result<i32> {
     }
 
     let disabled_rules = parse_disabled_rules(&args.disable_rules);
+    let defaults = InstantiateDefaults {
+        convert: args.convert.parse().expect("validated by clap"),
+        recursive: args.recursive,
+    };
 
     let db_root = workspace_root.to_str().unwrap_or(".");
     let mut db = HydraDatabase::new(ruff_db::system::SystemPath::new(db_root));
@@ -286,7 +320,7 @@ fn run(args: &CheckCommand) -> anyhow::Result<i32> {
     let mut not_hydra = 0usize;
     let mut vanished = 0usize;
     for target in &targets {
-        match check_target(target, args, &db, python_config, &disabled_rules) {
+        match check_target(target, args, &db, python_config, &disabled_rules, defaults) {
             CheckOutcome::Report(report) => reports.push(report),
             CheckOutcome::NotHydra => not_hydra += 1,
             CheckOutcome::Vanished => vanished += 1,
@@ -541,6 +575,7 @@ fn check_target(
     db: &HydraDatabase,
     python_config: PythonConfig,
     disabled_rules: &HashSet<DiagnosticRule>,
+    defaults: InstantiateDefaults,
 ) -> CheckOutcome {
     let file_path = &target.path;
     debug!("Checking file: {}", target.display);
@@ -592,9 +627,10 @@ fn check_target(
         );
     }
 
-    debug!("Parsing YAML content...");
-    let parsed_content = match YamlParser::parse(&content) {
-        Ok(result) => result,
+    debug!("Parsing and validating YAML content...");
+    let input = DocumentInput::new(db, content, 0);
+    let diagnostics = match validate_document(db, input, disabled_rules, defaults, python_config) {
+        Ok(diagnostics) => diagnostics,
         Err(e) => {
             error!("Failed to parse YAML: {}", e);
             return CheckOutcome::Report(FileReport {
@@ -606,13 +642,11 @@ fn check_target(
         }
     };
 
-    debug!(
-        "Found {} _target_ definitions",
-        parsed_content.hydra_objects.len()
-    );
-
-    // If trace_resolution is enabled, show detailed info for each target
-    if args.trace_resolution {
+    // If trace_resolution is enabled, show detailed info for each target. The
+    // parse is a salsa cache hit here: `validate_document` already did it.
+    if args.trace_resolution
+        && let Ok(parsed_content) = parsed_yaml(db, input).result()
+    {
         eprintln!(
             "\n{} {}",
             "=== Target Resolution Trace ===".cyan().bold(),
@@ -623,9 +657,6 @@ fn check_target(
         }
         eprintln!();
     }
-
-    debug!("Running diagnostics...");
-    let diagnostics = validate_document(db, &parsed_content, disabled_rules, python_config);
 
     CheckOutcome::Report(FileReport {
         path: target.display.clone(),

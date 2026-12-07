@@ -26,17 +26,17 @@ use tower_lsp::lsp_types::*;
 
 use crate::common::*;
 
-/// Build a position a few columns into a `_target_` value on the line that
-/// contains `needle`.
+/// Build a position on the last segment of the `_target_` value `needle`.
 fn target_position(content: &str, needle: &str) -> Position {
     let (line_idx, line) = content
         .lines()
         .enumerate()
         .find(|(_, l)| l.contains(needle))
         .expect("target line present");
-    // A couple of columns past the start of the value keeps the cursor inside
-    // the target span. All targets here are ASCII, so byte == UTF-16 offset.
-    let character = line.find(needle).unwrap() + 2;
+    // On the last segment, so goto resolves the full target rather than a
+    // module prefix. All targets here are ASCII, so byte == UTF-16 offset.
+    let last_segment = needle.rfind('.').map_or(0, |dot| dot + 1);
+    let character = line.find(needle).unwrap() + last_segment + 1;
     Position {
         line: line_idx as u32,
         character: character as u32,

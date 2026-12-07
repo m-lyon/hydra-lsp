@@ -7,7 +7,7 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
 use ruff_db::files::{File, FilePath};
-use ruff_db::system::SystemPath;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::HydraLspBackend;
 use super::capabilities::{ClientFeatures, server_capabilities};
@@ -20,15 +20,15 @@ use super::presentation::{definition_ranges, signature_information};
 use super::session::SessionSnapshot;
 use crate::database::HydraDatabase;
 use crate::diagnostics;
-use crate::python::cache::{self as python_cache, ResolvedDefinition, TargetString};
+use crate::python::cache::{self as python_cache, PythonConfig, ResolvedDefinition, TargetString};
 use crate::python::format::{format_class, format_function, format_method};
-use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError};
+use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError, SourceRange};
 use crate::python::typeshed::cached_vendored_path;
-use crate::yaml_cache::{self, DocumentInput};
-use crate::yaml_parser::{
-    ARGS_KEY, CONVERT_KEY, CompletionContext, ConvertMode, HydraSemanticToken, PARTIAL_KEY,
-    RECURSIVE_KEY, YamlParser,
+use crate::yaml::{
+    ARGS_KEY, CONVERT_KEY, CompletionContext, ConvertMode, HydraObject, HydraSemanticToken,
+    PARTIAL_KEY, RECURSIVE_KEY, YamlParser,
 };
+use crate::yaml_cache::{self, DocumentInput};
 
 /// Glob applied to every watched root — the workspace folders (via a plain
 /// string pattern) and each out-of-workspace Python search path (via relative
@@ -53,12 +53,7 @@ impl HydraLspBackend {
         target_value: String,
         project: impl FnOnce(&HydraDatabase, &ResolvedDefinition) -> T + Send + 'static,
     ) -> std::result::Result<T, LookupError> {
-        let Some(snapshot) = self.snapshot() else {
-            return Err(LookupError::NotInitialized);
-        };
-        let SessionSnapshot { db, python_config } = snapshot;
-
-        let received = spawn_on_pool(&self.latency_pool, db, move |db| {
+        self.spawn_lookup("definition", move |db, python_config| {
             let start = Instant::now();
             let target = TargetString::new(db, target_value);
             let cached = python_cache::resolved_definition(db, python_config, target);
@@ -74,14 +69,51 @@ impl HydraLspBackend {
             );
             result
         })
-        .await;
+        .await
+    }
+
+    /// The file to open for the module named `module`, resolved on the latency
+    /// pool. `Ok(None)` means no such module.
+    async fn spawn_module_lookup(
+        &self,
+        module: String,
+    ) -> std::result::Result<Option<SystemPathBuf>, LookupError> {
+        self.spawn_lookup("module", move |db, python_config| {
+            let start = Instant::now();
+            let file = python_cache::module_file_for_config(db, python_config, &module);
+            tracing::debug!(
+                elapsed_us = start.elapsed().as_micros() as u64,
+                module,
+                found = file.is_some(),
+                "module lookup"
+            );
+            Ok(file.and_then(|file| path_to_open(db, file)))
+        })
+        .await
+    }
+
+    /// Run `lookup` on the latency pool against a session snapshot. `kind`
+    /// names the lookup in the panic log.
+    async fn spawn_lookup<T: Send + 'static>(
+        &self,
+        kind: &'static str,
+        lookup: impl FnOnce(&HydraDatabase, PythonConfig) -> std::result::Result<T, LookupError>
+        + Send
+        + 'static,
+    ) -> std::result::Result<T, LookupError> {
+        let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
+            return Err(LookupError::NotInitialized);
+        };
+
+        let received =
+            spawn_on_pool(&self.latency_pool, db, move |db| lookup(db, python_config)).await;
         // A dropped sender (e.g. pool shutdown) counts as cancellation: the
         // request is stale.
         match PoolOutcome::from_received(received) {
             PoolOutcome::Completed(result) => result,
             PoolOutcome::Cancelled => Err(LookupError::Superseded),
             PoolOutcome::Panicked(msg) => {
-                tracing::error!(%msg, "definition lookup panicked");
+                tracing::error!(%msg, kind, "lookup panicked");
                 Err(LookupError::Panicked(msg))
             }
         }
@@ -255,37 +287,40 @@ impl HydraLspBackend {
         let Some(target_info) = content.target_at_position(position).cloned() else {
             return Ok(None);
         };
+        let segment_prefix = target_info
+            .target_prefix_at(position.character)
+            .map(str::to_owned);
 
-        let narrow_against = target_info.clone();
-        let extract_result = self
-            .spawn_definition_lookup(target_info.target.value.clone(), move |db, def| {
-                if let Some(source) = &def.source {
-                    let path = source
-                        .file
-                        .path(db)
-                        .as_system_path()
-                        .map(|p| p.to_path_buf());
-                    return (path, source.ranges.clone());
+        let segment_location = match segment_prefix {
+            Some(prefix) => match self.segment_location(prefix).await {
+                Ok(location) => location,
+                Err(e) => {
+                    self.log_lookup_failure(&e, None);
+                    return Ok(None);
                 }
-                let mut definition_info = def.definition_info.clone();
-                diagnostics::narrow_overloads(&mut definition_info, &narrow_against);
-                let path = match def.file.path(db) {
-                    FilePath::System(path) => Some(path.to_path_buf()),
-                    FilePath::Vendored(path) => cached_vendored_path(db, path),
-                    FilePath::SystemVirtual(_) => None,
-                };
-                (path, definition_ranges(&definition_info))
-            })
-            .await;
-        let (file_path, ranges) = match extract_result {
-            Ok((Some(file_path), ranges)) => (file_path, ranges),
-            Ok((None, _)) => {
-                tracing::debug!("goto_definition: the definition has no file to open");
-                return Ok(None);
-            }
-            Err(e) => {
-                self.log_lookup_failure(&e, None);
-                return Ok(None);
+            },
+            None => None,
+        };
+
+        let (file_path, ranges) = if let Some(location) = segment_location {
+            location
+        } else {
+            let narrow_against = target_info.clone();
+            let extract_result = self
+                .spawn_definition_lookup(target_info.target.value.clone(), move |db, def| {
+                    definition_location(db, def, Some(&narrow_against))
+                })
+                .await;
+            match extract_result {
+                Ok((Some(file_path), ranges)) => (file_path, ranges),
+                Ok((None, _)) => {
+                    tracing::debug!("goto_definition: the definition has no file to open");
+                    return Ok(None);
+                }
+                Err(e) => {
+                    self.log_lookup_failure(&e, None);
+                    return Ok(None);
+                }
             }
         };
 
@@ -315,6 +350,37 @@ impl HydraLspBackend {
         }))
     }
 
+    /// The module, or else the definition, that `prefix` (a `_target_` cut
+    /// before its last segment) names. `Ok(None)` falls back to the full
+    /// target; an error means the request should give up.
+    async fn segment_location(
+        &self,
+        prefix: String,
+    ) -> std::result::Result<Option<(SystemPathBuf, Vec<SourceRange>)>, LookupError> {
+        if let Some(module_file) = self.spawn_module_lookup(prefix.clone()).await? {
+            tracing::debug!(path = %module_file, "goto_definition: resolved module segment");
+            return Ok(Some((module_file, vec![SourceRange::default()])));
+        }
+
+        // A definition always lives in a module, so a single segment cannot be
+        // one. Resolve failures are not logged: the prefix is a guess, and the
+        // full-target lookup reports real problems.
+        if !prefix.contains('.') {
+            return Ok(None);
+        }
+        let location = self
+            .spawn_definition_lookup(prefix, |db, def| definition_location(db, def, None))
+            .await;
+        match location {
+            Ok((Some(file), ranges)) => {
+                tracing::debug!(path = %file, "goto_definition: resolved definition segment");
+                Ok(Some((file, ranges)))
+            }
+            Ok((None, _)) | Err(LookupError::Resolve(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Log a failed `spawn_definition_lookup` for hover, signature help or
     /// go-to-definition, which then return no result.
     fn log_lookup_failure(&self, err: &LookupError, context: Option<&str>) {
@@ -327,6 +393,40 @@ impl HydraLspBackend {
                 .log(MessageType::WARNING, format!("{context}: {err}")),
             (_, None) => self.outbox.log(MessageType::WARNING, err),
         }
+    }
+}
+
+/// Where go-to-definition lands for `def`: the runtime implementation when it
+/// came from a stub.
+fn definition_location(
+    db: &HydraDatabase,
+    def: &ResolvedDefinition,
+    narrow_against: Option<&HydraObject>,
+) -> (Option<SystemPathBuf>, Vec<SourceRange>) {
+    if let Some(source) = &def.source {
+        let path = source
+            .file
+            .path(db)
+            .as_system_path()
+            .map(|p| p.to_path_buf());
+        return (path, source.ranges.clone());
+    }
+    let mut definition_info = def.definition_info.clone();
+    if let Some(hydra_object) = narrow_against {
+        diagnostics::narrow_overloads(&mut definition_info, hydra_object);
+    }
+    (
+        path_to_open(db, def.file),
+        definition_ranges(&definition_info),
+    )
+}
+
+/// A vendored typeshed stub opens as its cached copy.
+fn path_to_open(db: &HydraDatabase, file: File) -> Option<SystemPathBuf> {
+    match file.path(db) {
+        FilePath::System(path) => Some(path.to_path_buf()),
+        FilePath::Vendored(path) => cached_vendored_path(db, path),
+        FilePath::SystemVirtual(_) => None,
     }
 }
 
@@ -347,8 +447,8 @@ impl std::fmt::Display for LookupError {
         match self {
             Self::Resolve(err) => err.fmt(f),
             Self::NotInitialized => f.write_str("session not initialized"),
-            Self::Superseded => f.write_str("definition lookup superseded by a newer edit"),
-            Self::Panicked(msg) => write!(f, "definition lookup panicked: {msg}"),
+            Self::Superseded => f.write_str("lookup superseded by a newer edit"),
+            Self::Panicked(msg) => write!(f, "lookup panicked: {msg}"),
         }
     }
 }
@@ -758,7 +858,7 @@ impl LanguageServer for HydraLspBackend {
 
                 Ok(None) // Placeholder: no completions yet
             }
-            crate::yaml_parser::CompletionContext::Unknown => Ok(None),
+            crate::yaml::CompletionContext::Unknown => Ok(None),
         }
     }
 
@@ -861,7 +961,13 @@ impl LanguageServer for HydraLspBackend {
         else {
             return Ok(empty_full_report());
         };
-        let disabled_rules = self.settings.read().disabled_rules.clone();
+        let (disabled_rules, defaults) = {
+            let settings = self.settings.read();
+            (
+                settings.disabled_rules.clone(),
+                settings.instantiate_defaults,
+            )
+        };
 
         // The push path's parse + validate, but on the worker pool, inside the
         // pool's catch_unwind so a `salsa::Cancelled` unwind is caught rather
@@ -870,7 +976,7 @@ impl LanguageServer for HydraLspBackend {
             if !yaml_cache::is_hydra_file(db, input) {
                 return Vec::new();
             }
-            validate_input(db, input, &disabled_rules, python_config)
+            validate_input(db, input, &disabled_rules, defaults, python_config)
         })
         .await;
 

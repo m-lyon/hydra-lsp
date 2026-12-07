@@ -53,10 +53,30 @@ diagnostic_rules! {
     TooManyPositionalArguments => "too-many-positional-arguments",
     PositionalOnlyParameter => "positional-only-parameter",
     YamlSyntaxError => "yaml-syntax-error",
+    InvalidArgumentType => "invalid-argument-type",
 }
 
 impl fmt::Display for DiagnosticRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_code())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_diagnostic_rule_round_trip() {
+        for rule in DiagnosticRule::all() {
+            let code = rule.as_code();
+            let parsed = DiagnosticRule::from_code(code);
+            assert_eq!(parsed, Some(*rule), "Round-trip failed for {:?}", rule);
+        }
+    }
+
+    #[test]
+    fn test_diagnostic_rule_from_unknown_code() {
+        assert_eq!(DiagnosticRule::from_code("nonexistent-rule"), None);
     }
 }

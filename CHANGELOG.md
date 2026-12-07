@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
+
+## [0.8.0]
+
+- Added the `invalid-argument-type` diagnostic.
+- Fix: An instance-method `_target_` such as `pkg.Base.scaled` now needs `self` passed in the config, through `_args_` or a `self` key, as Hydra does.
+- Fix: A `_target_` mapping inside a list parameter no longer gets a semantic token that overlaps its own, so its `_target_` value is coloured as it is outside a list.
+- Fix: A `_target_` mapping inside `_args_` is now checked like any other nested target.
+- Added the `# hydrust: convert[...]` and `# hydrust: recursive[...]` header directives, which sets the default `_convert_` and `_recursive_` for every node in the file.
+- One `# hydrust:` comment can now hold several comma-separated directives, such as `# hydrust: convert[all], recursive[false], ignore[missing-argument]`.
+- Added the `defaultConvert` and `defaultRecursive` settings, and the `--default-convert` and `--default-recursive` options of `hydrust check`.
+- `hydrust check` and the server no longer log each of salsa's queries at the info level.
 - Completion on `_partial_`, `_recursive_`, and `_convert_` now uses the parsed line lookup instead of falling back to scanning the document.
 - Updated the ruff and ty crates to the revision behind ty 0.0.104, and salsa to 0.28.5.
 - Python environment discovery now falls back to a `python3` or `python` on `PATH`, recognises Pixi environments, ignores an empty `VIRTUAL_ENV`, and skips a broken `.venv` instead of failing.
@@ -10,7 +22,7 @@
   - A site-packages module named like a stdlib module, such as `enum`, now resolves to the Python stdlib.
   - A regular package in a later search root now hides a namespace package portion of the same name in an earlier root, so `pkg.sub` in the workspace is unresolved when site-packages has a `pkg/__init__.py`.
   - A PEP 561 `<name>-stubs` package is now preferred over `<name>`.
-- For a target typed by a stub (a typeshed stub, a `.pyi` beside its `.py`, or a `<name>-stubs` package), go-to-definition opens the implementation, and hover shows the implementation's docstring when the stub has none. For the stdlib the implementation is the interpreter's own source.
+- For a target typed by a stub (a typeshed stub, a `.pyi` beside its `.py`, or a `<name>-stubs` package), go-to-definition opens the implementation, and hover shows the implementation's docstring when the stub has none. For the stdlib the implementation is the interpreter's own source, except for modules compiled into the interpreter, such as `builtins`, which have none.
 - Go-to-definition on a target with no source, such as `builtins.len`, opens a copy of its typeshed stub in a cache directory.
 - A `Class.method` target now resolves when the class inherits the method, as `datetime.datetime.today` does from `date`. Go-to-definition also finds the method when the stub declares it on the class but the implementation inherits it.
 - `os.path` targets such as `os.path.join` now resolve. A star import inside an `if sys.platform` branch is followed for the platform hydrust runs on.
@@ -18,6 +30,7 @@
 - Recognise `@builtins.staticmethod` and `@builtins.classmethod` when resolving Python method targets.
 - Fixed a class attribute chain target (`pkg.Outer.mid.inner`) that failed to resolve when a later step passed through a file an earlier step had already imported through.
 - A hover, signature help, go-to-definition, semantic tokens or diagnostics request the client cancels now stops its analysis, rather than running to the end and occupying a thread.
+- Added go-to-definition on the segments of a `_target_`. On any segment before the last, it opens what the target names up to that segment: the module for `pkg` or `pkg.mod` in `pkg.mod.Class.method`, or the class for `pkg.mod.Class`. This works even when the full target does not resolve, as with a typo in its last segment. A module with a stub opens its implementation, and one with no source, such as `builtins`, opens the cached copy of its typeshed stub.
 
 ## [0.7.0]
 

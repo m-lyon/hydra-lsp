@@ -1516,3 +1516,115 @@ async fn test_pull_diagnostic_skips_non_hydra_file() {
         "a Hydra file with invalid YAML should still report the syntax error, got: {hydra:?}"
     );
 }
+
+/// `line:start-end code: message` for each diagnostic of `config.yaml` in the
+/// `types` fixture, opened after initializing with `settings`. The end is
+/// `line:end` when the range ends on a later line.
+async fn type_diagnostics(settings: serde_json::Value) -> Vec<String> {
+    let mut ctx = TestContext::new(TestWorkspace::Types);
+    ctx.initialize_with_settings(settings).await;
+    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    ctx.open_document("config.yaml", content).await;
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    dp.diagnostics
+        .iter()
+        .map(|d| {
+            let Range { start, end } = d.range;
+            let end = if end.line == start.line {
+                end.character.to_string()
+            } else {
+                format!("{}:{}", end.line, end.character)
+            };
+            format!(
+                "{}:{}-{end} {}: {}",
+                start.line,
+                start.character,
+                extract_code(d),
+                d.message
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn test_invalid_argument_types() {
+    assert_eq!(
+        type_diagnostics(serde_json::json!({})).await,
+        [
+            "5:11-15 invalid-argument-type: Invalid value for 'width' of 'Encoder.__init__': expected 'int', found 'Literal[\"64\"]'",
+            "6:12-18 invalid-argument-type: Invalid value for 'layers' of 'Encoder.__init__': expected 'list[int] | None', found 'ListConfig'. Hydra passes this list as a 'ListConfig' because '_convert_' is 'none'. Set '_convert_: all' (or 'partial') on this node or a parent, or '# hydrust: convert[all]' for the file, to pass a plain 'list'",
+            "8:13-18 invalid-argument-type: Invalid value for 'optimizer' of 'train': expected 'Literal[\"adam\", \"sgd\"]', found 'Literal[\"adamw\"]'",
+            "13:4-31 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'partial[(*, x: float = 1) -> Point]'",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_invalid_argument_types_follow_default_settings() {
+    let diagnostics = type_diagnostics(serde_json::json!({
+        "defaultConvert": "all",
+        "defaultRecursive": false,
+    }))
+    .await;
+    // Under `_recursive_: false` the nested nodes are passed as plain dicts.
+    assert_eq!(
+        diagnostics,
+        [
+            "4:4-28 invalid-argument-type: Invalid value for 'encoder' of 'train': expected 'Encoder', found 'dict[str, str | list[int]]'",
+            "5:11-15 invalid-argument-type: Invalid value for 'width' of 'Encoder.__init__': expected 'int', found 'Literal[\"64\"]'",
+            "8:13-18 invalid-argument-type: Invalid value for 'optimizer' of 'train': expected 'Literal[\"adam\", \"sgd\"]', found 'Literal[\"adamw\"]'",
+            "13:4-31 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'dict[str, str | int]'",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_invalid_argument_type_can_be_disabled() {
+    let diagnostics = type_diagnostics(serde_json::json!({
+        "disabledRules": ["invalid-argument-type"],
+    }))
+    .await;
+    assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+}
+
+/// An instance-method `_target_` resolves to the plain function, so Python binds
+/// nothing and the config must pass `self` itself.
+#[tokio::test]
+async fn test_instance_method_target_requires_self() {
+    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+missing_self:
+  _target_: my_module.Base.scaled
+  factor: 2
+
+self_positional:
+  _target_: my_module.Base.scaled
+  _args_:
+    - _target_: my_module.Base
+      x: 3
+  factor: 2
+
+self_keyword:
+  _target_: my_module.Base.scaled
+  self:
+    _target_: my_module.Base
+    x: 3
+  factor: 2
+"#;
+    ctx.open_document("instance_method.yaml", content.to_string())
+        .await;
+
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    let summary: Vec<_> = dp
+        .diagnostics
+        .iter()
+        .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+        .collect();
+    assert_eq!(summary.len(), 1, "got: {summary:?}");
+    assert!(
+        summary[0].starts_with("2: missing-argument:") && summary[0].contains("'self'"),
+        "got: {summary:?}"
+    );
+}

@@ -20,7 +20,8 @@ use salsa::Durability;
 use tracing::debug;
 use ty_module_resolver::{
     ModuleName, ResolverEnvironment, ResolverFile, SearchPath, SearchPathSettings,
-    UseDefaultStrategy, file_to_module, resolve_module_confident, system_module_search_paths,
+    UseDefaultStrategy, file_to_module, resolve_module_confident, stub_file_to_real_module,
+    system_module_search_paths,
 };
 use ty_python_core::Program;
 use ty_python_core::platform::PythonPlatform;
@@ -104,6 +105,31 @@ pub struct ResolvedDefinition {
     pub source: Option<SourceDefinition>,
     pub module_name: String,
     pub symbol_name: String,
+    pub target_path: TargetPath,
+}
+
+/// A `_target_` split into its module and attribute path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetPath {
+    pub module: String,
+    pub attributes: Vec<String>,
+}
+
+impl TargetPath {
+    /// Split `target` so that its first `module_end` dotted parts are the
+    /// module and the rest are the attributes.
+    ///
+    /// Panics if `module_end` is greater than the number of dotted parts.
+    pub fn split(target: &str, module_end: usize) -> Self {
+        let parts: Vec<&str> = target.split('.').collect();
+        Self {
+            module: parts[..module_end].join("."),
+            attributes: parts[module_end..]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -259,6 +285,22 @@ pub(super) fn resolve_module_by_name<'db>(
     environment: ResolverEnvironment<'db>,
 ) -> Option<File> {
     resolved_module_file(db, ModuleRef::new(db, module.to_string()), environment)
+}
+
+pub(crate) fn module_file_for_config(
+    db: &dyn ty_module_resolver::Db,
+    config: PythonConfig,
+    module: &str,
+) -> Option<File> {
+    let environment = resolver_environment(db, config);
+    let file = resolve_module_by_name(db, module, environment)?;
+    if file.is_stub(db)
+        && let Some(real) = stub_file_to_real_module(db, ResolverFile::new(db, file, environment))
+            .and_then(|m| m.file(db))
+    {
+        return Some(real);
+    }
+    Some(file)
 }
 
 #[salsa::tracked(returns(copy), lru = 1024)]
