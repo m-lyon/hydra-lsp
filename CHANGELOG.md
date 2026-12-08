@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.
 - Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
 
 ## [0.8.0]
