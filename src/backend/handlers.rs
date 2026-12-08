@@ -25,7 +25,7 @@ use crate::python::format::{format_class, format_function, format_method};
 use crate::python::model::{DefinitionInfo, FunctionSignature, ResolveError, SourceRange};
 use crate::python::typeshed::cached_vendored_path;
 use crate::yaml::{
-    CompletionContext, ConvertMode, HydraKeyword, HydraObject, HydraSemanticToken, YamlParser,
+    CompletionContext, ConvertMode, HydraObject, HydraSemanticToken, InstantiateFlag, YamlParser,
 };
 use crate::yaml_cache::{self, DocumentInput};
 
@@ -203,17 +203,13 @@ impl HydraLspBackend {
         let Ok(content) = parsed.result() else {
             return Ok(None);
         };
-        let Some((target_value, param_context)) = content.target_for_parameter_line(position)
-        else {
-            return Ok(None);
-        };
-        let Some(hydra_object) = content.hydra_object_for_parameter_line(position) else {
+        let Some((hydra_object, param_context)) = content.parameter_at(position) else {
             return Ok(None);
         };
 
         // Extract Python definition info on a blocking thread (cached + non-blocking)
         let extract_result = self
-            .spawn_definition_lookup(target_value.clone(), |_, def| def.clone())
+            .spawn_definition_lookup(hydra_object.target.value.clone(), |_, def| def.clone())
             .await;
 
         match extract_result {
@@ -814,9 +810,9 @@ impl LanguageServer for HydraLspBackend {
 
                 Ok(None) // Placeholder: no completions yet
             }
-            CompletionContext::HydraKeywordValue { keyword, .. } => {
-                let items = match keyword {
-                    HydraKeyword::Partial | HydraKeyword::Recursive => ["true", "false"]
+            CompletionContext::InstantiateFlagValue { flag, .. } => {
+                let items = match flag {
+                    InstantiateFlag::Partial | InstantiateFlag::Recursive => ["true", "false"]
                         .into_iter()
                         .map(|label| CompletionItem {
                             label: label.to_string(),
@@ -825,7 +821,7 @@ impl LanguageServer for HydraLspBackend {
                             ..Default::default()
                         })
                         .collect(),
-                    HydraKeyword::Convert => ConvertMode::variants()
+                    InstantiateFlag::Convert => ConvertMode::variants()
                         .iter()
                         .map(|v| CompletionItem {
                             label: v.to_string(),

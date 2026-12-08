@@ -129,23 +129,29 @@ pub const HYDRA_KEYWORDS: &[&str] = &[
     CONVERT_KEY,
 ];
 
-/// A Hydra keyword that sets how a node is instantiated. It is not an
-/// argument of the target, so it never takes part in signature help.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HydraKeyword {
+/// A Hydra keyword that sets how a node is instantiated: `_partial_`,
+/// `_recursive_` or `_convert_`. It is not an argument of the target, so it
+/// never takes part in signature help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InstantiateFlag {
     Partial,
     Recursive,
     Convert,
 }
 
-impl HydraKeyword {
-    pub fn from_key(key: &str) -> Option<Self> {
-        match key {
-            PARTIAL_KEY => Some(Self::Partial),
-            RECURSIVE_KEY => Some(Self::Recursive),
-            CONVERT_KEY => Some(Self::Convert),
-            _ => None,
+impl InstantiateFlag {
+    pub const ALL: [Self; 3] = [Self::Partial, Self::Recursive, Self::Convert];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Partial => PARTIAL_KEY,
+            Self::Recursive => RECURSIVE_KEY,
+            Self::Convert => CONVERT_KEY,
         }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|flag| flag.key() == key)
     }
 }
 
@@ -511,32 +517,37 @@ impl HydraObject {
     /// `_args_`) with their key names, each `Some` when present on this node.
     /// Their values are dropped so the four share one type.
     pub fn keywords(&self) -> [(&'static str, Option<HydraParameter<()>>); 4] {
+        let [partial, recursive, convert] =
+            InstantiateFlag::ALL.map(|flag| (flag.key(), self.instantiate_flag(flag)));
         [
-            (
-                PARTIAL_KEY,
-                self.partial.as_ref().map(HydraParameter::without_value),
-            ),
-            (
-                RECURSIVE_KEY,
-                self.recursive.as_ref().map(HydraParameter::without_value),
-            ),
-            (
-                CONVERT_KEY,
-                self.convert.as_ref().map(HydraParameter::without_value),
-            ),
+            partial,
+            recursive,
+            convert,
             (
                 ARGS_KEY,
                 self.args.as_ref().map(HydraParameter::without_value),
             ),
         ]
     }
+
+    /// The given instantiate flag when present on this node, with its value
+    /// dropped.
+    pub fn instantiate_flag(&self, flag: InstantiateFlag) -> Option<HydraParameter<()>> {
+        match flag {
+            InstantiateFlag::Partial => self.partial.as_ref().map(HydraParameter::without_value),
+            InstantiateFlag::Recursive => {
+                self.recursive.as_ref().map(HydraParameter::without_value)
+            }
+            InstantiateFlag::Convert => self.convert.as_ref().map(HydraParameter::without_value),
+        }
+    }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ParsedContent {
     /// All hydra objects found in the document, in the order they appear
     pub hydra_objects: Vec<HydraObject>,
-    /// The targets and parameters that start on each line, sorted by `key_start`.
+    /// The targets and parameters that start on each line, sorted by `start`.
     /// A flow mapping can put several on one line.
     pub(crate) line_entries: HashMap<u32, Vec<LineEntry>>,
     /// File-wide diagnostic suppressions from header comments
@@ -637,14 +648,14 @@ fn key_colon(text: &str) -> Option<usize> {
 
 impl ParsedContent {
     /// The entry under the cursor: the one on its line with the largest
-    /// `key_start` at or before it. A cursor before every entry, such as in
-    /// the indentation, gets the line's first entry.
+    /// `start` at or before it. A cursor before every entry, such as in the
+    /// indentation, gets the line's first entry.
     fn entry_at(&self, position: Position) -> Option<&LineEntry> {
         let entries = self.line_entries.get(&position.line)?;
         entries
             .iter()
             .rev()
-            .find(|entry| entry.key_start <= position.character)
+            .find(|entry| entry.start <= position.character)
             .or(entries.first())
     }
 
@@ -656,31 +667,21 @@ impl ParsedContent {
         if !matches!(entry.kind, EntryKind::Target) {
             return None;
         }
-        let hydra_object = &self.hydra_objects[entry.object];
+        let hydra_object = &self.hydra_objects[entry.object_index];
         (position.character > hydra_object.target.value_start
             && position.character < hydra_object.target_value_end())
         .then_some(hydra_object)
     }
 
-    /// The Hydra object whose parameter is under the cursor, or `None` on a
-    /// `_target_` entry or an unrelated line.
-    pub fn hydra_object_for_parameter_line(&self, position: Position) -> Option<&HydraObject> {
-        let entry = self.entry_at(position)?;
-        if matches!(entry.kind, EntryKind::Target) {
-            return None;
-        }
-        Some(&self.hydra_objects[entry.object])
-    }
-
-    /// Look up the target value and parameter context for the parameter under
-    /// the cursor. Returns `None` on a `_target_` entry, a Hydra keyword, or an
-    /// unrelated line.
-    pub fn target_for_parameter_line(
+    /// Look up the parameter under the cursor, with the Hydra object it
+    /// belongs to. Returns `None` on a `_target_` entry, an instantiate flag,
+    /// or an unrelated line.
+    pub fn parameter_at(
         &self,
         position: Position,
-    ) -> Option<(String, ResolvedParameterContext)> {
+    ) -> Option<(&HydraObject, ResolvedParameterContext)> {
         let entry = self.entry_at(position)?;
-        let hydra_object = &self.hydra_objects[entry.object];
+        let hydra_object = &self.hydra_objects[entry.object_index];
         let positional = |index| {
             let (num_args, keyword_keys) = YamlParser::count_param_kinds(&hydra_object.parameters);
             ResolvedParameterContext::Positional {
@@ -690,12 +691,10 @@ impl ParsedContent {
             }
         };
         let resolved = match &entry.kind {
-            // Hydra control keywords support completion, not Python signature help.
-            EntryKind::Target | EntryKind::HydraKeyword(_) => return None,
-            EntryKind::Parameter(ParameterContext::Keyword(key)) => {
-                ResolvedParameterContext::Keyword(key.clone())
-            }
-            EntryKind::Parameter(ParameterContext::Positional(index)) => positional(*index),
+            // Instantiate flags support completion, not Python signature help.
+            EntryKind::Target | EntryKind::InstantiateFlag(_) => return None,
+            EntryKind::Keyword(key) => ResolvedParameterContext::Keyword(key.clone()),
+            EntryKind::Positional(index) => positional(*index),
             EntryKind::InlineArgs(InlineArgsText {
                 bracket_col,
                 text_after_bracket,
@@ -710,7 +709,7 @@ impl ParsedContent {
                 positional(YamlParser::count_flow_commas(text_after_bracket, 0, end))
             }
         };
-        Some((hydra_object.target.value.clone(), resolved))
+        Some((hydra_object, resolved))
     }
 
     /// Determine completion context from the entry under the cursor.
@@ -728,16 +727,15 @@ impl ParsedContent {
         line_text: &str,
     ) -> Option<CompletionContext> {
         let entry = self.entry_at(position)?;
-        let hydra_object = &self.hydra_objects[entry.object];
+        let hydra_object = &self.hydra_objects[entry.object_index];
         let cursor_col = utf16_col_to_byte_offset(line_text, position.character as usize);
-        let key_col = utf16_col_to_byte_offset(line_text, entry.key_start as usize).min(cursor_col);
-        let entry_text = &line_text[key_col..cursor_col];
+        let start_col = utf16_col_to_byte_offset(line_text, entry.start as usize).min(cursor_col);
+        let entry_text = &line_text[start_col..cursor_col];
         let value_partial =
-            || key_colon(entry_text).map(|colon| entry_text[colon + 1..].trim().to_string());
-        let target = || hydra_object.target.value.clone();
+            key_colon(entry_text).map(|colon| entry_text[colon + 1..].trim().to_string());
 
-        Some(match &entry.kind {
-            EntryKind::Target => {
+        Some(match (&entry.kind, value_partial) {
+            (EntryKind::Target, _) => {
                 // `value_start` is a UTF-16 column; convert it to a byte offset so it
                 // can slice `line_text` alongside the (already byte-based) cursor.
                 let value_start =
@@ -746,30 +744,24 @@ impl ParsedContent {
                 let partial = line_text[value_start..cursor_col].trim().to_string();
                 CompletionContext::TargetValue { partial }
             }
-            EntryKind::Parameter(ParameterContext::Keyword(key)) => match value_partial() {
-                Some(partial) => CompletionContext::ParameterValue {
-                    target: target(),
-                    parameter: key.clone(),
-                    partial,
-                },
-                None => CompletionContext::ParameterKey {
-                    target: target(),
+            (EntryKind::Keyword(_) | EntryKind::InstantiateFlag(_), None) => {
+                CompletionContext::ParameterKey {
+                    target: hydra_object.target.value.clone(),
                     partial: entry_text.trim().to_string(),
-                },
-            },
-            EntryKind::HydraKeyword(keyword) => match value_partial() {
-                Some(partial) => CompletionContext::HydraKeywordValue {
-                    keyword: *keyword,
-                    partial,
-                },
-                None => CompletionContext::ParameterKey {
-                    target: target(),
-                    partial: entry_text.trim().to_string(),
-                },
-            },
-            EntryKind::Parameter(ParameterContext::Positional(_)) | EntryKind::InlineArgs(_) => {
-                CompletionContext::Unknown
+                }
             }
+            (EntryKind::Keyword(key), Some(partial)) => CompletionContext::ParameterValue {
+                target: hydra_object.target.value.clone(),
+                parameter: key.clone(),
+                partial,
+            },
+            (EntryKind::InstantiateFlag(flag), Some(partial)) => {
+                CompletionContext::InstantiateFlagValue {
+                    flag: *flag,
+                    partial,
+                }
+            }
+            (EntryKind::Positional(_) | EntryKind::InlineArgs(_), _) => CompletionContext::Unknown,
         })
     }
 
@@ -1111,12 +1103,7 @@ impl YamlParser {
     pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
         let (docs, scalars) = load_documents(content)?;
         if content.trim().is_empty() {
-            return Ok(ParsedContent {
-                hydra_objects: Vec::new(),
-                line_entries: HashMap::new(),
-                file_suppressions: HashSet::new(),
-                instantiate_directives: InstantiateDirectives::default(),
-            });
+            return Ok(ParsedContent::default());
         }
 
         if docs.len() > 1 {
@@ -1153,7 +1140,7 @@ impl YamlParser {
             // A nested `_target_` can start where its parent's positional
             // argument does, as in `- _target_: pkg.A` under `_args_`. The
             // nested object comes later in `hydra_objects`, so it wins the lookup.
-            entries.sort_by_key(|entry| (entry.key_start, entry.object));
+            entries.sort_by_key(|entry| (entry.start, entry.object_index));
         }
 
         Self::attach_suppressions(content, &mut hydra_objects);
@@ -1326,20 +1313,20 @@ impl YamlParser {
     }
 
     /// Add the line entries of a single `HydraObject`: its `_target_`, its
-    /// keyword arguments, its Hydra keywords, and its `_args_`.
+    /// keyword arguments, its instantiate flags, and its `_args_`.
     ///
     /// Positional arguments on lines of their own get `Positional(index)`. An
     /// inline `_args_` sequence gets one `InlineArgs` entry for all its items,
     /// using the [`InlineArgsText`] captured during parsing.
     fn add_line_entries(
         hydra_obj: &HydraObject,
-        object: usize,
+        object_index: usize,
         line_entries: &mut HashMap<u32, Vec<LineEntry>>,
     ) {
-        let mut add = |line: u32, key_start: u32, kind: EntryKind| {
+        let mut add = |line: u32, start: u32, kind: EntryKind| {
             line_entries.entry(line).or_default().push(LineEntry {
-                object,
-                key_start,
+                object_index,
+                start,
                 kind,
             });
         };
@@ -1352,17 +1339,15 @@ impl YamlParser {
 
         for param in &hydra_obj.parameters {
             match &param.kind {
-                ArgKind::Keyword { key, key_start } => add(
-                    param.line,
-                    *key_start,
-                    EntryKind::Parameter(ParameterContext::Keyword(key.clone())),
-                ),
+                ArgKind::Keyword { key, key_start } => {
+                    add(param.line, *key_start, EntryKind::Keyword(key.clone()))
+                }
                 ArgKind::Positional => {
                     if Some(param.line) != args_line {
                         add(
                             param.line,
                             param.value_range.start.character,
-                            EntryKind::Parameter(ParameterContext::Positional(param_index)),
+                            EntryKind::Positional(param_index),
                         );
                     }
                     param_index += 1;
@@ -1370,9 +1355,9 @@ impl YamlParser {
             }
         }
 
-        for (key, hp) in hydra_obj.keywords() {
-            if let (Some(keyword), Some(hp)) = (HydraKeyword::from_key(key), hp) {
-                add(hp.line, hp.key_start, EntryKind::HydraKeyword(keyword));
+        for flag in InstantiateFlag::ALL {
+            if let Some(hp) = hydra_obj.instantiate_flag(flag) {
+                add(hp.line, hp.key_start, EntryKind::InstantiateFlag(flag));
             }
         }
 
@@ -1723,9 +1708,9 @@ impl YamlParser {
                     let parts: Vec<&str> = trimmed.splitn(2, ':').collect();
                     let param_key = parts[0].trim();
                     let partial_value = parts[1].trim();
-                    if let Some(keyword) = HydraKeyword::from_key(param_key) {
-                        return Ok(CompletionContext::HydraKeywordValue {
-                            keyword,
+                    if let Some(flag) = InstantiateFlag::from_key(param_key) {
+                        return Ok(CompletionContext::InstantiateFlagValue {
+                            flag,
                             partial: partial_value.to_string(),
                         });
                     }
@@ -1967,37 +1952,31 @@ pub struct InlineArgsText {
     pub text_after_bracket: String,
 }
 
-/// Identifies which parameter the cursor is on, for signature help.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ParameterContext {
-    /// A keyword argument with the given key name.
-    Keyword(String),
-    /// A positional argument at the given index within `_args_`, on a line of
-    /// its own.
-    Positional(u32),
-}
-
 /// A target or parameter of a Hydra object, by where it starts on its line.
 #[derive(Debug, Clone)]
 pub(crate) struct LineEntry {
     /// The index of its object in `ParsedContent::hydra_objects`.
-    pub(crate) object: usize,
+    pub(crate) object_index: usize,
     /// The UTF-16 column of its key, or of its value for a positional argument.
-    pub(crate) key_start: u32,
+    pub(crate) start: u32,
     pub(crate) kind: EntryKind,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum EntryKind {
     Target,
-    Parameter(ParameterContext),
-    HydraKeyword(HydraKeyword),
+    /// A keyword argument with the given key name.
+    Keyword(String),
+    /// A positional argument at the given index within `_args_`, on a line of
+    /// its own.
+    Positional(u32),
+    InstantiateFlag(InstantiateFlag),
     /// An inline `_args_` sequence (e.g. `_args_: [a, b, c]`). The cursor
     /// column is resolved to a positional index by counting commas.
     InlineArgs(InlineArgsText),
 }
 
-/// Resolved parameter context returned by [`ParsedContent::target_for_parameter_line`].
+/// Resolved parameter context returned by [`ParsedContent::parameter_at`].
 ///
 /// Inline `_args_` sequences are resolved to a concrete `Positional` index
 /// using the cursor column.
@@ -2014,7 +1993,7 @@ pub enum ResolvedParameterContext {
 
 /// Represents the context for code completion in a YAML file. The context can be
 /// either completing a target value, a parameter key for a specific target, or unknown.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CompletionContext {
     TargetValue {
         partial: String,
@@ -2029,8 +2008,8 @@ pub enum CompletionContext {
         partial: String,
     },
     /// The value of `_partial_`, `_recursive_` or `_convert_`.
-    HydraKeywordValue {
-        keyword: HydraKeyword,
+    InstantiateFlagValue {
+        flag: InstantiateFlag,
         partial: String,
     },
     Unknown,
@@ -2050,9 +2029,19 @@ mod tests {
                 entries
                     .iter()
                     .filter(|entry| matches!(entry.kind, EntryKind::Target))
-                    .map(move |entry| (line, entry.object))
+                    .map(move |entry| (line, entry.object_index))
             })
             .collect()
+    }
+
+    /// The target and parameter context under the cursor.
+    fn target_and_parameter(
+        parsed: &ParsedContent,
+        position: Position,
+    ) -> Option<(String, ResolvedParameterContext)> {
+        parsed
+            .parameter_at(position)
+            .map(|(object, context)| (object.target.value.clone(), context))
     }
 
     fn positional(index: u32, num_args: u32, keyword_keys: &[&str]) -> ResolvedParameterContext {
@@ -3616,7 +3605,7 @@ db:
     }
 
     #[test]
-    fn test_find_target_for_parameter_line_on_param() {
+    fn test_parameter_at_on_param() {
         let content = r#"
 model:
   _target_: myproject.Model
@@ -3625,7 +3614,7 @@ model:
 "#;
         let position = Position::new(3, 5); // on hidden_size line
         let parsed = YamlParser::parse(content).unwrap();
-        let (target_value, param_ctx) = parsed.target_for_parameter_line(position).unwrap();
+        let (target_value, param_ctx) = target_and_parameter(&parsed, position).unwrap();
         assert_eq!(target_value, "myproject.Model");
         assert_eq!(
             param_ctx,
@@ -3634,7 +3623,7 @@ model:
     }
 
     #[test]
-    fn test_find_target_for_parameter_line_on_target() {
+    fn test_parameter_at_on_target() {
         let content = r#"
 model:
   _target_: myproject.Model
@@ -3642,11 +3631,11 @@ model:
 "#;
         let position = Position::new(2, 10); // on _target_ line
         let parsed = YamlParser::parse(content).unwrap();
-        assert!(parsed.target_for_parameter_line(position).is_none());
+        assert!(target_and_parameter(&parsed, position).is_none());
     }
 
     #[test]
-    fn test_find_target_for_parameter_line_second_target() {
+    fn test_parameter_at_second_target() {
         let content = r#"
 model:
   _target_: myproject.Model
@@ -3657,9 +3646,7 @@ optimizer:
 "#;
         // Cursor on lr line (parameter of second target)
         let parsed = YamlParser::parse(content).unwrap();
-        let (target_value, param_ctx) = parsed
-            .target_for_parameter_line(Position::new(6, 5))
-            .unwrap();
+        let (target_value, param_ctx) = target_and_parameter(&parsed, Position::new(6, 5)).unwrap();
         assert_eq!(target_value, "myproject.Optimizer");
         assert_eq!(
             param_ctx,
@@ -3668,7 +3655,7 @@ optimizer:
     }
 
     #[test]
-    fn test_find_target_for_parameter_line_unrelated() {
+    fn test_parameter_at_unrelated() {
         let content = r#"
 model:
   _target_: myproject.Model
@@ -3676,11 +3663,11 @@ model:
 "#;
         let position = Position::new(1, 2); // on "model:" line
         let parsed = YamlParser::parse(content).unwrap();
-        assert!(parsed.target_for_parameter_line(position).is_none());
+        assert!(target_and_parameter(&parsed, position).is_none());
     }
 
     #[test]
-    fn test_find_target_for_parameter_line_positional_arg() {
+    fn test_parameter_at_positional_arg() {
         let content = r#"
 model:
   _target_: myproject.Model
@@ -3692,28 +3679,20 @@ model:
 "#;
         let parsed = YamlParser::parse(content).unwrap();
         // Cursor on first positional arg (line 4: "    - 10")
-        let (target_value, param_ctx) = parsed
-            .target_for_parameter_line(Position::new(4, 5))
-            .unwrap();
+        let (target_value, param_ctx) = target_and_parameter(&parsed, Position::new(4, 5)).unwrap();
         assert_eq!(target_value, "myproject.Model");
         assert_eq!(param_ctx, positional(0, 3, &["param"]));
 
         // Cursor on second positional arg (line 5: "    - 20")
-        let (_, param_ctx) = parsed
-            .target_for_parameter_line(Position::new(5, 5))
-            .unwrap();
+        let (_, param_ctx) = target_and_parameter(&parsed, Position::new(5, 5)).unwrap();
         assert_eq!(param_ctx, positional(1, 3, &["param"]));
 
         // Cursor on third positional arg (line 6: "    - 30")
-        let (_, param_ctx) = parsed
-            .target_for_parameter_line(Position::new(6, 5))
-            .unwrap();
+        let (_, param_ctx) = target_and_parameter(&parsed, Position::new(6, 5)).unwrap();
         assert_eq!(param_ctx, positional(2, 3, &["param"]));
 
         // Cursor on keyword param (line 7: "  param: value")
-        let (_, param_ctx) = parsed
-            .target_for_parameter_line(Position::new(7, 5))
-            .unwrap();
+        let (_, param_ctx) = target_and_parameter(&parsed, Position::new(7, 5)).unwrap();
         assert_eq!(
             param_ctx,
             ResolvedParameterContext::Keyword("param".to_string())
@@ -4111,14 +4090,13 @@ model:
   _recursive_: t
 "#;
         let position = Position::new(3, 16);
-        let context = YamlParser::get_completion_context(content, position).unwrap();
-        match context {
-            CompletionContext::HydraKeywordValue { keyword, partial } => {
-                assert_eq!(keyword, HydraKeyword::Recursive);
-                assert_eq!(partial, "t");
+        assert_eq!(
+            YamlParser::get_completion_context(content, position).unwrap(),
+            CompletionContext::InstantiateFlagValue {
+                flag: InstantiateFlag::Recursive,
+                partial: "t".to_string(),
             }
-            other => panic!("Expected HydraKeywordValue, got {other:?}"),
-        }
+        );
     }
 
     #[test]
@@ -4129,14 +4107,13 @@ model:
   _convert_: par
 "#;
         let position = Position::new(3, 17);
-        let context = YamlParser::get_completion_context(content, position).unwrap();
-        match context {
-            CompletionContext::HydraKeywordValue { keyword, partial } => {
-                assert_eq!(keyword, HydraKeyword::Convert);
-                assert_eq!(partial, "par");
+        assert_eq!(
+            YamlParser::get_completion_context(content, position).unwrap(),
+            CompletionContext::InstantiateFlagValue {
+                flag: InstantiateFlag::Convert,
+                partial: "par".to_string(),
             }
-            other => panic!("Expected HydraKeywordValue, got {other:?}"),
-        }
+        );
     }
 
     #[test]
@@ -4166,7 +4143,7 @@ model:
     }
 
     #[test]
-    fn test_find_target_for_parameter_line_empty_args() {
+    fn test_parameter_at_empty_args() {
         let content = r#"
 model:
   _target_: myproject.Model
@@ -4175,16 +4152,12 @@ model:
 "#;
         let parsed = YamlParser::parse(content).unwrap();
         // Cursor on _args_ line (line 3), inside the empty brackets
-        let (target, param_ctx) = parsed
-            .target_for_parameter_line(Position::new(3, 11))
-            .unwrap();
+        let (target, param_ctx) = target_and_parameter(&parsed, Position::new(3, 11)).unwrap();
         assert_eq!(target, "myproject.Model");
         assert_eq!(param_ctx, positional(0, 0, &["param"]));
 
         // Cursor on keyword param (line 4: "  param: value")
-        let (_, param_ctx) = parsed
-            .target_for_parameter_line(Position::new(4, 5))
-            .unwrap();
+        let (_, param_ctx) = target_and_parameter(&parsed, Position::new(4, 5)).unwrap();
         assert_eq!(
             param_ctx,
             ResolvedParameterContext::Keyword("param".to_string())
@@ -4270,69 +4243,68 @@ model:
     }
 
     #[test]
-    fn test_completion_context_at_hydra_keyword_values() {
-        for (key, value, partial) in [
-            (PARTIAL_KEY, "true", "t"),
-            (RECURSIVE_KEY, "false", "f"),
-            (CONVERT_KEY, "partial", "par"),
-            (PARTIAL_KEY, "t", "t"),
-            (CONVERT_KEY, "", ""),
+    fn test_completion_context_at_instantiate_flag_values() {
+        for (flag, value, partial) in [
+            (InstantiateFlag::Partial, "true", "t"),
+            (InstantiateFlag::Recursive, "false", "f"),
+            (InstantiateFlag::Convert, "partial", "par"),
+            (InstantiateFlag::Partial, "t", "t"),
+            (InstantiateFlag::Convert, "", ""),
         ] {
+            let key = flag.key();
             let line = format!("  {key}: {value}");
             let content = format!("model:\n  _target_: myproject.Model\n{line}\n");
             let parsed = YamlParser::parse(&content).unwrap();
-            assert!(
-                parsed
-                    .target_for_parameter_line(Position::new(2, 5))
-                    .is_none()
+            assert!(target_and_parameter(&parsed, Position::new(2, 5)).is_none());
+            assert_eq!(
+                parsed.completion_context_at(Position::new(2, 5), &line),
+                Some(CompletionContext::ParameterKey {
+                    target: "myproject.Model".to_string(),
+                    partial: key[..3].to_string(),
+                })
             );
-            let key_context = parsed
-                .completion_context_at(Position::new(2, 5), &line)
-                .unwrap();
-            match key_context {
-                CompletionContext::ParameterKey { target, partial } => {
-                    assert_eq!(target, "myproject.Model");
-                    assert_eq!(partial, &key[..3]);
-                }
-                other => panic!("expected ParameterKey, got {other:?}"),
-            }
             let column = 2 + key.len() + 2 + partial.len();
-            let context = parsed
-                .completion_context_at(Position::new(2, column as u32), &line)
-                .unwrap_or_else(|| panic!("missing completion context for {line:?}"));
-            match context {
-                CompletionContext::HydraKeywordValue {
-                    keyword,
-                    partial: actual,
-                } => {
-                    assert_eq!(Some(keyword), HydraKeyword::from_key(key));
-                    assert_eq!(actual, partial);
-                }
-                other => panic!("expected HydraKeywordValue, got {other:?}"),
-            }
+            assert_eq!(
+                parsed.completion_context_at(Position::new(2, column as u32), &line),
+                Some(CompletionContext::InstantiateFlagValue {
+                    flag,
+                    partial: partial.to_string(),
+                }),
+                "on {line:?}"
+            );
         }
     }
 
     #[test]
-    fn test_completion_context_at_nested_hydra_keywords() {
+    fn test_completion_context_at_nested_instantiate_flags() {
         let content = "model:\n  _target_: myproject.Outer\n  _partial_: true\n  child:\n    _target_: myproject.Inner\n    _recursive_: false\n    _convert_: all\n";
         let parsed = YamlParser::parse(content).unwrap();
-        for (line_number, target, key) in [
-            (2, "myproject.Outer", PARTIAL_KEY),
-            (5, "myproject.Inner", RECURSIVE_KEY),
-            (6, "myproject.Inner", CONVERT_KEY),
+        for (line_number, target, flag, value) in [
+            (2, "myproject.Outer", InstantiateFlag::Partial, "true"),
+            (5, "myproject.Inner", InstantiateFlag::Recursive, "false"),
+            (6, "myproject.Inner", InstantiateFlag::Convert, "all"),
         ] {
             let line = content.lines().nth(line_number).unwrap();
-            let position = Position::new(line_number as u32, line.len() as u32);
-            let context = parsed.completion_context_at(position, line).unwrap();
-            match context {
-                CompletionContext::HydraKeywordValue { keyword, .. } => {
-                    assert_eq!(Some(keyword), HydraKeyword::from_key(key));
-                }
-                other => panic!("expected HydraKeywordValue, got {other:?}"),
-            }
-            let object = parsed.hydra_object_for_parameter_line(position).unwrap();
-            assert_eq!(object.target.value, target);
+            let on_value = Position::new(line_number as u32, line.len() as u32);
+            assert_eq!(
+                parsed.completion_context_at(on_value, line),
+                Some(CompletionContext::InstantiateFlagValue {
+                    flag,
+                    partial: value.to_string(),
+                })
+            );
+            assert!(parsed.parameter_at(on_value).is_none());
+            let key_column = line.find('_').unwrap() + 3;
+            assert_eq!(
+                parsed.completion_context_at(
+                    Position::new(line_number as u32, key_column as u32),
+                    line
+                ),
+                Some(CompletionContext::ParameterKey {
+                    target: target.to_string(),
+                    partial: flag.key()[..3].to_string(),
+                })
+            );
         }
     }
 
@@ -4500,8 +4472,7 @@ model:
         let content = "model:\n  _target_: pkg.M\n  _args_: [😀, x]\n";
         let parsed = YamlParser::parse(content).unwrap();
         // Cursor at UTF-16 col 13 (just after 😀, before the comma) => arg 0.
-        let (_target, resolved) = parsed
-            .target_for_parameter_line(Position::new(2, 13))
+        let (_target, resolved) = target_and_parameter(&parsed, Position::new(2, 13))
             .expect("expected an inline positional context");
         assert_eq!(
             resolved,
@@ -4852,6 +4823,14 @@ a:
         ResolvedParameterContext::Keyword(key.to_string())
     }
 
+    fn parameter_value(target: &str, parameter: &str, partial: &str) -> CompletionContext {
+        CompletionContext::ParameterValue {
+            target: target.to_string(),
+            parameter: parameter.to_string(),
+            partial: partial.to_string(),
+        }
+    }
+
     #[test]
     fn test_key_colon() {
         assert_eq!(key_colon("lr: 1"), Some(2));
@@ -4874,45 +4853,40 @@ a:
             .target_at_position(after(content, 0, "m.Mo"))
             .unwrap();
         assert_eq!(target.target.value, "m.Model");
-        match completion(&parsed, content, after(content, 0, "m.Mo")) {
-            CompletionContext::TargetValue { partial } => assert_eq!(partial, "m.Mo"),
-            other => panic!("expected TargetValue, got {other:?}"),
-        }
+        assert_eq!(
+            completion(&parsed, content, after(content, 0, "m.Mo")),
+            CompletionContext::TargetValue {
+                partial: "m.Mo".to_string()
+            }
+        );
 
         for (key, value) in [("lr", "1"), ("wd", "22")] {
             let on_key = after(content, 0, &format!(", {}", &key[..1]));
             let on_value = after(content, 0, &format!("{key}: {}", &value[..1]));
             for position in [on_key, on_value] {
                 assert_eq!(
-                    parsed.target_for_parameter_line(position),
+                    target_and_parameter(&parsed, position),
                     Some(("m.Model".to_string(), keyword(key)))
                 );
                 assert!(parsed.target_at_position(position).is_none());
             }
-            match completion(&parsed, content, on_key) {
-                CompletionContext::ParameterKey { target, partial } => {
-                    assert_eq!(target, "m.Model");
-                    assert_eq!(partial, &key[..1]);
+            assert_eq!(
+                completion(&parsed, content, on_key),
+                CompletionContext::ParameterKey {
+                    target: "m.Model".to_string(),
+                    partial: key[..1].to_string(),
                 }
-                other => panic!("expected ParameterKey on {key}, got {other:?}"),
-            }
-            match completion(&parsed, content, on_value) {
-                CompletionContext::ParameterValue {
-                    parameter, partial, ..
-                } => {
-                    assert_eq!(parameter, key);
-                    assert_eq!(partial, &value[..1]);
-                }
-                other => panic!("expected ParameterValue on {key}, got {other:?}"),
-            }
+            );
+            assert_eq!(
+                completion(&parsed, content, on_value),
+                parameter_value("m.Model", key, &value[..1])
+            );
         }
 
-        match completion(&parsed, content, after(content, 0, "lr: ")) {
-            CompletionContext::ParameterValue {
-                parameter, partial, ..
-            } => assert_eq!((parameter.as_str(), partial.as_str()), ("lr", "")),
-            other => panic!("expected ParameterValue, got {other:?}"),
-        }
+        assert_eq!(
+            completion(&parsed, content, after(content, 0, "lr: ")),
+            parameter_value("m.Model", "lr", "")
+        );
     }
 
     #[test]
@@ -4934,7 +4908,7 @@ a:
         assert_eq!(inner.target.value, "m.Inner");
 
         assert_eq!(
-            parsed.target_for_parameter_line(after(content, 0, "chi")),
+            target_and_parameter(&parsed, after(content, 0, "chi")),
             Some(("m.Outer".to_string(), keyword("child")))
         );
     }
@@ -4944,11 +4918,11 @@ a:
         let content = "model: {_target_: m.Model,\n  lr: 1, wd: 2}\n";
         let parsed = YamlParser::parse(content).unwrap();
         assert_eq!(
-            parsed.target_for_parameter_line(after(content, 1, "lr:")),
+            target_and_parameter(&parsed, after(content, 1, "lr:")),
             Some(("m.Model".to_string(), keyword("lr")))
         );
         assert_eq!(
-            parsed.target_for_parameter_line(after(content, 1, "wd:")),
+            target_and_parameter(&parsed, after(content, 1, "wd:")),
             Some(("m.Model".to_string(), keyword("wd")))
         );
     }
@@ -4958,17 +4932,15 @@ a:
         let content = "model: {_target_: m.Model,\n  _args_: [1, 2], lr: 3}\n";
         let parsed = YamlParser::parse(content).unwrap();
         assert_eq!(
-            parsed.target_for_parameter_line(after(content, 1, "lr: 3")),
+            target_and_parameter(&parsed, after(content, 1, "lr: 3")),
             Some(("m.Model".to_string(), keyword("lr")))
         );
-        match completion(&parsed, content, after(content, 1, "lr: 3")) {
-            CompletionContext::ParameterValue {
-                parameter, partial, ..
-            } => assert_eq!((parameter.as_str(), partial.as_str()), ("lr", "3")),
-            other => panic!("expected ParameterValue, got {other:?}"),
-        }
         assert_eq!(
-            parsed.target_for_parameter_line(after(content, 1, "[1, ")),
+            completion(&parsed, content, after(content, 1, "lr: 3")),
+            parameter_value("m.Model", "lr", "3")
+        );
+        assert_eq!(
+            target_and_parameter(&parsed, after(content, 1, "[1, ")),
             Some(("m.Model".to_string(), positional(1, 2, &["lr"])))
         );
     }
@@ -4976,21 +4948,22 @@ a:
     /// `_partial_` on a line with a regular parameter must not hide it from
     /// signature help.
     #[test]
-    fn test_flow_mapping_hydra_keyword_shares_line_with_parameter() {
+    fn test_flow_mapping_instantiate_flag_shares_line_with_parameter() {
         let content = "model: {_target_: m.Model, _partial_: true, lr: 1}\n";
         let parsed = YamlParser::parse(content).unwrap();
         assert_eq!(
-            parsed.target_for_parameter_line(after(content, 0, "lr: ")),
+            target_and_parameter(&parsed, after(content, 0, "lr: ")),
             Some(("m.Model".to_string(), keyword("lr")))
         );
         let on_partial = after(content, 0, "_partial_: t");
-        assert!(parsed.target_for_parameter_line(on_partial).is_none());
-        match completion(&parsed, content, on_partial) {
-            CompletionContext::HydraKeywordValue { keyword, partial } => {
-                assert_eq!((keyword, partial.as_str()), (HydraKeyword::Partial, "t"));
+        assert!(target_and_parameter(&parsed, on_partial).is_none());
+        assert_eq!(
+            completion(&parsed, content, on_partial),
+            CompletionContext::InstantiateFlagValue {
+                flag: InstantiateFlag::Partial,
+                partial: "t".to_string(),
             }
-            other => panic!("expected HydraKeywordValue, got {other:?}"),
-        }
+        );
     }
 
     #[test]

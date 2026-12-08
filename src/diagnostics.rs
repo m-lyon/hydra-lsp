@@ -257,7 +257,6 @@ mod tests {
     use crate::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
     use crate::python::test_support::get_simple_test_dir;
     use crate::yaml::{CONVERT_KEY, ConvertMode, HydraParameter, YamlValue};
-    use std::collections::HashMap;
 
     // ==================== validate_parsed_content tests ====================
 
@@ -271,9 +270,7 @@ mod tests {
         ];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            line_entries: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let resources_dir = get_simple_test_dir();
@@ -362,9 +359,7 @@ mod tests {
                 vs,
                 false,
             )],
-            line_entries: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let (db, config) = test_env(Some(dir.path()));
@@ -393,9 +388,7 @@ mod tests {
         });
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: vec![target],
-            line_entries: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let resources_dir = get_simple_test_dir();
@@ -424,9 +417,7 @@ mod tests {
         )];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            line_entries: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let resources_dir = get_simple_test_dir();
@@ -496,9 +487,8 @@ mod tests {
         let targets = vec![hydra_object];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            line_entries: HashMap::new(),
             file_suppressions,
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let (db, config) = test_env(None);
@@ -522,9 +512,7 @@ mod tests {
         let targets = vec![hydra_object];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            line_entries: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let (db, config) = test_env(None);
