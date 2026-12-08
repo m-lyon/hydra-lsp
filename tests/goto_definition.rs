@@ -409,8 +409,8 @@ test:
         get_filepath_components(&class_location.uri, 1),
         "class_methods.py"
     );
-    // `class ModelFactory:` is on line 7 (1-based).
-    assert_eq!(class_location.range.start.line, 6);
+    // `class ModelFactory:` is on line 9 (1-based).
+    assert_eq!(class_location.range.start.line, 8);
 
     // Cursor on the last segment still resolves the full target (the method).
     let method_res = ctx.request::<request::GotoDefinition>(goto(45)).await;
@@ -464,8 +464,8 @@ test:
                     get_filepath_components(&location.uri, 1),
                     "class_methods.py"
                 );
-                // `class ModelFactory:` is on line 7 (1-based).
-                assert_eq!(location.range.start.line, 6, "line {line}");
+                // `class ModelFactory:` is on line 9 (1-based).
+                assert_eq!(location.range.start.line, 8, "line {line}");
             }
             other => panic!("Expected scalar location on line {line}, got {other:?}"),
         }

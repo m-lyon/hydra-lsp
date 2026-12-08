@@ -196,12 +196,16 @@ pub struct InstantiateOptions {
 
 impl InstantiateOptions {
     /// These options, overridden by the valid `_convert_` and `_recursive_` keys of `map`.
-    fn with_keys_of(self, map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>) -> Self {
+    fn with_keys_of(
+        self,
+        map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
+        scalars: &HashMap<usize, Scalar>,
+    ) -> Self {
         let value = |key| find_entry(map, key).map(|(_, value)| value);
         InstantiateOptions {
             convert: value(CONVERT_KEY).and_then(convert_value).or(self.convert),
             recursive: value(RECURSIVE_KEY)
-                .and_then(|value| value.data.as_bool())
+                .and_then(|value| bool_of(value, scalars))
                 .or(self.recursive),
         }
     }
@@ -1090,6 +1094,14 @@ fn scalar_of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) -> Option
     scalars.get(&node.span.start.index()).cloned()
 }
 
+/// The bool OmegaConf loads for `node`, which follows YAML 1.1: plain `yes` and `off` are bools.
+fn bool_of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) -> Option<bool> {
+    match scalar_of(node, scalars)?.config_value() {
+        ConfigScalar::Bool(value) => Some(value),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct YamlParser;
 
@@ -1466,14 +1478,14 @@ impl YamlParser {
     ) -> ConfigValue {
         if node.data.contains_mapping_key(TARGET_KEY) {
             let map = node.data.as_mapping().expect("Expected a mapping node");
-            let options = options.with_keys_of(map);
+            let options = options.with_keys_of(map, scalars);
             let (key_node, value_node) =
                 find_entry(map, TARGET_KEY).expect("Expected _target_ key");
             let Some(target_str) = value_node.data.as_str() else {
                 return ConfigValue::of(node, scalars);
             };
 
-            let bool_value = |node: &MarkedYamlOwned| node.data.as_bool();
+            let bool_value = |node: &MarkedYamlOwned| bool_of(node, scalars);
             let partial = Self::extract_keyword(map, PARTIAL_KEY, lines, bool_value, false);
             let recursive = Self::extract_keyword(map, RECURSIVE_KEY, lines, bool_value, false);
             let convert = Self::extract_keyword(
@@ -1521,7 +1533,7 @@ impl YamlParser {
                 other => other,
             }
         } else if let Some(map) = node.data.as_mapping() {
-            let options = options.with_keys_of(map);
+            let options = options.with_keys_of(map, scalars);
             let entries = map
                 .iter()
                 .filter_map(|(key, value)| {
@@ -3768,6 +3780,57 @@ model:
             .as_ref()
             .expect("recursive should be present");
         assert!(rec.invalid);
+    }
+
+    #[test]
+    fn test_partial_and_recursive_read_yaml_1_1_bools() {
+        for (text, expected) in [
+            ("yes", Some(true)),
+            ("On", Some(true)),
+            ("no", Some(false)),
+            ("OFF", Some(false)),
+            ("\"yes\"", None),
+            ("'off'", None),
+            ("y", None),
+        ] {
+            let content = format!(
+                "model:\n  _target_: myproject.Model\n  _partial_: {text}\n  _recursive_: {text}\n"
+            );
+            let parsed = YamlParser::parse(&content).unwrap();
+            let object = &parsed.hydra_objects[0];
+            for (keyword, hp) in [
+                ("_partial_", &object.partial),
+                ("_recursive_", &object.recursive),
+            ] {
+                let hp = hp.as_ref().unwrap();
+                let read = (!hp.invalid).then_some(hp.value);
+                assert_eq!(read, expected, "{keyword}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_yaml_1_1_recursive_is_inherited() {
+        let content = "\
+root:
+  _target_: pkg.A
+  _recursive_: off
+  b:
+    _target_: pkg.B
+  c:
+    _recursive_: yes
+    d:
+      _target_: pkg.D
+";
+        let entry = |target: &str, recursive| (target.to_string(), None, recursive);
+        assert_eq!(
+            instantiate_options(content),
+            [
+                entry("pkg.A", Some(false)),
+                entry("pkg.B", Some(false)),
+                entry("pkg.D", Some(true)),
+            ]
+        );
     }
 
     #[test]
