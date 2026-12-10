@@ -94,8 +94,12 @@ pub fn call_checks(
         let recursive = object.is_recursive(defaults);
 
         // Hydra passes `_args_` before the keywords.
-        let (positional, keywords): (Vec<usize>, Vec<usize>) =
+        let (positional, mut keywords): (Vec<usize>, Vec<usize>) =
             (0..object.parameters.len()).partition(|&i| object.parameters[i].is_positional());
+        // A partial node leaves a MISSING keyword unbound.
+        if object.is_partial() {
+            keywords.retain(|&i| !object.parameters[i].is_missing());
+        }
         let order: Vec<usize> = positional.into_iter().chain(keywords).collect();
         let built_type = |child: usize| built[child];
         let args: Vec<_> = order
@@ -428,6 +432,42 @@ unresolved_child:
                 "shapes.train:28 model: Model <- Point",
                 "nowhere.Model: unchecked",
             ]
+        );
+    }
+
+    /// Hydra leaves a MISSING keyword of a partial node unbound, so the partial still needs
+    /// it. Anywhere else, `???` stands for a value of any type.
+    #[test]
+    fn partial_leaves_missing_keywords_unbound() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+unbound:
+  _target_: shapes.build
+  factory:
+    _target_: shapes.make_model
+    _partial_: true
+    width: ???
+bound:
+  _target_: shapes.build
+  factory:
+    _target_: shapes.make_model
+    _partial_: true
+    width: 3
+not_partial:
+  _target_: shapes.train
+  model:
+    _target_: shapes.Model
+    width: ???
+  lr: ???
+positional:
+  _target_: shapes.make_model
+  _partial_: true
+  _args_: [???]
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            ["shapes.build:3 factory: () -> Model <- partial[(width: int) -> Model]"]
         );
     }
 
