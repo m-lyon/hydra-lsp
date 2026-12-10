@@ -304,3 +304,49 @@ test:
         panic!("Expected hover response but got None");
     }
 }
+
+/// Two targets on one line each answer for their own value.
+#[tokio::test]
+async fn test_hover_on_flow_mapping_targets_on_one_line() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+test: {loader: {_target_: my_module.DataLoader}, model: {_target_: my_module.create_model}}
+"#;
+    ctx.open_document("test.yaml", content.to_string()).await;
+    let line = content.lines().nth(1).unwrap();
+
+    for (needle, expected) in [
+        ("my_module.Data", "DataLoader"),
+        ("my_module.create", "create_model"),
+    ] {
+        let character = (line.find(needle).unwrap() + needle.len()) as u32;
+        let res = ctx
+            .request::<request::HoverRequest>(HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    position: Position { line: 1, character },
+                    text_document: TextDocumentIdentifier {
+                        uri: ctx.doc_uri("test.yaml"),
+                    },
+                },
+                work_done_progress_params: WorkDoneProgressParams {
+                    work_done_token: None,
+                },
+            })
+            .await;
+
+        let Some(Hover {
+            contents: HoverContents::Markup(markup),
+            ..
+        }) = res
+        else {
+            panic!("expected markup hover on {needle:?}, got {res:?}");
+        };
+        assert!(
+            markup.value.contains(expected),
+            "hover on {needle:?} should describe {expected}, got: {}",
+            markup.value
+        );
+    }
+}
