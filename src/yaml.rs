@@ -129,9 +129,7 @@ pub const HYDRA_KEYWORDS: &[&str] = &[
     CONVERT_KEY,
 ];
 
-/// A Hydra keyword that sets how a node is instantiated: `_partial_`,
-/// `_recursive_` or `_convert_`. It is not an argument of the target, so it
-/// never takes part in signature help.
+/// A Hydra keyword that sets how a node is instantiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InstantiateFlag {
     Partial,
@@ -530,8 +528,7 @@ impl HydraObject {
         ]
     }
 
-    /// The given instantiate flag when present on this node, with its value
-    /// dropped.
+    /// The given instantiate flag when present on this node, with its value dropped.
     pub fn instantiate_flag(&self, flag: InstantiateFlag) -> Option<HydraParameter<()>> {
         match flag {
             InstantiateFlag::Partial => self.partial.as_ref().map(HydraParameter::without_value),
@@ -609,10 +606,6 @@ pub(crate) fn cp_to_utf16_col(lines: &[&str], line0: u32, cp_col: u32) -> u32 {
 
 /// The byte offset of the `:` that ends the mapping key at the start of
 /// `text`, or `None` while the key is still being written.
-///
-/// A quoted key ends at its closing quote. A plain key ends at the first `:`
-/// followed by a space, a flow indicator or the end of `text`, as in YAML, so
-/// `a:b: 1` has the key `a:b`.
 fn key_colon(text: &str) -> Option<usize> {
     let mut chars = text.char_indices().peekable();
     if let Some(&(_, quote @ ('"' | '\''))) = chars.peek() {
@@ -647,9 +640,7 @@ fn key_colon(text: &str) -> Option<usize> {
 }
 
 impl ParsedContent {
-    /// The entry under the cursor: the one on its line with the largest
-    /// `start` at or before it. A cursor before every entry, such as in the
-    /// indentation, gets the line's first entry.
+    /// The entry under the cursor position.
     fn entry_at(&self, position: Position) -> Option<&LineEntry> {
         let entries = self.line_entries.get(&position.line)?;
         entries
@@ -1137,9 +1128,6 @@ impl YamlParser {
             Self::add_line_entries(hydra_obj, target_idx, &mut line_entries);
         }
         for entries in line_entries.values_mut() {
-            // A nested `_target_` can start where its parent's positional
-            // argument does, as in `- _target_: pkg.A` under `_args_`. The
-            // nested object comes later in `hydra_objects`, so it wins the lookup.
             entries.sort_by_key(|entry| (entry.start, entry.object_index));
         }
 
@@ -1258,9 +1246,9 @@ impl YamlParser {
     /// This is necessary because saphyr's MarkedYamlOwned does not preserve comments, so we need to
     /// map line numbers back to the original content to find any inline suppression comments.
     ///
-    /// A comment applies to every target and parameter that starts on its
-    /// line, so one comment after a flow mapping such as
-    /// `{_target_: pkg.A, lr: 1}` covers all of its entries.
+    /// A comment applies to every target and parameter that starts on its line, so one
+    /// comment after a flow mapping such as `{_target_: pkg.A, lr: 1}` covers all of
+    /// its entries.
     fn attach_suppressions(content: &str, hydra_objects: &mut [HydraObject]) {
         let entry_lines: HashSet<u32> = hydra_objects
             .iter()
