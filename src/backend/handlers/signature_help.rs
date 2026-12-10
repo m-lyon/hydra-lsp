@@ -21,7 +21,10 @@ impl HydraLspBackend {
         let Ok(content) = parsed.result() else {
             return Ok(None);
         };
-        let Some((hydra_object, param_context)) = content.parameter_at(position) else {
+        let Some((hydra_object, param_context)) = content
+            .parameter_at(position)
+            .filter(|(object, _)| !object.has_missing_target())
+        else {
             return Ok(None);
         };
 
