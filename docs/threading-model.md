@@ -162,7 +162,7 @@ It runs on a snapshot on the latency pool — not the worker pool, because highl
 
 Running it inline under `s.db.lock()` is the obvious alternative and was how it started. The `semantic_tokens` query depends on `parsed_yaml`, so the first request after an edit pays a full YAML parse; holding the lock across that blocks the next `did_change` write, which is what every other handler waits behind.
 
-Since #118 the query also reads `target_shape` for each `_target_`, so a target that is not yet resolved makes the request read and parse Python, as signature help does. In practice the diagnostics pass has usually resolved the same targets first, so this cold case is rare. If measurements show token requests waiting on cold resolution, the next step is to return fallback tokens at once and send `workspace/semanticTokens/refresh` when resolution finishes.
+The query also reads `target_shape` for each `_target_`, so a target that is not yet resolved makes the request read and parse Python, as signature help does. In practice the diagnostics pass has usually resolved the same targets first, so this cold case is rare. If measurements show token requests waiting on cold resolution, the next step is to return fallback tokens at once and send `workspace/semanticTokens/refresh` when resolution finishes.
 
 A request superseded mid-flight returns `ContentModified` rather than `Ok(None)`, because `Ok(None)` would blank the client's highlighting until some later edit happened to produce a clean round.
 

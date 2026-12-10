@@ -177,7 +177,6 @@ pub enum DefinitionInfo {
     Method(MethodInfo),
 }
 
-/// What a resolved `_target_` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetSymbolKind {
     Class,
@@ -185,8 +184,7 @@ pub enum TargetSymbolKind {
     Method,
 }
 
-/// How a resolved `_target_` splits into its module path and the symbol it
-/// names, for semantic tokens.
+/// How a resolved `_target_` splits into its module path and the symbol it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TargetShape {
     /// Number of dotted segments that form the module path.

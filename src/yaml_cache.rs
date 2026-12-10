@@ -107,12 +107,6 @@ pub fn parsed_yaml(db: &dyn salsa::Database, input: DocumentInput) -> ParsedYaml
 }
 
 /// Cached semantic-token list for a document.
-///
-/// Derives the token list from `parsed_yaml` — so it is automatically
-/// invalidated whenever the document text changes — and colours each
-/// `_target_` from its resolved [`target_shape`], which re-runs it only when a
-/// Python edit changes a shape. On the warm path this is a single salsa hit
-/// that returns the cached `Vec` without re-tokenising.
 #[salsa::tracked(lru = 256)]
 pub fn semantic_tokens(
     db: &dyn ty_python_semantic::Db,

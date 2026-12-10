@@ -65,9 +65,6 @@ fn resolve_attribute_chain<'db>(
         let attribute = cached_attr.get()?;
         let value = attribute.info.value.as_str();
 
-        // The value could be a simple name or a dotted path. A simple name is
-        // looked up in the file of the class that defines the attribute, which
-        // for an inherited attribute is the parent's file.
         if let Some((module_path, class_name)) = split_target(value) {
             current_file = resolver.resolve_module_file(module_path)?;
             current_class = class_name.to_string();
