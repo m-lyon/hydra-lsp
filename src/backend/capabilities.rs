@@ -189,10 +189,8 @@ pub(crate) struct ClientFeatures {
 impl ClientFeatures {
     /// Read the client capabilities the server branches on.
     pub(crate) fn from_capabilities(capabilities: &ClientCapabilities) -> Self {
-        let watched_files_caps = capabilities
-            .workspace
-            .as_ref()
-            .and_then(|w| w.did_change_watched_files.as_ref());
+        let workspace = capabilities.workspace.as_ref();
+        let watched_files_caps = workspace.and_then(|w| w.did_change_watched_files.as_ref());
         Self {
             negotiated: NegotiatedFeatures {
                 // Pull diagnostics: does the client issue `textDocument/diagnostic`?
@@ -206,15 +204,11 @@ impl ClientFeatures {
                     .unwrap_or(false),
                 // Refresh: can we nudge the client to re-pull with
                 // `workspace/diagnostic/refresh`?
-                diagnostic_refresh: capabilities
-                    .workspace
-                    .as_ref()
+                diagnostic_refresh: workspace
                     .and_then(|w| w.diagnostic.as_ref())
                     .and_then(|d| d.refresh_support)
                     .unwrap_or(false),
-                semantic_tokens_refresh: capabilities
-                    .workspace
-                    .as_ref()
+                semantic_tokens_refresh: workspace
                     .and_then(|w| w.semantic_tokens.as_ref())
                     .and_then(|s| s.refresh_support)
                     .unwrap_or(false),
@@ -223,6 +217,14 @@ impl ClientFeatures {
                 .and_then(|d| d.relative_pattern_support)
                 .unwrap_or(false),
         }
+    }
+
+    /// Turn off each refresh whose feature the user switched off, so the
+    /// server never advertises a refresh that it will not send.
+    pub(crate) fn gated_by(mut self, toggles: FeatureToggles) -> Self {
+        self.negotiated.diagnostic_refresh &= toggles.diagnostics;
+        self.negotiated.semantic_tokens_refresh &= toggles.semantic_tokens;
+        self
     }
 }
 
@@ -234,7 +236,8 @@ type FeatureGate = (&'static str, fn(&NegotiatedFeatures) -> bool);
 /// advertised when the matching behaviour really is switched on.
 ///
 /// Every name here is only sent to a client that advertised the capability it
-/// depends on:
+/// depends on. The two refresh names are also absent when the user switched
+/// off the feature they refresh (see [`ClientFeatures::gated_by`]):
 ///
 /// - `pullDiagnostics` — we answer `textDocument/diagnostic`, returning
 ///   unchanged reports via result IDs. Absent when the client did not advertise

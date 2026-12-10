@@ -177,9 +177,7 @@ fn test_supported_settings_are_read_by_the_server() {
 async fn test_initialize_advertises_negotiated_features() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     // Every optional client capability advertised.
-    let result = ctx
-        .initialize_with_capabilities(true, true, true, true)
-        .await;
+    let result = ctx.initialize_with_capabilities(all_negotiated()).await;
 
     let hydrust = hydrust_block(&result);
     assert_eq!(
@@ -194,7 +192,7 @@ async fn test_initialize_advertises_no_features_for_a_bare_client() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     // A client advertising none of the optional capabilities.
     let result = ctx
-        .initialize_with_capabilities(false, false, false, false)
+        .initialize_with_capabilities(NegotiatedFeatures::default())
         .await;
 
     let hydrust = hydrust_block(&result);
@@ -212,12 +210,42 @@ async fn test_initialize_advertises_partial_features() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     // Pull diagnostics only: no watchers, and no way to ask for a re-pull.
     let result = ctx
-        .initialize_with_capabilities(false, true, false, false)
+        .initialize_with_capabilities(NegotiatedFeatures {
+            pull_diagnostics: true,
+            ..NegotiatedFeatures::default()
+        })
         .await;
 
     assert_eq!(
         hydrust_block(&result)["features"],
         serde_json::json!(["pullDiagnostics"])
+    );
+}
+
+/// The features advertised to a client that supports everything, when the
+/// user sets `settings`.
+async fn features_with_settings(settings: serde_json::Value) -> serde_json::Value {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    let result = ctx.initialize_with(all_negotiated(), Some(settings)).await;
+    hydrust_block(&result)["features"].clone()
+}
+
+/// A refresh name is not advertised when the user switched off the feature it
+/// refreshes, because the server would never send that refresh.
+#[tokio::test]
+async fn test_refresh_features_are_gated_on_their_toggles() {
+    assert_eq!(
+        features_with_settings(serde_json::json!({ "enableSemanticTokens": false })).await,
+        serde_json::json!(["pullDiagnostics", "watchedFiles", "diagnosticRefresh"])
+    );
+    assert_eq!(
+        features_with_settings(serde_json::json!({ "enableDiagnostics": false })).await,
+        serde_json::json!(["pullDiagnostics", "watchedFiles", "semanticTokensRefresh"])
+    );
+    assert_eq!(
+        features_with_settings(serde_json::json!({ "enableHover": false })).await,
+        serde_json::to_value(HydrustCapabilities::new(all_negotiated())).unwrap()["features"],
+        "a toggle that no refresh depends on changes nothing"
     );
 }
 
@@ -232,8 +260,11 @@ async fn watched_py_change_sends_tokens_refresh(semantic_tokens_refresh: bool) -
     use tower_lsp::lsp_types::*;
 
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize_with_capabilities(false, false, false, semantic_tokens_refresh)
-        .await;
+    ctx.initialize_with_capabilities(NegotiatedFeatures {
+        semantic_tokens_refresh,
+        ..NegotiatedFeatures::default()
+    })
+    .await;
     ctx.open_document(
         "config.yaml",
         "# @hydra\nmodel:\n  _target_: my_module.DataLoader\n".to_string(),

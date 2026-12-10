@@ -457,10 +457,6 @@ impl LanguageServer for HydraLspBackend {
             .and_then(|root_uri| root_uri.to_file_path().ok())
             .map(|path| path.to_string_lossy().to_string());
 
-        let client = ClientFeatures::from_capabilities(&params.capabilities);
-        // `set` cannot fail: `initialize` is the sole writer, once.
-        let _ = self.client_features.set(client);
-
         self.outbox.log(
             MessageType::INFO,
             format!(
@@ -470,6 +466,12 @@ impl LanguageServer for HydraLspBackend {
         );
 
         let num_threads = self.apply_settings(params.initialization_options.as_ref());
+        // Read after the settings, so that a switched-off feature is never
+        // advertised as refreshable.
+        let client = ClientFeatures::from_capabilities(&params.capabilities)
+            .gated_by(self.settings.read().features);
+        // `set` cannot fail: `initialize` is the sole writer, once.
+        let _ = self.client_features.set(client);
         self.build_pools(num_threads)?;
 
         let interpreter_path = self.settings.read().python_interpreter.clone();
@@ -657,12 +659,11 @@ impl LanguageServer for HydraLspBackend {
         if synced == 0 {
             return;
         }
-        let features = self.settings.read().features;
         let negotiated = self.negotiated();
-        if features.semantic_tokens && negotiated.semantic_tokens_refresh {
+        if negotiated.semantic_tokens_refresh {
             self.outbox.semantic_tokens_refresh();
         }
-        if !features.diagnostics {
+        if !self.settings.read().features.diagnostics {
             return;
         }
 

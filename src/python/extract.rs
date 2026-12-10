@@ -143,15 +143,24 @@ pub(super) fn extract_method_info(
     })
 }
 
+/// What a class body says about one of its attributes.
+pub(super) enum ClassAttribute {
+    /// The class does not define the attribute, so its parents may.
+    Absent,
+    /// The class defines the attribute, but it cannot resolve. It still
+    /// shadows any parent's attribute of the same name.
+    Unresolvable,
+    Found(ClassAttributeInfo),
+}
+
 /// Extract class attribute from source code via salsa-cached parsing.
-/// `Some(None)` when the class defines the attribute but it cannot resolve.
 pub(super) fn extract_class_attribute(
     db: &dyn ruff_db::Db,
     file: File,
     class_name: &str,
     attribute_name: &str,
     python_version: PythonVersion,
-) -> Option<Option<ClassAttributeInfo>> {
+) -> ClassAttribute {
     let parsed = parsed_python_module(db, file, python_version);
 
     let mut visitor = ClassAttributeExtractor {
@@ -171,10 +180,12 @@ pub(super) fn extract_class_attribute(
         };
         counter.visit_body(parsed.suite());
         if counter.count > 1 {
-            return Some(None);
+            return ClassAttribute::Unresolvable;
         }
     }
-    visitor.result.map(Some)
+    visitor
+        .result
+        .map_or(ClassAttribute::Absent, ClassAttribute::Found)
 }
 
 /// Counts the classes named `name` anywhere in a module.

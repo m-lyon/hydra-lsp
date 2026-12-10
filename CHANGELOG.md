@@ -7,6 +7,7 @@
 - A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves, as does a method on it (`pkg.Outer.Inner.build`) and one inherited from a parent class (`pkg.Child.Inner`). Hover, go-to-definition, signature help and diagnostics all use the nested class. A nested class whose name another class in the same file also uses stays unresolved.
 - A `Class.attr` target where `attr = SomeClass` is assigned in the class body now resolves to `SomeClass`. Before, this worked only with a longer chain such as `Class.attr.method`.
 - After a watched Python file changes, the server sends `workspace/semanticTokens/refresh` to a client that supports it, and advertises this as the `semanticTokensRefresh` feature.
+- The `diagnosticRefresh` feature is no longer advertised when `enableDiagnostics` is off, because the server does not send that refresh then. In the same way, `semanticTokensRefresh` is absent when `enableSemanticTokens` is off.
 - Fix: Hover, go-to-definition, signature help and completion now find the entry under the cursor in a flow mapping with several entries on one line, such as `{_target_: pkg.Model, lr: 1}`. Before, every lookup on that line answered for only one of its entries.
 - Fix: A `# hydrust: ignore[...]` comment now applies to every `_target_` and parameter that starts on its line, not only to one of them.
 - Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.

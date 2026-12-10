@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fmt;
 use tower_lsp::lsp_types::{Position, Range};
 
-use crate::python::cache::{TargetShape, TargetSymbolKind};
+use crate::python::model::{TargetShape, TargetSymbolKind};
 use crate::rules::DiagnosticRule;
 
 mod comments;

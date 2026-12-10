@@ -177,6 +177,23 @@ pub enum DefinitionInfo {
     Method(MethodInfo),
 }
 
+/// What a resolved `_target_` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetSymbolKind {
+    Class,
+    Function,
+    Method,
+}
+
+/// How a resolved `_target_` splits into its module path and the symbol it
+/// names, for semantic tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetShape {
+    /// Number of dotted segments that form the module path.
+    pub module_segments: usize,
+    pub kind: TargetSymbolKind,
+}
+
 /// Why a `_target_` string could not be resolved to a Python definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {

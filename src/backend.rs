@@ -124,7 +124,10 @@ impl HydraLspBackend {
     ///   the client does not need to configure any.
     /// - `diagnostic_refresh`: nudge the client to re-pull with
     ///   `workspace/diagnostic/refresh` instead of re-publishing each open
-    ///   document ourselves.
+    ///   document ourselves. Off when the user switched off diagnostics.
+    /// - `semantic_tokens_refresh`: ask the client to re-request tokens with
+    ///   `workspace/semanticTokens/refresh` after a watched Python file
+    ///   changes. Off when the user switched off semantic tokens.
     fn negotiated(&self) -> NegotiatedFeatures {
         self.client_features().negotiated
     }
