@@ -1,6 +1,8 @@
 """Test module for classmethod and staticmethod support."""
 
+import abc
 import builtins
+from abc import abstractclassmethod, abstractstaticmethod
 from types import SimpleNamespace
 
 
@@ -135,3 +137,17 @@ class QualifiedFactory:
 
     @other.staticmethod
     def custom(self, value): ...
+
+
+class AbstractFactory(abc.ABC):
+    @abc.abstractstaticmethod
+    def make(value): ...
+
+    @abc.abstractclassmethod
+    def from_config(cls, cfg): ...
+
+    @abstractstaticmethod
+    def make_bare(value): ...
+
+    @abstractclassmethod
+    def from_config_bare(cls, cfg): ...

@@ -617,4 +617,22 @@ mod tests {
         });
         assert_eq!(def.implicit_param(), None);
     }
+
+    #[test]
+    fn test_implicit_param_abstractclassmethod() {
+        use crate::python::extract::extract_method_info;
+        use crate::python::test_support::{get_simple_test_dir, system_file, test_db};
+
+        let path = get_simple_test_dir().join("class_methods.py");
+        let db = test_db();
+        let method = extract_method_info(
+            &db,
+            system_file(&db, &path),
+            "AbstractFactory",
+            "from_config",
+            ruff_python_ast::PythonVersion::latest_ty(),
+        )
+        .unwrap();
+        assert_eq!(DefinitionInfo::Method(method).implicit_param(), Some("cls"));
+    }
 }
