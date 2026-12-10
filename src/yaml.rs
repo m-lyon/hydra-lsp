@@ -26,9 +26,9 @@ pub use model::{
 };
 pub use parse::parse;
 pub(crate) use position::{target_segments, utf16_len};
-pub use scalar::ConfigScalar;
 #[cfg(test)]
 pub(crate) use scalar::Scalar;
+pub use scalar::{ConfigScalar, MISSING};
 
 /// Helpers shared by the yaml tests.
 #[cfg(test)]

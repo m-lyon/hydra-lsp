@@ -1,7 +1,7 @@
 //! Parsing a Hydra YAML document into its objects and parameters.
 
 use hashlink::LinkedHashMap;
-use saphyr::MarkedYamlOwned;
+use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use std::collections::{HashMap, HashSet};
 
 use super::comments::{HeaderDirectives, header_directives, inline_suppressions};
@@ -9,10 +9,10 @@ use super::keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, HYDRA_KEYWORDS, InstantiateFlag, InstantiateOptions,
     PARTIAL_KEY, RECURSIVE_KEY, TARGET_KEY,
 };
-use super::load::{bool_of, find_entry, load_documents};
+use super::load::{bool_of, find_entry, load_documents, scalar_of};
 use super::model::{
     ArgKind, ConfigValue, EntryKind, HydraObject, HydraParameter, InlineArgsText, LineEntry,
-    Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,
+    MissingValue, Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,
 };
 use super::position::{
     cp_to_utf16_col, entry_span, marker_to_line0, node_lsp_range, node_range, utf16_len,
@@ -130,7 +130,13 @@ fn attach_suppressions(content: &str, hydra_objects: &mut [HydraObject]) {
     let entry_lines: HashSet<u32> = hydra_objects
         .iter()
         .flat_map(|object| {
-            std::iter::once(object.target.line).chain(object.parameters.iter().map(|p| p.line))
+            let missing_lines = object
+                .parameters
+                .iter()
+                .flat_map(|p| p.missing_values.iter().map(|m| m.range.start.line));
+            std::iter::once(object.target.line)
+                .chain(object.parameters.iter().map(|p| p.line))
+                .chain(missing_lines)
         })
         .collect();
     let rules_by_line: HashMap<u32, HashSet<DiagnosticRule>> = content
@@ -153,6 +159,11 @@ fn attach_suppressions(content: &str, hydra_objects: &mut [HydraObject]) {
         for param in &mut object.parameters {
             if let Some(rules) = rules_by_line.get(&param.line) {
                 param.suppressed_rules.extend(rules);
+            }
+            for missing in &mut param.missing_values {
+                missing.suppressed = rules_by_line
+                    .get(&missing.range.start.line)
+                    .is_some_and(|rules| rules.contains(&DiagnosticRule::MissingValue));
             }
         }
     }
@@ -296,6 +307,7 @@ fn extract_args_keyword(
                 line: value_range.start.line,
                 value_range,
                 suppressed_rules: HashSet::new(),
+                missing_values: missing_values(item, lines, scalars, line),
             }
         })
         .collect();
@@ -466,11 +478,68 @@ fn extract_parameters(
             line: span.line,
             value_range: node_lsp_range(val_node, lines, span.line),
             suppressed_rules: HashSet::new(),
+            missing_values: missing_values(val_node, lines, scalars, span.line),
         });
     }
 
     parameters.extend(positional);
     (parameters, args)
+}
+
+/// The OmegaConf MISSING values (`???`) in `node`, an argument's value, and in the lists and
+/// mappings in it. A `_target_` mapping is not searched: it is a node, which reports its own.
+fn missing_values(
+    node: &MarkedYamlOwned,
+    lines: &[&str],
+    scalars: &HashMap<usize, Scalar>,
+    enclosing_line: u32,
+) -> Vec<MissingValue> {
+    let mut found = Vec::new();
+    collect_missing_values(
+        node,
+        lines,
+        scalars,
+        enclosing_line,
+        String::new(),
+        &mut found,
+    );
+    found
+}
+
+fn collect_missing_values(
+    node: &MarkedYamlOwned,
+    lines: &[&str],
+    scalars: &HashMap<usize, Scalar>,
+    enclosing_line: u32,
+    path: String,
+    found: &mut Vec<MissingValue>,
+) {
+    match &node.data {
+        YamlDataOwned::Sequence(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let path = format!("{path}[{index}]");
+                collect_missing_values(item, lines, scalars, enclosing_line, path, found);
+            }
+        }
+        YamlDataOwned::Mapping(map) if !node.data.contains_mapping_key(TARGET_KEY) => {
+            for (key, value) in map {
+                let Some(name) = key.data.as_str() else {
+                    continue;
+                };
+                let path = format!("{path}.{name}");
+                collect_missing_values(value, lines, scalars, enclosing_line, path, found);
+            }
+        }
+        _ => {
+            if scalar_of(node, scalars).is_some_and(|scalar| scalar.is_missing()) {
+                found.push(MissingValue {
+                    path,
+                    range: node_lsp_range(node, lines, enclosing_line),
+                    suppressed: false,
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Added the `missing-value` diagnostic, a hint for OmegaConf's MISSING marker (`???`) in a `_target_`, an argument, or a list or mapping inside an argument, which an override must supply. A `_target_: ???` is no longer reported as an invalid `_target_` format, and the node's arguments are not checked. A `???` keyword argument of a `_partial_: true` node is not reported, as Hydra skips it. Turn the rule off with `--disable-rule missing-value`, `disabledRules`, or `# hydrust: ignore[missing-value]`.
 - Fix: semantic tokens for a `_target_` now take the symbol kind from the Python definition the target resolves to, instead of guessing it from the spelling.
 - Added the `method` semantic token type to the legend.
 - A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves.

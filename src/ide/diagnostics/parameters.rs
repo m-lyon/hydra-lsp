@@ -874,6 +874,7 @@ mod tests {
                     line: 2,
                     value_range: Default::default(),
                     suppressed_rules: HashSet::new(),
+                    missing_values: Vec::new(),
                 },
             ],
             0,

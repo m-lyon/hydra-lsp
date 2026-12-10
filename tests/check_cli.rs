@@ -432,6 +432,54 @@ fn test_clean_run_exits_zero() {
     );
 }
 
+#[test]
+fn test_missing_values_are_hints_that_can_be_disabled() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("my_module.py"),
+        "def f(a: int) -> None: ...\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("config.yaml"),
+        "m:\n  _target_: ???\n  a: 1\nn:\n  _target_: my_module.f\n  a: ???\n",
+    )
+    .unwrap();
+
+    let result = check_in(dir.path(), &["config.yaml", "--output-format", "compact"]);
+    assert_eq!(
+        result.code, 0,
+        "hints do not fail the check, got: {}",
+        result.stdout
+    );
+    assert_eq!(
+        result.stdout.lines().collect::<Vec<_>>(),
+        [
+            "config.yaml:2:13: hint: [missing-value] '_target_' is MISSING ('???'); an \
+             override must supply it. hydrust does not check the arguments of this node",
+            "config.yaml:6:6: hint: [missing-value] 'a' is MISSING ('???'); an override must \
+             supply it before 'instantiate'",
+        ]
+    );
+
+    let result = check_in(
+        dir.path(),
+        &[
+            "config.yaml",
+            "--disable-rule",
+            "missing-value",
+            "--output-format",
+            "compact",
+        ],
+    );
+    assert_eq!(result.code, 0, "got: {}", result.stdout);
+    assert!(
+        result.stdout.contains("OK - no issues found"),
+        "got: {}",
+        result.stdout
+    );
+}
+
 /// A `_target_` that only resolves when the workspace root is the directory
 /// holding `my_module.py`.
 const MODULE_CONFIG: &str = "model:\n  _target_: my_module.Thing\n  size: 4\n";

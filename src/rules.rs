@@ -54,6 +54,7 @@ diagnostic_rules! {
     PositionalOnlyParameter => "positional-only-parameter",
     YamlSyntaxError => "yaml-syntax-error",
     InvalidArgumentType => "invalid-argument-type",
+    MissingValue => "missing-value",
 }
 
 impl fmt::Display for DiagnosticRule {

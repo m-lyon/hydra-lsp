@@ -62,7 +62,8 @@ fn test_capability_block_shape_with_all_features() {
                 "too-many-positional-arguments",
                 "positional-only-parameter",
                 "yaml-syntax-error",
-                "invalid-argument-type"
+                "invalid-argument-type",
+                "missing-value"
             ],
             "features": [
                 "pullDiagnostics",

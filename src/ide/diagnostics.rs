@@ -2,6 +2,7 @@
 
 mod argument_types;
 mod hydra_keywords;
+mod missing_values;
 mod parameters;
 pub(crate) mod report;
 mod target;
@@ -17,6 +18,7 @@ use crate::yaml::document::{DocumentInput, parsed_yaml};
 use crate::yaml::{InstantiateDefaults, ParsedContent};
 use argument_types::argument_type_diagnostics;
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
+use missing_values::missing_value_diagnostics;
 use parameters::validate_parameters;
 pub use parameters::{matching_overloads, narrow_overloads};
 use target::validate_target;
@@ -155,6 +157,7 @@ pub(crate) fn validate_parsed_content(
         }
 
         diagnostics.extend(validate_hydra_keywords(target, &suppressions));
+        diagnostics.extend(missing_value_diagnostics(target, &suppressions));
     }
 
     // Sort all diagnostics by position for consistent ordering. The sort is
@@ -237,6 +240,7 @@ mod test_support {
             line,
             value_range: Default::default(),
             suppressed_rules: HashSet::new(),
+            missing_values: Vec::new(),
         }
     }
 
@@ -476,6 +480,48 @@ mod tests {
                 "4: Invalid value for 'name' of 'ClassWithInit.__init__': expected 'str', \
                  found 'Literal[1]'"
             ]
+        );
+    }
+
+    /// `???` is only a `missing-value` hint: a MISSING `_target_` is not resolved or its
+    /// arguments checked, and a MISSING argument has a type any parameter accepts.
+    #[test]
+    fn test_missing_values() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("mod.py"),
+            "def f(a: int, b: list[int]) -> None: ...\n",
+        )
+        .unwrap();
+        let (db, config) = test_env(Some(dir.path()));
+        let diagnose = |yaml: &str| {
+            let input = DocumentInput::new(&db, format!("# hydrust: convert[all]\n{yaml}"), 0);
+            let diagnostics = validate_document(
+                &db,
+                input,
+                &HashSet::new(),
+                InstantiateDefaults::default(),
+                config,
+            )
+            .expect("the YAML parses");
+            diagnostics
+                .iter()
+                .zip(codes(&diagnostics))
+                .map(|(d, code)| format!("{}: {code}", d.range.start.line))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            diagnose("m:\n  _target_: ???\n  a: x\n  unknown: 1\n"),
+            ["2: missing-value"]
+        );
+        assert_eq!(
+            diagnose("m:\n  _target_: mod.f\n  a: ???\n  b: [1, ???]\n"),
+            ["3: missing-value", "4: missing-value"]
+        );
+        assert_eq!(
+            diagnose("m:\n  _target_: mod.f\n  _partial_: true\n  a: ???\n"),
+            Vec::<String>::new()
         );
     }
 

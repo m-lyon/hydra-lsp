@@ -17,6 +17,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Missing required parameters
   - Positional-only parameters passed by name instead of through `_args_`
   - Basic `_target_` format validation
+  - OmegaConf MISSING values (`???`) that an override must supply, as hints
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
   - Class, function and method names
