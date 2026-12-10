@@ -97,8 +97,8 @@ pub(super) fn validate_instantiate_directives(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostics::test_support::build_hydra_object;
-    use crate::yaml::YamlParser;
+    use crate::ide::diagnostics::test_support::build_hydra_object;
+    use crate::yaml::parse;
 
     #[test]
     fn test_invalid_instantiate_directives_are_reported() {
@@ -108,7 +108,7 @@ mod tests {
 a:
   _target_: pkg.A
 ";
-        let parsed_content = YamlParser::parse(content).unwrap();
+        let parsed_content = parse(content).unwrap();
         let invalid: Vec<_> = validate_instantiate_directives(
             &parsed_content.instantiate_directives,
             &parsed_content.file_suppressions,
@@ -141,7 +141,7 @@ a:
         );
 
         let suppressed = format!("# hydrust: ignore[invalid-hydra-parameter]\n{content}");
-        let parsed_content = YamlParser::parse(&suppressed).unwrap();
+        let parsed_content = parse(&suppressed).unwrap();
         assert!(
             validate_instantiate_directives(
                 &parsed_content.instantiate_directives,

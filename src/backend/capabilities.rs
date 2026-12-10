@@ -6,8 +6,9 @@ use tower_lsp::lsp_types::*;
 
 use super::HydraLspBackend;
 use super::pools::clamp_num_threads;
+use crate::ide::semantic_tokens::SEMANTIC_TOKEN_LEGEND;
 use crate::rules::DiagnosticRule;
-use crate::yaml::{InstantiateDefaults, SEMANTIC_TOKEN_LEGEND};
+use crate::yaml::InstantiateDefaults;
 
 /// Declare the per-capability feature toggles once, as
 /// `field => "settingKey", "logName"` triples.
@@ -168,6 +169,9 @@ pub struct NegotiatedFeatures {
     /// The client accepts `workspace/diagnostic/refresh`, so we can ask it to
     /// re-pull after a watched Python file changes.
     pub diagnostic_refresh: bool,
+    /// The client accepts `workspace/semanticTokens/refresh`, so we can ask it
+    /// to re-request tokens after a watched Python file changes.
+    pub semantic_tokens_refresh: bool,
 }
 
 /// What the client said it can do, read once from its `initialize`
@@ -186,10 +190,8 @@ pub(crate) struct ClientFeatures {
 impl ClientFeatures {
     /// Read the client capabilities the server branches on.
     pub(crate) fn from_capabilities(capabilities: &ClientCapabilities) -> Self {
-        let watched_files_caps = capabilities
-            .workspace
-            .as_ref()
-            .and_then(|w| w.did_change_watched_files.as_ref());
+        let workspace = capabilities.workspace.as_ref();
+        let watched_files_caps = workspace.and_then(|w| w.did_change_watched_files.as_ref());
         Self {
             negotiated: NegotiatedFeatures {
                 // Pull diagnostics: does the client issue `textDocument/diagnostic`?
@@ -203,17 +205,27 @@ impl ClientFeatures {
                     .unwrap_or(false),
                 // Refresh: can we nudge the client to re-pull with
                 // `workspace/diagnostic/refresh`?
-                diagnostic_refresh: capabilities
-                    .workspace
-                    .as_ref()
+                diagnostic_refresh: workspace
                     .and_then(|w| w.diagnostic.as_ref())
                     .and_then(|d| d.refresh_support)
+                    .unwrap_or(false),
+                semantic_tokens_refresh: workspace
+                    .and_then(|w| w.semantic_tokens.as_ref())
+                    .and_then(|s| s.refresh_support)
                     .unwrap_or(false),
             },
             relative_patterns: watched_files_caps
                 .and_then(|d| d.relative_pattern_support)
                 .unwrap_or(false),
         }
+    }
+
+    /// Turn off each refresh whose feature the user switched off, so the
+    /// server never advertises a refresh that it will not send.
+    pub(crate) fn gated_by(mut self, toggles: FeatureToggles) -> Self {
+        self.negotiated.diagnostic_refresh &= toggles.diagnostics;
+        self.negotiated.semantic_tokens_refresh &= toggles.semantic_tokens;
+        self
     }
 }
 
@@ -225,7 +237,8 @@ type FeatureGate = (&'static str, fn(&NegotiatedFeatures) -> bool);
 /// advertised when the matching behaviour really is switched on.
 ///
 /// Every name here is only sent to a client that advertised the capability it
-/// depends on:
+/// depends on. The two refresh names are also absent when the user switched
+/// off the feature they refresh (see [`ClientFeatures::gated_by`]):
 ///
 /// - `pullDiagnostics` — we answer `textDocument/diagnostic`, returning
 ///   unchanged reports via result IDs. Absent when the client did not advertise
@@ -236,10 +249,15 @@ type FeatureGate = (&'static str, fn(&NegotiatedFeatures) -> bool);
 /// - `diagnosticRefresh` — we send `workspace/diagnostic/refresh` after a
 ///   watched Python file changes. Absent when the client did not advertise
 ///   refresh support, in which case it would need to re-pull on its own.
+/// - `semanticTokensRefresh` — we send `workspace/semanticTokens/refresh` after
+///   a watched Python file changes, since a `_target_`'s token type comes from
+///   the Python it resolves to. Absent when the client did not advertise
+///   refresh support, in which case tokens update on the next edit.
 const SUPPORTED_FEATURES: &[FeatureGate] = &[
     ("pullDiagnostics", |f| f.pull_diagnostics),
     ("watchedFiles", |f| f.watched_files),
     ("diagnosticRefresh", |f| f.diagnostic_refresh),
+    ("semanticTokensRefresh", |f| f.semantic_tokens_refresh),
 ];
 
 /// What this build of the server understands, sent back from `initialize` as
@@ -341,7 +359,7 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
             },
         )),
         diagnostic_provider: Some(DiagnosticServerCapabilities::Options(DiagnosticOptions {
-            identifier: Some(crate::diagnostics::DIAGNOSTIC_SOURCE.to_string()),
+            identifier: Some(crate::ide::diagnostics::DIAGNOSTIC_SOURCE.to_string()),
             // Hydra targets resolve into watched Python files, so a
             // change in one file can affect another's diagnostics.
             inter_file_dependencies: true,

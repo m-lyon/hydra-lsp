@@ -1,9 +1,9 @@
-use super::cache::resolve_module_by_name;
 use super::extract::{
     assigned_value, extract_class_info, extract_function_signature, parsed_python_module,
 };
 use super::model::{ClassInfo, FunctionSignature};
-use ruff_db::files::{File, system_path_to_file};
+use super::modules::{find_module_file, resolve_module_by_name};
+use ruff_db::files::File;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
@@ -66,25 +66,6 @@ pub(super) struct ResolvedSymbol {
 struct ImportWalk {
     visited_files: FxHashSet<File>,
     depth: usize,
-}
-
-/// Try to find a module file given a base package path
-/// Returns the first existing file in priority order: __init__.pyi, __init__.py, module.pyi, module.py
-///
-/// Existence checks go through salsa's `system_path_to_file` rather than
-/// `Path::exists`. It interns each probed candidate as a `File` *even when it
-/// does not exist* and records a dependency on that file's existence, so a
-/// later create or delete of the path, synced with `File::sync_path`,
-/// invalidates the calling query.
-pub(super) fn find_module_file(db: &dyn ruff_db::Db, package_path: &SystemPath) -> Option<File> {
-    [
-        package_path.join("__init__.pyi"),
-        package_path.join("__init__.py"),
-        package_path.with_extension("pyi"),
-        package_path.with_extension("py"),
-    ]
-    .into_iter()
-    .find_map(|candidate| system_path_to_file(db, candidate).ok())
 }
 
 impl<'db> ImportResolver<'db> {
@@ -631,8 +612,9 @@ fn extract_list_of_strings(expr: &Expr) -> Option<FxHashSet<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::python::cache::{ResolvedDefinition, resolver_environment_for_roots};
+    use crate::python::environment::resolver_environment_for_roots;
     use crate::python::model::DefinitionInfo;
+    use crate::python::model::ResolvedDefinition;
     use crate::python::test_support::{
         disk_path, extract_definition_info, system_file, test_db, write_file,
     };
@@ -1557,7 +1539,7 @@ mod tests {
     }
 
     /// `resolve_module_file` delegates to `resolved_module_file`, whose escape
-    /// guard is covered in `cache`. This only checks the delegation is
+    /// guard is covered in `modules`. This only checks the delegation is
     /// wired up, plus the same guard on the relative path, which resolves
     /// without going through that query.
     #[test]

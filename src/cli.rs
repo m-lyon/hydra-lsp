@@ -2,7 +2,7 @@
 //!
 //! `check` parses Hydra YAML files and outputs diagnostics to help debug
 //! issues with `_target_` resolution and parameter validation. `server` runs
-//! the same analysis as a language server (`server.rs`).
+//! the same analysis as a language server (`backend/server.rs`).
 
 use std::fmt;
 use std::fs;
@@ -23,7 +23,7 @@ use tracing_subscriber::prelude::*;
 
 use hydrust::{
     ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, InstantiateDefaults, PythonConfig,
-    ResolveError, YamlParser, parsed_yaml, render_params, validate_document,
+    ResolveError, is_hydra_text, parsed_yaml, render_params, validate_document,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -603,9 +603,7 @@ fn check_target(
     let content = match String::from_utf8(bytes) {
         Ok(content) => content,
         Err(e) => {
-            if !target.explicit
-                && !YamlParser::is_hydra_file(&String::from_utf8_lossy(e.as_bytes()))
-            {
+            if !target.explicit && !is_hydra_text(&String::from_utf8_lossy(e.as_bytes())) {
                 debug!("Skipping non-Hydra file: {}", target.display);
                 return CheckOutcome::NotHydra;
             }
@@ -614,7 +612,7 @@ fn check_target(
     };
     debug!("File content length: {} bytes", content.len());
 
-    if !YamlParser::is_hydra_file(&content) {
+    if !is_hydra_text(&content) {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);
             return CheckOutcome::NotHydra;

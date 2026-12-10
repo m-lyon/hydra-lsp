@@ -1628,3 +1628,42 @@ self_keyword:
         "got: {summary:?}"
     );
 }
+
+/// The deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` make class and
+/// static methods, so Python binds `cls` and the config passes only the other arguments.
+#[tokio::test]
+async fn test_abc_abstract_method_targets() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+make:
+  _target_: class_methods.AbstractFactory.make
+  value: 1
+
+from_config:
+  _target_: class_methods.AbstractFactory.from_config
+  cfg: {}
+
+make_bare:
+  _target_: class_methods.AbstractFactory.make_bare
+  value: 1
+
+from_config_bare:
+  _target_: class_methods.AbstractFactory.from_config_bare
+  cfg: {}
+"#;
+    ctx.open_document("abc_methods.yaml", content.to_string())
+        .await;
+
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    // ty reads only a plain `@staticmethod` as static, so it types the first parameter of an
+    // `abstractstaticmethod` as `Self`, and `value` reports `invalid-argument-type`.
+    let summary: Vec<_> = dp
+        .diagnostics
+        .iter()
+        .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+        .filter(|d| !d.contains("invalid-argument-type: Invalid value for 'value' of 'make"))
+        .collect();
+    assert!(summary.is_empty(), "got: {summary:?}");
+}

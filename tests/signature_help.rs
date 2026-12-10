@@ -911,3 +911,47 @@ test:
         sig_help.active_parameter
     );
 }
+
+/// Signature help on a flow mapping answers for the entry under the cursor,
+/// and an instantiate flag on the same line gets none.
+#[tokio::test]
+async fn test_signature_help_flow_mapping_entries() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+test: {_target_: my_module.DataLoader, _partial_: true, shuffle: true, batch_size: 32}
+"#;
+    ctx.open_document("test.yaml", content.to_string()).await;
+    let line = content.lines().nth(1).unwrap();
+
+    for (needle, expected) in [
+        ("shuffle: t", Some(1)),
+        ("batch_size: 3", Some(0)),
+        ("_partial_: t", None),
+    ] {
+        let character = (line.find(needle).unwrap() + needle.len()) as u32;
+        let res = ctx
+            .request::<request::SignatureHelpRequest>(SignatureHelpParams {
+                context: None,
+                text_document_position_params: TextDocumentPositionParams {
+                    position: Position { line: 1, character },
+                    text_document: TextDocumentIdentifier {
+                        uri: ctx.doc_uri("test.yaml"),
+                    },
+                },
+                work_done_progress_params: WorkDoneProgressParams {
+                    work_done_token: None,
+                },
+            })
+            .await;
+
+        match expected {
+            Some(active) => {
+                let sig_help = res.unwrap_or_else(|| panic!("no signature help on {needle:?}"));
+                assert_eq!(sig_help.active_parameter, Some(active), "on {needle:?}");
+            }
+            None => assert!(res.is_none(), "expected no signature help on {needle:?}"),
+        }
+    }
+}

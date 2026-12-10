@@ -7,40 +7,12 @@
 
 use std::collections::HashSet;
 
-use super::{ConvertMode, EntrySpan, HydraParameter, InstantiateOptions, utf16_len};
+use super::keywords::ConvertMode;
+use super::model::{HydraParameter, InstantiateDirectives};
+use super::position::{EntrySpan, utf16_len};
 use crate::rules::DiagnosticRule;
 
 const IGNORE: &str = "ignore";
-
-/// The file-wide `# hydrust: convert[...]` and `# hydrust: recursive[...]` directives in the
-/// header comments. The key range of each is the directive's name, the value range the text
-/// between its brackets.
-#[derive(Debug, Clone, Default)]
-pub struct InstantiateDirectives {
-    pub convert: Option<HydraParameter<ConvertMode>>,
-    pub recursive: Option<HydraParameter<bool>>,
-}
-
-impl InstantiateDirectives {
-    pub const CONVERT: &str = "convert";
-    pub const RECURSIVE: &str = "recursive";
-
-    /// The options the valid directives set.
-    pub(super) fn options(&self) -> InstantiateOptions {
-        InstantiateOptions {
-            convert: self
-                .convert
-                .as_ref()
-                .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
-            recursive: self
-                .recursive
-                .as_ref()
-                .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
-        }
-    }
-}
 
 /// The directives in the header comments.
 #[derive(Debug, Default)]

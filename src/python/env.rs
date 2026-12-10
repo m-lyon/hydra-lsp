@@ -70,10 +70,11 @@ pub(super) fn discover_python_environment(
 mod tests {
     use super::*;
     use crate::database::HydraDatabase;
-    use crate::python::cache::{
-        PythonConfig, resolve_module_by_name, resolver_environment, resolver_environment_from_parts,
+    use crate::python::environment::{
+        PythonConfig, resolver_environment, resolver_environment_from_parts,
     };
     use crate::python::extract::extract_class_info;
+    use crate::python::modules::resolve_module_by_name;
     use ruff_db::files::File;
     use ruff_python_ast::PythonVersion;
     use std::path::PathBuf;

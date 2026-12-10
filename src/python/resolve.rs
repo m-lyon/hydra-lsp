@@ -1,13 +1,16 @@
 //! Resolving a `_target_` string to its definition: following re-exports,
 //! class attribute chains and base classes across files.
 
-use super::cache::{
-    ClassKey, ResolvedDefinition, SymbolName, TargetPath, class_defining_method,
-    class_parent_attribute, inherited_class_members, resolve_module_by_name,
-};
+use super::model::{ResolvedDefinition, TargetPath, split_target};
+
+use super::modules::{SymbolName, resolve_module_by_name};
+
 use super::extract::{extract_class_info, extract_function_signature, extract_method_info};
-use super::import_resolver::{ImportResolver, ResolvedSymbol};
+use super::import_resolver::ImportResolver;
 use super::model::{ClassInfo, DefinitionInfo, FunctionSignature, MethodInfo, ResolveError};
+use super::mro::{
+    ClassKey, class_defining_method, class_parent_attribute, inherited_class_members,
+};
 use ruff_db::files::File;
 use ty_module_resolver::ResolverEnvironment;
 
@@ -21,12 +24,6 @@ enum ClassAttributeChainResult {
     },
     /// Chain resolved to a class
     Class { file: File, class_name: String },
-}
-
-/// Split a dotted path at its last dot, into module path and symbol name.
-/// Example: "myproject.models.MyClass" -> ("myproject.models", "MyClass")
-fn split_target(target: &str) -> Option<(&str, &str)> {
-    target.rsplit_once('.')
 }
 
 /// Resolve an attribute chain through classes.
@@ -62,18 +59,18 @@ fn resolve_attribute_chain<'db>(
         let class_key = ClassKey::new(db, current_file, current_class.as_str());
         let attr_key = SymbolName::new(db, attr.to_string());
         let cached_attr = class_parent_attribute(db, class_key, attr_key, environment);
-        let value = cached_attr.get()?.info.value.as_str();
+        let attribute = cached_attr.get()?;
+        let value = attribute.info.value.as_str();
 
-        // The value could be a simple name or a dotted path
         if let Some((module_path, class_name)) = split_target(value) {
             current_file = resolver.resolve_module_file(module_path)?;
             current_class = class_name.to_string();
-        } else if extract_class_info(db, current_file, value, python_version).is_some() {
-            // A simple name defined in the same file
+        } else if extract_class_info(db, attribute.file, value, python_version).is_some() {
+            current_file = attribute.file;
             current_class = value.to_string();
         } else {
             // A simple name imported into the file
-            let resolved = resolver.resolve_symbol(current_file, value)?;
+            let resolved = resolver.resolve_symbol(attribute.file, value)?;
             current_file = resolved.file;
             current_class = resolved.name;
         }
@@ -82,49 +79,6 @@ fn resolve_attribute_chain<'db>(
     Some(ClassAttributeChainResult::Class {
         file: current_file,
         class_name: current_class,
-    })
-}
-
-/// Resolve a base class expression to the file and name of the class.
-///
-/// This function handles:
-/// - Simple names: `ParentClass` - looks up in the current file's imports
-/// - Qualified names: `module.ClassName` - resolves the module path
-pub(super) fn resolve_base_class<'db>(
-    db: &'db dyn ty_module_resolver::Db,
-    current_file: File,
-    base_class_expr: &str,
-    environment: ResolverEnvironment<'db>,
-) -> Option<ResolvedSymbol> {
-    let base_class_expr = base_class_name(base_class_expr);
-
-    // Qualified name like `module.ClassName`. The cached lookup is shared
-    // across the MRO walk and across sibling hover requests.
-    if let Some((module_path, class_name)) = split_target(base_class_expr)
-        && let Some(file) = resolve_module_by_name(db, module_path, environment)
-    {
-        return Some(ResolvedSymbol {
-            file,
-            name: class_name.to_string(),
-        });
-    }
-
-    // Simple name - try to resolve through imports in the current file
-    let resolver = ImportResolver::new(db, environment);
-    if let Some(resolved) = resolver.resolve_symbol(current_file, base_class_expr) {
-        return Some(resolved);
-    }
-
-    // Check if the class is defined in the same file
-    extract_class_info(
-        db,
-        current_file,
-        base_class_expr,
-        environment.python_version(db),
-    )
-    .map(|_| ResolvedSymbol {
-        file: current_file,
-        name: base_class_expr.to_string(),
     })
 }
 
@@ -317,6 +271,7 @@ pub(super) fn extract_definition_info<'db>(
 /// - Simple method: `module.Class.method`
 /// - Nested method: `module.OuterClass.nested_attr.nested_attr.method`
 /// - Nested class: `module.OuterClass.nested_attr.nested_class`
+/// - Class defined in a class body: `module.OuterClass.Inner`
 ///
 /// Returns either a Method or Class result depending on what the chain resolves to, with the
 /// number of the target's dotted parts that name the module.
@@ -354,31 +309,16 @@ fn resolve_class_attribute_chain<'db>(
         // Check if this is a class
         if let Some((class_info, resolved_file)) =
             extract_class_info_with_imports(db, file, first_symbol, environment)
+            && let Some(result) = resolve_attribute_chain(
+                db,
+                resolved_file,
+                &class_info.name,
+                &remaining_parts[1..],
+                environment,
+            )
         {
-            if remaining_parts.len() == 2 {
-                // Simple case: Class.method
-                if let Some(method) = method_in_mro(
-                    db,
-                    resolved_file,
-                    &class_info.name,
-                    remaining_parts[1],
-                    environment,
-                ) {
-                    return Some((module_end_idx, method));
-                }
-            } else if remaining_parts.len() > 2 {
-                // Nested case: Class.attr1.attr2...method_or_class
-                let attribute_chain = &remaining_parts[1..];
-                if let Some(result) = resolve_attribute_chain(
-                    db,
-                    resolved_file,
-                    &class_info.name,
-                    attribute_chain,
-                    environment,
-                ) {
-                    return Some((module_end_idx, result));
-                }
-            }
+            // Class.method, Class.Nested, or Class.attr1.attr2...method_or_class
+            return Some((module_end_idx, result));
         }
     }
 
@@ -423,28 +363,17 @@ fn extract_method_info_with_imports<'db>(
     })
 }
 
-/// The class named by a base-class expression, with any generic subscript
-/// removed: `Sequence[_T_co]` is `Sequence` and `typing.Generic[T]` is
-/// `typing.Generic`.
-pub(super) fn base_class_name(base_class_expr: &str) -> &str {
-    base_class_expr
-        .split('[')
-        .next()
-        .unwrap_or(base_class_expr)
-        .trim()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::python::cache::resolver_environment_for_roots;
+    use crate::python::environment::resolver_environment_for_roots;
     use crate::python::extract::{module_defines_top_level, read_source};
     use crate::python::format::{format_class, format_function, format_method};
     use crate::python::model::ParameterKind;
     use ruff_python_ast::PythonVersion;
 
     use crate::python::test_support::{
-        disk_path, extract_definition_info, get_simple_test_dir, system_file, test_db,
+        disk_path, extract_definition_info, get_simple_test_dir, system_file, test_db, write_file,
     };
     use std::path::{Path, PathBuf};
 
@@ -487,34 +416,6 @@ mod tests {
                 module: "my_module".to_string(),
                 symbol: "NoSuchSymbolXyz".to_string(),
             }
-        );
-    }
-
-    // ==================== split_target tests ====================
-
-    #[test]
-    fn test_split_target() {
-        assert_eq!(
-            split_target("myproject.models.MyClass"),
-            Some(("myproject.models", "MyClass"))
-        );
-    }
-
-    #[test]
-    fn test_split_target_short() {
-        assert_eq!(split_target("module.Class"), Some(("module", "Class")));
-    }
-
-    #[test]
-    fn test_split_target_invalid() {
-        assert_eq!(split_target("InvalidTarget"), None);
-    }
-
-    #[test]
-    fn test_split_target_deeply_nested() {
-        assert_eq!(
-            split_target("a.b.c.d.e.FinalClass"),
-            Some(("a.b.c.d.e", "FinalClass"))
         );
     }
 
@@ -761,6 +662,97 @@ mod tests {
             &[get_simple_test_dir(), PathBuf::from(".")],
         );
         assert!(result.is_err());
+    }
+
+    /// A class defined in a class body resolves, on its own, through another
+    /// nested class, to one of its methods, and through inheritance from a
+    /// parent in another module.
+    #[test]
+    fn test_nested_class_statement_targets() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("base.py"),
+            "class Base:\n    class Config:\n        def __init__(self, depth: int): ...\n",
+        );
+        write_file(
+            &root.join("models.py"),
+            "\
+from base import Base
+
+
+class Outer:
+    class Inner:
+        class Deep:
+            pass
+
+        @classmethod
+        def build(cls, size: int): ...
+
+
+class Child(Base):
+    pass
+",
+        );
+        let resolve = |target: &str| {
+            let def = extract_definition_info(&test_db(), target, &[root.to_path_buf()])
+                .unwrap_or_else(|e| panic!("{target} should resolve: {e:?}"));
+            (def.target_path.module, def.definition_info)
+        };
+
+        let (module, info) = resolve("models.Outer.Inner");
+        assert_eq!(module, "models");
+        assert!(matches!(info, DefinitionInfo::Class(c) if c.name == "Inner"));
+
+        let (module, info) = resolve("models.Outer.Inner.Deep");
+        assert_eq!(module, "models");
+        assert!(matches!(info, DefinitionInfo::Class(c) if c.name == "Deep"));
+
+        let (module, info) = resolve("models.Outer.Inner.build");
+        assert_eq!(module, "models");
+        assert!(matches!(info, DefinitionInfo::Method(m) if m.method_name == "build"));
+
+        let (module, info) = resolve("models.Child.Config");
+        assert_eq!(module, "models");
+        let DefinitionInfo::Class(config) = info else {
+            panic!("Child.Config should be a class");
+        };
+        assert_eq!(config.name, "Config");
+        assert!(
+            config.init_signature.is_some(),
+            "Config's __init__ comes from base.py"
+        );
+    }
+
+    /// A nested class whose name is shared by another class in the file does
+    /// not resolve, since lookup by its bare name could pick the wrong one.
+    #[test]
+    fn test_ambiguous_nested_class_does_not_resolve() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("models.py"),
+            "\
+class Other:
+    def __init__(self, c: float): ...
+
+
+class Base:
+    Config = Other
+
+
+class A:
+    class Config:
+        def __init__(self, a: int): ...
+
+
+class B(Base):
+    class Config:
+        def __init__(self, b: str): ...
+",
+        );
+        let result = extract_definition_info(&test_db(), "models.B.Config", &[root.to_path_buf()]);
+        assert!(result.is_err(), "models.B.Config should not resolve");
     }
 
     /// The module and attribute path each target resolves through.

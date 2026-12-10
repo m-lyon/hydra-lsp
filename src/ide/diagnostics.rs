@@ -3,17 +3,18 @@
 mod argument_types;
 mod hydra_keywords;
 mod parameters;
+pub(crate) mod report;
 mod target;
 
 use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
-use crate::python::cache::PythonConfig;
 use crate::python::call_check::{DocumentCallChecks, call_checks};
+use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
+use crate::yaml::document::{DocumentInput, parsed_yaml};
 use crate::yaml::{InstantiateDefaults, ParsedContent};
-use crate::yaml_cache::{DocumentInput, parsed_yaml};
 use argument_types::argument_type_diagnostics;
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
 use parameters::validate_parameters;
@@ -172,7 +173,7 @@ mod test_support {
     use tower_lsp::lsp_types::Diagnostic;
 
     use crate::database::HydraDatabase;
-    use crate::python::cache::PythonConfig;
+    use crate::python::environment::PythonConfig;
     use crate::python::test_support::{filesystem_root, system_path, test_db};
     use crate::yaml::{ArgKind, ConfigValue, HydraObject, HydraParameter, Parameter, YamlValue};
 
@@ -254,10 +255,9 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
+    use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
     use crate::python::test_support::get_simple_test_dir;
     use crate::yaml::{CONVERT_KEY, ConvertMode, HydraParameter, YamlValue};
-    use std::collections::HashMap;
 
     // ==================== validate_parsed_content tests ====================
 
@@ -271,10 +271,7 @@ mod tests {
         ];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let resources_dir = get_simple_test_dir();
@@ -363,10 +360,7 @@ mod tests {
                 vs,
                 false,
             )],
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let (db, config) = test_env(Some(dir.path()));
@@ -395,10 +389,7 @@ mod tests {
         });
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: vec![target],
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let resources_dir = get_simple_test_dir();
@@ -427,10 +418,7 @@ mod tests {
         )];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let resources_dir = get_simple_test_dir();
@@ -500,10 +488,8 @@ mod tests {
         let targets = vec![hydra_object];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
             file_suppressions,
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let (db, config) = test_env(None);
@@ -527,10 +513,7 @@ mod tests {
         let targets = vec![hydra_object];
         let parsed_content: ParsedContent = ParsedContent {
             hydra_objects: targets,
-            target_line_map: HashMap::new(),
-            param_line_map: HashMap::new(),
-            file_suppressions: HashSet::new(),
-            instantiate_directives: Default::default(),
+            ..Default::default()
         };
 
         let (db, config) = test_env(None);

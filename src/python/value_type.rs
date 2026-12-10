@@ -139,7 +139,7 @@ mod tests {
 
     use super::*;
     use crate::database::HydraDatabase;
-    use crate::python::cache::{PythonConfig, program};
+    use crate::python::environment::{PythonConfig, program};
     use crate::python::test_support::{canonicalize, system_path, test_db, write_file};
     use crate::yaml::{Scalar, TARGET_KEY};
 
