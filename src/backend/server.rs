@@ -6,7 +6,8 @@
 
 use tower_lsp::{LspService, Server};
 
-use crate::backend::{HydraLspBackend, MAX_CONCURRENT_REQUESTS};
+use super::HydraLspBackend;
+use super::pools::MAX_CONCURRENT_REQUESTS;
 
 /// Initialise tracing for the language server.
 ///

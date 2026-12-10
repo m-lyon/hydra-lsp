@@ -95,7 +95,7 @@ pub(super) fn argument_type_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::yaml::YamlParser;
+    use crate::yaml::parse;
 
     fn mismatch(
         argument: usize,
@@ -122,7 +122,7 @@ mod tests {
         keys_match_an_overload: bool,
         disabled: &[DiagnosticRule],
     ) -> Vec<(Start, End, String)> {
-        let parsed = YamlParser::parse(yaml).unwrap();
+        let parsed = parse(yaml).unwrap();
         let suppressions: HashSet<_> = parsed
             .file_suppressions
             .iter()

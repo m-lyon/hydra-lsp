@@ -194,7 +194,7 @@ impl HydraLspBackend {
 /// `numThreads` is every thread the server runs, not every thread it hands to
 /// the pools: the async runtime's thread is one of them, so the pools get
 /// `numThreads - RUNTIME_THREADS`. The runtime's thread is not itself
-/// configurable: it is fixed at startup (see `serve` in `server.rs`), because the
+/// configurable: it is fixed at startup (see `serve` in `backend/server.rs`), because the
 /// setting only arrives with `initialize`, by which time the runtime is running.
 /// It is the process's main thread rather than a spawned one, and the client
 /// outbox shares it rather than adding another.
@@ -353,7 +353,7 @@ const RUNTIME_THREADS: usize = 1;
 const DEFAULT_NUM_THREADS: usize = DEFAULT_POOL_THREADS + RUNTIME_THREADS;
 
 /// How many LSP messages `tower_lsp` will have handlers in flight for at once,
-/// passed to `Server::concurrency_level` in `server.rs`.
+/// passed to `Server::concurrency_level` in `backend/server.rs`.
 ///
 /// This, not the pool sizes, is what caps parallel analysis. Every handler that
 /// does real work hands exactly one job to a rayon pool and awaits it, so
@@ -369,7 +369,7 @@ const DEFAULT_NUM_THREADS: usize = DEFAULT_POOL_THREADS + RUNTIME_THREADS;
 /// Note this limits handlers *started*, not messages read. tower-lsp builds each
 /// handler future as it decodes the message and queues it 100 deep, so stdin
 /// keeps draining well past this number.
-pub(crate) const MAX_CONCURRENT_REQUESTS: usize = 8;
+pub(super) const MAX_CONCURRENT_REQUESTS: usize = 8;
 
 /// Most threads the two pools can be given between them.
 ///
@@ -475,7 +475,7 @@ pub(super) fn single_thread_pool() -> OnceLock<rayon::ThreadPool> {
 mod tests {
     use super::*;
     use crate::database::tests::TestDb;
-    use crate::yaml_cache::{self, DocumentInput};
+    use crate::yaml::document::{self, DocumentInput};
     use salsa::{Database as _, Setter};
     use std::cell::Cell;
     use std::time::Duration;
@@ -594,7 +594,7 @@ mod tests {
             started_tx.send(()).expect("main receiver dropped");
             let caught = salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
                 for _ in 0..100_000_000_u64 {
-                    let _ = yaml_cache::parsed_yaml(db, input);
+                    let _ = document::parsed_yaml(db, input);
                     std::thread::yield_now();
                 }
             }));
@@ -613,7 +613,7 @@ mod tests {
             "expected a local cancellation, got {caught:?}"
         );
         // The token belongs to the snapshot, so the original handle still runs.
-        let _ = yaml_cache::parsed_yaml(&db, input);
+        let _ = document::parsed_yaml(&db, input);
     }
 
     #[tokio::test]

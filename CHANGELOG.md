@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Fix: semantic tokens for a `_target_` now take the symbol kind from the Python definition the target resolves to, instead of guessing it from the spelling.
+- Added the `method` semantic token type to the legend.
+- A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves.
+- Fix: A `Class.attr` target where `attr = SomeClass` is assigned in the class body now resolves to `SomeClass`. Before, this worked only with a longer chain such as `Class.attr.method`.
+- After a watched Python file changes, the server sends `workspace/semanticTokens/refresh` to a client that supports it, and advertises this as the `semanticTokensRefresh` feature.
+- The `diagnosticRefresh` feature is no longer advertised when `enableDiagnostics` is off, because the server does not send that refresh then. In the same way, `semanticTokensRefresh` is absent when `enableSemanticTokens` is off.
 - Fix: Hover, go-to-definition, signature help and completion now find the entry under the cursor in a flow mapping with several entries on one line, such as `{_target_: pkg.Model, lr: 1}`. Before, every lookup on that line answered for only one of its entries.
 - Fix: A `# hydrust: ignore[...]` comment now applies to every `_target_` and parameter that starts on its line, not only to one of them.
 - Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.

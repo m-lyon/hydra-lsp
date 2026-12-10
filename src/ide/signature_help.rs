@@ -1,14 +1,56 @@
-//! Signature-help and go-to-definition results built from a resolved Python
-//! definition.
+//! Signature help for the call that a Hydra object describes.
 
 use tower_lsp::lsp_types::*;
 
+use crate::ide::diagnostics::matching_overloads;
 use crate::python::format::render_params;
 use crate::python::model::{
-    DefaultStyle, DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind, SourcePosition,
-    SourceRange,
+    DefaultStyle, DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind,
 };
-use crate::yaml::ResolvedParameterContext;
+use crate::yaml::{HydraObject, ResolvedParameterContext};
+
+/// The signature help for `hydra_object`, whose `_target_` resolved to
+/// `definition_info`, with the cursor at `param_context`.
+///
+/// An overloaded target lists every overload, and the first one that the
+/// object's arguments match is active. A class with no constructor shows a
+/// bare `Name()`.
+pub(crate) fn signature_help(
+    definition_info: &DefinitionInfo,
+    hydra_object: &HydraObject,
+    param_context: &ResolvedParameterContext,
+) -> SignatureHelp {
+    let implicit_param = definition_info.implicit_param();
+    let label_prefix = match definition_info {
+        DefinitionInfo::Function(sig) => sig.name.clone(),
+        DefinitionInfo::Class(class_info) => class_info.name.clone(),
+        DefinitionInfo::Method(method_info) => {
+            format!("{}.{}", method_info.class_name, method_info.signature.name)
+        }
+    };
+    let (shown, active_signature): (Vec<Option<&FunctionSignature>>, usize) =
+        match definition_info.call_signature() {
+            Some(sig) if !sig.overloads.is_empty() => (
+                sig.overloads.iter().map(Some).collect(),
+                matching_overloads(hydra_object, sig, implicit_param)
+                    .first()
+                    .copied()
+                    .unwrap_or(0),
+            ),
+            other => (vec![other], 0),
+        };
+
+    let signatures: Vec<SignatureInformation> = shown
+        .into_iter()
+        .map(|sig| signature_information(&label_prefix, sig, implicit_param, param_context))
+        .collect();
+    let active_parameter = signatures[active_signature].active_parameter;
+    SignatureHelp {
+        signatures,
+        active_signature: Some(active_signature as u32),
+        active_parameter,
+    }
+}
 
 /// Convert a ParameterInfo to LSP ParameterInformation
 fn to_parameter_information(p: &ParameterInfo) -> ParameterInformation {
@@ -41,33 +83,6 @@ fn build_signature_params<'a>(
         .map(|p| to_parameter_information(p))
         .collect();
     (param_strs.join(", "), param_infos, filtered)
-}
-
-impl From<SourceRange> for Range {
-    fn from(range: SourceRange) -> Self {
-        let position = |p: SourcePosition| Position::new(p.line, p.column);
-        Range::new(position(range.start), position(range.end))
-    }
-}
-
-/// Where go-to-definition lands for a target, as ranges in one file.
-///
-/// An overloaded function or method lands on each of its (already narrowed)
-/// overloads.
-pub(super) fn definition_ranges(definition_info: &DefinitionInfo) -> Vec<SourceRange> {
-    let signature = match definition_info {
-        DefinitionInfo::Function(sig) => sig,
-        DefinitionInfo::Method(method_info) => &method_info.signature,
-        DefinitionInfo::Class(_) => return vec![definition_info.range()],
-    };
-    if signature.overloads.is_empty() {
-        return vec![definition_info.range()];
-    }
-    let mut ranges: Vec<_> = signature.overloads.iter().map(|sig| sig.range).collect();
-    if !signature.is_overloaded {
-        ranges.push(signature.range);
-    }
-    ranges
 }
 
 /// Returns the index in `params` of the parameter that the cursor is on, or
@@ -109,7 +124,7 @@ fn active_parameter(params: &[&ParameterInfo], param_context: &ResolvedParameter
 ///
 /// If the cursor's key matches no parameter, the active index is set past the
 /// end so the client leaves no parameter highlighted by default.
-pub(super) fn signature_information(
+fn signature_information(
     label_prefix: &str,
     sig: Option<&FunctionSignature>,
     implicit_param: Option<&str>,

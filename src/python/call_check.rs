@@ -8,11 +8,13 @@ use ty_python_semantic::ProgramEnvironment;
 use ty_python_semantic::embed::{Arg, check_call, check_partial_call, literal_type, module_member};
 use ty_python_semantic::types::Type;
 
-use super::cache::{PythonConfig, TargetString, program, resolved_definition};
+use super::definition::{TargetString, resolved_definition};
+
+use super::environment::{PythonConfig, program};
 use super::model::DefinitionInfo;
 use super::value_type::{ContainerTypes, argument_value};
+use crate::yaml::document::{DocumentInput, parsed_yaml};
 use crate::yaml::{ConvertMode, HydraObject, InstantiateDefaults};
-use crate::yaml_cache::{DocumentInput, parsed_yaml};
 
 pub use super::value_type::ConfigContainer;
 
@@ -209,7 +211,7 @@ mod tests {
     use crate::python::test_support::{
         canonicalize, fixture_dir, system_path, test_db, write_file,
     };
-    use crate::yaml::{ConvertMode, YamlParser};
+    use crate::yaml::{ConvertMode, parse};
 
     /// The `reexport` and `simple` fixtures, plus `shapes.py` and a minimal `omegaconf`.
     fn workspace() -> tempfile::TempDir {
@@ -287,7 +289,7 @@ def stack(layers: list[Model]) -> None: ...
     ) -> Vec<String> {
         let input = DocumentInput::new(db, yaml.to_string(), 0);
         let checks = call_checks(db, input, *config, defaults);
-        let parsed = YamlParser::parse(yaml).expect("valid YAML");
+        let parsed = parse(yaml).expect("valid YAML");
         let mut reports = Vec::new();
         for (index, object) in parsed.hydra_objects.iter().enumerate() {
             let Some(check) = checks.get(index) else {

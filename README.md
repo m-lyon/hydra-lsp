@@ -19,7 +19,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Basic `_target_` format validation
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
-  - Class and function names
+  - Class, function and method names
   - Parameter keys (parameter tokens)
   - Values (string, number, and property tokens)
 - ✅ **Signature Help**: Shows parameter information while typing function arguments

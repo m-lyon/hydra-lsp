@@ -8,8 +8,8 @@ use tower_lsp::lsp_types::Url;
 
 use super::HydraLspBackend;
 use crate::database::HydraDatabase;
-use crate::python::cache::{self as python_cache, PythonConfig};
-use crate::yaml_cache::{self, DocumentInput, ParsedYaml};
+use crate::python::environment::{PythonConfig, resolver_environment};
+use crate::yaml::document::{self, DocumentInput, ParsedYaml};
 
 /// Initialized analysis state owned by `HydraLspBackend`.
 ///
@@ -45,7 +45,7 @@ impl Session {
 
 /// Cheap, send-safe view of the analysis state. Produced by
 /// `Session::snapshot`; consumed by handlers that hand the database to
-/// `tokio::task::spawn_blocking`.
+/// `spawn_on_pool`.
 #[derive(Clone)]
 pub(super) struct SessionSnapshot {
     pub(super) db: HydraDatabase,
@@ -98,7 +98,7 @@ impl HydraLspBackend {
     /// Returns `None` (and logs) when the session has not yet been built by
     /// `initialize`. Holds the session read lock and the inner db lock only
     /// long enough to clone the salsa storage; the returned snapshot is
-    /// `Send` and can be passed to `tokio::task::spawn_blocking` without
+    /// `Send` and can be passed to `spawn_on_pool` without
     /// forcing other handlers to wait and run sequentially.
     pub(super) fn snapshot(&self) -> Option<SessionSnapshot> {
         self.with_session("snapshot", Session::snapshot)
@@ -145,7 +145,7 @@ impl HydraLspBackend {
                 .workspace_root(&*db)
                 .as_std_path()
                 .to_path_buf();
-            let environment = python_cache::resolver_environment(&*db, s.python_config);
+            let environment = resolver_environment(&*db, s.python_config);
             let roots: Vec<ruff_db::system::SystemPathBuf> =
                 ty_module_resolver::system_module_search_paths(&*db, environment)
                     // Drop anything under the workspace (already covered by
@@ -180,8 +180,8 @@ impl HydraLspBackend {
         let input = self.document_input(uri)?;
         self.with_session(context, |s| {
             let db = s.db.lock();
-            if yaml_cache::is_hydra_file(&*db, input) {
-                Some(yaml_cache::parsed_yaml(&*db, input))
+            if document::is_hydra_file(&*db, input) {
+                Some(document::parsed_yaml(&*db, input))
             } else {
                 None
             }
@@ -275,7 +275,7 @@ mod tests {
 
         let has_editable = |session: &Session| {
             let db = session.db.lock();
-            let environment = python_cache::resolver_environment(&*db, session.python_config);
+            let environment = resolver_environment(&*db, session.python_config);
             ty_module_resolver::editable_search_paths(&*db, environment)
                 .any(|path| path.as_std_path() == editable)
         };

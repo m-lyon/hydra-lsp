@@ -1,0 +1,10 @@
+//! What each LSP request answers, computed from the database and the parsed
+//! YAML. Nothing here reads server state; `backend` gates, schedules and
+//! reports each request.
+
+pub(crate) mod completion;
+pub(crate) mod diagnostics;
+pub(crate) mod goto_definition;
+pub(crate) mod hover;
+pub(crate) mod semantic_tokens;
+pub(crate) mod signature_help;
