@@ -1,13 +1,16 @@
 //! Resolving a `_target_` string to its definition: following re-exports,
 //! class attribute chains and base classes across files.
 
-use super::cache::{
-    ClassKey, ResolvedDefinition, SymbolName, TargetPath, class_defining_method,
-    class_parent_attribute, inherited_class_members, resolve_module_by_name,
-};
+use super::model::{ResolvedDefinition, TargetPath, split_target};
+
+use super::modules::{SymbolName, resolve_module_by_name};
+
 use super::extract::{extract_class_info, extract_function_signature, extract_method_info};
-use super::import_resolver::{ImportResolver, ResolvedSymbol};
+use super::import_resolver::ImportResolver;
 use super::model::{ClassInfo, DefinitionInfo, FunctionSignature, MethodInfo, ResolveError};
+use super::mro::{
+    ClassKey, class_defining_method, class_parent_attribute, inherited_class_members,
+};
 use ruff_db::files::File;
 use ty_module_resolver::ResolverEnvironment;
 
@@ -21,12 +24,6 @@ enum ClassAttributeChainResult {
     },
     /// Chain resolved to a class
     Class { file: File, class_name: String },
-}
-
-/// Split a dotted path at its last dot, into module path and symbol name.
-/// Example: "myproject.models.MyClass" -> ("myproject.models", "MyClass")
-fn split_target(target: &str) -> Option<(&str, &str)> {
-    target.rsplit_once('.')
 }
 
 /// Resolve an attribute chain through classes.
@@ -82,49 +79,6 @@ fn resolve_attribute_chain<'db>(
     Some(ClassAttributeChainResult::Class {
         file: current_file,
         class_name: current_class,
-    })
-}
-
-/// Resolve a base class expression to the file and name of the class.
-///
-/// This function handles:
-/// - Simple names: `ParentClass` - looks up in the current file's imports
-/// - Qualified names: `module.ClassName` - resolves the module path
-pub(super) fn resolve_base_class<'db>(
-    db: &'db dyn ty_module_resolver::Db,
-    current_file: File,
-    base_class_expr: &str,
-    environment: ResolverEnvironment<'db>,
-) -> Option<ResolvedSymbol> {
-    let base_class_expr = base_class_name(base_class_expr);
-
-    // Qualified name like `module.ClassName`. The cached lookup is shared
-    // across the MRO walk and across sibling hover requests.
-    if let Some((module_path, class_name)) = split_target(base_class_expr)
-        && let Some(file) = resolve_module_by_name(db, module_path, environment)
-    {
-        return Some(ResolvedSymbol {
-            file,
-            name: class_name.to_string(),
-        });
-    }
-
-    // Simple name - try to resolve through imports in the current file
-    let resolver = ImportResolver::new(db, environment);
-    if let Some(resolved) = resolver.resolve_symbol(current_file, base_class_expr) {
-        return Some(resolved);
-    }
-
-    // Check if the class is defined in the same file
-    extract_class_info(
-        db,
-        current_file,
-        base_class_expr,
-        environment.python_version(db),
-    )
-    .map(|_| ResolvedSymbol {
-        file: current_file,
-        name: base_class_expr.to_string(),
     })
 }
 
@@ -409,21 +363,10 @@ fn extract_method_info_with_imports<'db>(
     })
 }
 
-/// The class named by a base-class expression, with any generic subscript
-/// removed: `Sequence[_T_co]` is `Sequence` and `typing.Generic[T]` is
-/// `typing.Generic`.
-pub(super) fn base_class_name(base_class_expr: &str) -> &str {
-    base_class_expr
-        .split('[')
-        .next()
-        .unwrap_or(base_class_expr)
-        .trim()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::python::cache::resolver_environment_for_roots;
+    use crate::python::environment::resolver_environment_for_roots;
     use crate::python::extract::{module_defines_top_level, read_source};
     use crate::python::format::{format_class, format_function, format_method};
     use crate::python::model::ParameterKind;
@@ -473,34 +416,6 @@ mod tests {
                 module: "my_module".to_string(),
                 symbol: "NoSuchSymbolXyz".to_string(),
             }
-        );
-    }
-
-    // ==================== split_target tests ====================
-
-    #[test]
-    fn test_split_target() {
-        assert_eq!(
-            split_target("myproject.models.MyClass"),
-            Some(("myproject.models", "MyClass"))
-        );
-    }
-
-    #[test]
-    fn test_split_target_short() {
-        assert_eq!(split_target("module.Class"), Some(("module", "Class")));
-    }
-
-    #[test]
-    fn test_split_target_invalid() {
-        assert_eq!(split_target("InvalidTarget"), None);
-    }
-
-    #[test]
-    fn test_split_target_deeply_nested() {
-        assert_eq!(
-            split_target("a.b.c.d.e.FinalClass"),
-            Some(("a.b.c.d.e", "FinalClass"))
         );
     }
 

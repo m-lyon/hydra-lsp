@@ -5,20 +5,20 @@ use std::sync::OnceLock;
 use tower_lsp::Client;
 use tower_lsp::lsp_types::Url;
 
-use crate::outbox::ClientOutbox;
-use crate::yaml_cache::DocumentInput;
+use crate::yaml::document::DocumentInput;
 
 mod capabilities;
-mod diagnostics;
 mod handlers;
+mod outbox;
 mod pools;
-mod presentation;
+mod server;
 mod session;
 
 pub use capabilities::{HydrustCapabilities, NegotiatedFeatures};
-pub(crate) use pools::MAX_CONCURRENT_REQUESTS;
+pub use server::serve;
 
 use capabilities::{ClientFeatures, Settings};
+use outbox::ClientOutbox;
 use session::Session;
 
 pub struct HydraLspBackend {
@@ -26,7 +26,7 @@ pub struct HydraLspBackend {
     ///
     /// There is deliberately no `Client` on this struct. Awaiting the client
     /// from a handler can wedge the whole server once the client's pipe
-    /// closes — see the [`outbox`](crate::outbox) module docs — so the only
+    /// closes — see the [`outbox`](outbox) module docs — so the only
     /// `Client` in the process lives in the outbox's drain task.
     outbox: ClientOutbox,
     settings: Arc<RwLock<Settings>>,

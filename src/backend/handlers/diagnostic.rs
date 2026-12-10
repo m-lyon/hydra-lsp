@@ -1,20 +1,20 @@
-//! Diagnostics for a hydra document
+//! Diagnostics for a Hydra document: answered on request for a pull client,
+//! or published after each edit for a push client.
 
-use std::collections::HashSet;
+use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
-use super::HydraLspBackend;
-use super::pools::PoolOutcome;
-use crate::database::HydraDatabase;
-use crate::diagnostics;
-use crate::python::cache::PythonConfig;
-use crate::rules::DiagnosticRule;
-use crate::yaml::InstantiateDefaults;
-use crate::yaml_cache::{self, DocumentInput};
+use crate::backend::HydraLspBackend;
+use crate::backend::pools::{PoolOutcome, spawn_on_pool};
+use crate::backend::session::SessionSnapshot;
+use crate::ide::diagnostics::report::{
+    build_diagnostic_report, document_diagnostics, empty_full_report,
+};
+use crate::yaml::document::{self, DocumentInput};
 
 /// What to do with the result of the diagnostics validation task.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum DiagAction {
+enum DiagAction {
     /// Publish these diagnostics to the client.
     Publish(Vec<Diagnostic>),
     /// Do nothing — the round was superseded (cancelled) or the receiver was
@@ -26,7 +26,7 @@ pub(super) enum DiagAction {
 
 /// Map a diagnostics task outcome to a [`DiagAction`]. Pure so it can be tested
 /// without a live `Client` or rayon pool.
-pub(super) fn classify_diag_outcome(
+fn classify_diag_outcome(
     outcome: std::result::Result<
         PoolOutcome<Vec<Diagnostic>>,
         tokio::sync::oneshot::error::RecvError,
@@ -40,6 +40,70 @@ pub(super) fn classify_diag_outcome(
 }
 
 impl HydraLspBackend {
+    /// Pull diagnostics: answer a `textDocument/diagnostic` request.
+    ///
+    /// Runs the same parse + validate closure the push path uses, but on a
+    /// detached snapshot on the worker pool so latency-sensitive requests keep
+    /// their thread capacity. When a concurrent write bumps the salsa revision
+    /// mid-compute the round is cancelled; we surface that as an LSP
+    /// `ServerCancelled` error with `retrigger_request: true` so the client
+    /// re-pulls — demand-driven retry, no server-side attempt counter.
+    pub(super) async fn diagnostic_response(
+        &self,
+        params: DocumentDiagnosticParams,
+    ) -> Result<DocumentDiagnosticReportResult> {
+        let uri = params.text_document.uri;
+
+        // Diagnostics disabled, unknown document, or no session: report an empty
+        // full report rather than an error (the client shows nothing).
+        if !self.settings.read().features.diagnostics {
+            return Ok(empty_full_report());
+        }
+        let Some(input) = self.document_input(&uri) else {
+            return Ok(empty_full_report());
+        };
+
+        let Some(SessionSnapshot {
+            db: db_snapshot,
+            python_config,
+        }) = self.snapshot()
+        else {
+            return Ok(empty_full_report());
+        };
+        let (disabled_rules, defaults) = {
+            let settings = self.settings.read();
+            (
+                settings.disabled_rules.clone(),
+                settings.instantiate_defaults,
+            )
+        };
+
+        // The push path's parse + validate, but on the worker pool, inside the
+        // pool's catch_unwind so a `salsa::Cancelled` unwind is caught rather
+        // than aborting the process.
+        let join_result = spawn_on_pool(&self.worker_pool, db_snapshot, move |db| {
+            if !document::is_hydra_file(db, input) {
+                return Vec::new();
+            }
+            document_diagnostics(db, input, &disabled_rules, defaults, python_config)
+        })
+        .await;
+
+        match classify_diag_outcome(join_result) {
+            DiagAction::Publish(diagnostics) => Ok(build_diagnostic_report(
+                diagnostics,
+                params.previous_result_id.as_deref(),
+            )),
+            // A newer revision superseded this round. Tell the client to re-pull
+            // instead of retrying server-side.
+            DiagAction::Skip => Err(server_cancelled_error()),
+            DiagAction::LogPanic(msg) => {
+                tracing::error!(%msg, "validate_document task panicked (pull)");
+                Ok(empty_full_report())
+            }
+        }
+    }
+
     /// Clear any diagnostics previously published for `uri`.
     fn clear_diagnostics(&self, uri: &Url) {
         self.outbox
@@ -82,7 +146,7 @@ impl HydraLspBackend {
         let is_hydra = self
             .with_session(context, |s| {
                 let db = s.db.lock();
-                yaml_cache::is_hydra_file(&*db, input)
+                document::is_hydra_file(&*db, input)
             })
             .unwrap_or(false);
         if self.settings.read().features.diagnostics {
@@ -96,11 +160,9 @@ impl HydraLspBackend {
 
     /// Publish diagnostics for a document (push fallback for non-pull clients).
     ///
-    /// Computes synchronously under the db lock (see [`compute_diagnostics`])
-    /// and publishes the result. Because the compute can't be cancelled, there
-    /// is no retry loop: a single pass always reflects the newest revision.
-    ///
-    /// [`compute_diagnostics`]: Self::compute_diagnostics
+    /// Computes synchronously under the db lock and publishes the result.
+    /// Because the compute can't be cancelled, there is no retry loop: a single
+    /// pass always reflects the newest revision.
     fn publish_diagnostics_for_document(&self, uri: &Url) {
         // Callers (`did_open`, `did_change`) always create the input first, so a
         // missing entry is a programmer error rather than a runtime concern.
@@ -127,7 +189,7 @@ impl HydraLspBackend {
             // `set_text`, the revision can't move under us, so `parsed_yaml`
             // and `validate_document` never observe a `salsa::Cancelled`.
             let db = s.db.lock();
-            validate_input(&db, input, &disabled_rules, defaults, s.python_config)
+            document_diagnostics(&db, input, &disabled_rules, defaults, s.python_config)
         });
 
         if let Some(diagnostics) = diagnostics {
@@ -137,95 +199,11 @@ impl HydraLspBackend {
     }
 }
 
-/// Parse the `input` and validate it, returning the diagnostics for that document.
-pub(super) fn validate_input(
-    db: &HydraDatabase,
-    input: DocumentInput,
-    disabled_rules: &HashSet<DiagnosticRule>,
-    defaults: InstantiateDefaults,
-    python_config: PythonConfig,
-) -> Vec<Diagnostic> {
-    match diagnostics::validate_document(db, input, disabled_rules, defaults, python_config) {
-        Ok(diagnostics) => diagnostics,
-        // A document that fails to parse has no suppression comments to read,
-        // so `disabledRules` is the only way to silence this one.
-        Err(_) if disabled_rules.contains(&DiagnosticRule::YamlSyntaxError) => Vec::new(),
-        Err(e) => vec![yaml_syntax_error_diagnostic(&e)],
-    }
-}
-
-/// Build the single diagnostic shown for a YAML document that failed to parse.
-fn yaml_syntax_error_diagnostic(msg: &str) -> Diagnostic {
-    diagnostics::create_diagnostic(
-        0,
-        0,
-        0,
-        DiagnosticSeverity::ERROR,
-        Some(DiagnosticRule::YamlSyntaxError),
-        format!("YAML syntax error: {}", msg),
-    )
-}
-
-/// An empty `Full` diagnostic report — nothing to show for this document.
-pub(super) fn empty_full_report() -> DocumentDiagnosticReportResult {
-    DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
-        RelatedFullDocumentDiagnosticReport::default(),
-    ))
-}
-
-/// A stable `result_id` for a set of diagnostics, or `None` when there are none.
-///
-/// `lsp_types::Diagnostic` isn't `Hash`, so we hash a stable JSON serialization.
-/// The client echoes this id back as `previous_result_id` on the next pull; an
-/// unchanged id lets us answer `Unchanged` and skip re-sending the items.
-fn diagnostics_result_id(diags: &[Diagnostic]) -> Option<String> {
-    if diags.is_empty() {
-        return None;
-    }
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // Serialization is deterministic for a given value, so equal diagnostic
-    // lists hash equally. Fall back to a length-based id if serialization ever
-    // fails (it shouldn't for well-formed diagnostics).
-    match serde_json::to_vec(diags) {
-        Ok(bytes) => bytes.hash(&mut hasher),
-        Err(_) => diags.len().hash(&mut hasher),
-    }
-    Some(format!("{:016x}", hasher.finish()))
-}
-
-/// Build a pull-diagnostic report, returning `Unchanged` when the freshly
-/// computed `result_id` matches the client's `previous_result_id`.
-pub(super) fn build_diagnostic_report(
-    diagnostics: Vec<Diagnostic>,
-    previous_result_id: Option<&str>,
-) -> DocumentDiagnosticReportResult {
-    let result_id = diagnostics_result_id(&diagnostics);
-    let report = match &result_id {
-        Some(new_id) if Some(new_id.as_str()) == previous_result_id => {
-            DocumentDiagnosticReport::Unchanged(RelatedUnchangedDocumentDiagnosticReport {
-                related_documents: None,
-                unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport {
-                    result_id: new_id.clone(),
-                },
-            })
-        }
-        _ => DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
-            related_documents: None,
-            full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                result_id,
-                items: diagnostics,
-            },
-        }),
-    };
-    DocumentDiagnosticReportResult::Report(report)
-}
-
 /// The LSP `ServerCancelled` error for a superseded pull-diagnostic round.
 ///
 /// `retrigger_request: true` asks the client to re-pull, which replaces any
 /// server-side retry loop with demand-driven retry.
-pub(super) fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
+fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
     tower_lsp::jsonrpc::Error {
         code: tower_lsp::jsonrpc::ErrorCode::ServerError(-32802), // LSP ServerCancelled
         message: "diagnostics superseded by a newer revision".into(),
@@ -239,7 +217,7 @@ pub(super) fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::pools::{PoolOutcome, single_thread_pool, spawn_on_pool};
+    use crate::backend::pools::single_thread_pool;
     use crate::database::tests::TestDb;
     use salsa::Setter;
     use std::time::Duration;
@@ -283,7 +261,7 @@ mod tests {
     // --- Test C2: parsed_yaml on the diagnostics route is cancel-safe ---
 
     /// Fix-guard (not a red-first repro): the diagnostics publisher must run its
-    /// `yaml_cache::parsed_yaml` call *inside* `spawn_on_pool`, so a concurrent
+    /// `document::parsed_yaml` call *inside* `spawn_on_pool`, so a concurrent
     /// write that cancels it mid-flight surfaces as `PoolOutcome::Cancelled`
     /// (→ `DiagAction::Skip`) instead of an uncaught `salsa::Cancelled` panic on
     /// the task. This drives the exact parse the fix moves onto the pool:
@@ -314,7 +292,7 @@ mod tests {
             // `salsa::Cancelled`. The bound + outer timeout keep a
             // mis-choreographed race from hanging.
             for _ in 0..100_000_000_u64 {
-                let _ = yaml_cache::parsed_yaml(db, input);
+                let _ = document::parsed_yaml(db, input);
                 std::thread::yield_now();
             }
             panic!("cancellation flag was never observed");
@@ -342,65 +320,6 @@ mod tests {
         // diagnostics for a superseded round.
         assert_eq!(classify_diag_outcome(Ok(outcome)), DiagAction::Skip);
         writer.join().expect("writer thread panicked");
-    }
-
-    // --- Pull-diagnostic report helpers ---
-
-    fn sample_diagnostic(message: &str) -> Diagnostic {
-        Diagnostic {
-            message: message.to_string(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn diagnostics_result_id_is_none_for_empty_and_stable_for_equal() {
-        assert_eq!(diagnostics_result_id(&[]), None);
-
-        let a = vec![sample_diagnostic("boom")];
-        let b = vec![sample_diagnostic("boom")];
-        let c = vec![sample_diagnostic("different")];
-        assert_eq!(diagnostics_result_id(&a), diagnostics_result_id(&b));
-        assert_ne!(diagnostics_result_id(&a), diagnostics_result_id(&c));
-    }
-
-    #[test]
-    fn build_diagnostic_report_full_then_unchanged() {
-        let diags = vec![sample_diagnostic("boom")];
-        let id = diagnostics_result_id(&diags).expect("non-empty diags have an id");
-
-        // No previous id → Full report carrying the items and the fresh id.
-        match build_diagnostic_report(diags.clone(), None) {
-            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) => {
-                assert_eq!(full.full_document_diagnostic_report.items, diags);
-                assert_eq!(
-                    full.full_document_diagnostic_report.result_id,
-                    Some(id.clone())
-                );
-            }
-            other => panic!("expected Full, got {other:?}"),
-        }
-
-        // Matching previous id → Unchanged, echoing the id, dropping the items.
-        match build_diagnostic_report(diags, Some(&id)) {
-            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Unchanged(u)) => {
-                assert_eq!(u.unchanged_document_diagnostic_report.result_id, id);
-            }
-            other => panic!("expected Unchanged, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn empty_diagnostics_always_report_full() {
-        // An empty set has no result_id, so even a repeat pull stays Full (never
-        // Unchanged), correctly clearing any prior diagnostics on the client.
-        match build_diagnostic_report(Vec::new(), Some("stale-id")) {
-            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) => {
-                assert!(full.full_document_diagnostic_report.items.is_empty());
-                assert_eq!(full.full_document_diagnostic_report.result_id, None);
-            }
-            other => panic!("expected Full, got {other:?}"),
-        }
     }
 
     #[test]

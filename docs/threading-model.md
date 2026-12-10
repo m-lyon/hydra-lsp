@@ -32,10 +32,10 @@ Three layers, often confused with each other. They are separate limits and only 
                                            fewer on a machine with < 6 CPUs
 ```
 
-1. **One runtime thread.** `serve()` in `src/server.rs` builds `tokio::runtime::Builder::new_current_thread()`.
+1. **One runtime thread.** `serve()` in `src/backend/server.rs` builds `tokio::runtime::Builder::new_current_thread()`.
 2. **Eight concurrent handlers.** `MAX_CONCURRENT_REQUESTS` in `src/backend/pools.rs`, passed to `Server::concurrency_level`. Note the integration harness (`tests/common/mod.rs`) does *not* set this, so those tests run at tower-lsp's default of 4.
 3. **Up to five pool threads.** 2 latency + 3 worker, from `pool_sizes` in `src/backend/pools.rs`, overridable through the `numThreads` setting and trimmed on a small machine — see *The default is capped by the CPU count* below.
-4. **One outbox task.** `src/outbox.rs`. Not a thread and not a handler — it holds no lock and does no analysis, it only moves finished messages out to the client.
+4. **One outbox task.** `src/backend/outbox.rs`. Not a thread and not a handler — it holds no lock and does no analysis, it only moves finished messages out to the client.
 
 Total OS threads at rest: 1 runtime + up to 5 rayon + however many tokio's blocking pool spawns for `stdin`/`stdout` (typically 2). The outbox adds none — on a current-thread runtime a spawned task shares the thread that is already there. The runtime thread is the process's main thread, not a spawned one: `block_on` runs the server on the thread that called it.
 
@@ -87,14 +87,14 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 
 **The db mutex is the real serializer.** `Session::db` is a single `parking_lot::Mutex`. Pools give you parallelism only for the stretch of a job that is not holding it. Adding threads does not help work that is queued on the lock.
 
-**The pools isolate threads, not work.** Both pools reach `python::cache::resolved_definition`. When two requests want the same key, salsa blocks one until the other finishes, regardless of which pool they came from. Separating the pools stops a diagnostics burst from occupying every thread and leaving a hover waiting; it does not stop them contending on shared queries.
+**The pools isolate threads, not work.** Both pools reach `python::definition::resolved_definition`. When two requests want the same key, salsa blocks one until the other finishes, regardless of which pool they came from. Separating the pools stops a diagnostics burst from occupying every thread and leaving a hover waiting; it does not stop them contending on shared queries.
 
 **Salsa cancellation is coarse.** A write bumps the revision and in-flight queries unwind with `salsa::Cancelled`. `spawn_on_pool` catches that and reports `PoolOutcome::Cancelled`; handlers turn it into
 `ContentModified` (or `ServerCancelled` with `retrigger_request` for pull diagnostics) so the client re-asks. During fast typing the pools are therefore bursty — a lot of started-and-abandoned work.
 
 **A dropped request cancels its own job.** On `$/cancelRequest` tower-lsp drops the handler future, and with it the `PoolJob` that `spawn_on_pool` returned. Dropping the job cancels the salsa `CancellationToken` of the snapshot the job queries through, so the job unwinds at its next cancellation check instead of holding a pool thread to the end. The job runs inside a single `attach`, because salsa clears the token each time the outermost attached scope exits, and a cancel that lands inside one top-level query call would otherwise be cleared before the next call checks. That reaches only the one snapshot, and needs no revision bump. It adds to revision cancellation rather than replacing it: a write still has to unwind every handle before it can take the database.
 
-The token is disabled while a cycle-recovering query runs (`inherited_class_members` and `class_parent_attribute` in `python::cache`), so a job inside one stops once it leaves. A job blocked on a query another thread is computing waits for that thread to finish.
+The token is disabled while a cycle-recovering query runs (`inherited_class_members` and `class_parent_attribute` in `python::mro`), so a job inside one stops once it leaves. A job blocked on a query another thread is computing waits for that thread to finish.
 
 ## Design decisions, and the alternatives rejected
 
@@ -174,7 +174,7 @@ A request superseded mid-flight returns `ContentModified` rather than `Ok(None)`
 
 ### Handlers never await the client
 
-Every message out — `window/logMessage`, `publishDiagnostics`, `registerCapability`, `workspace/diagnostic/refresh` — goes onto the outbox queue (`src/outbox.rs`) and is awaited by its drain task instead. There is
+Every message out — `window/logMessage`, `publishDiagnostics`, `registerCapability`, `workspace/diagnostic/refresh` — goes onto the outbox queue (`src/backend/outbox.rs`) and is awaited by its drain task instead. There is
 deliberately no `Client` field on `HydraLspBackend`, so a handler cannot go around it.
 
 This is not a tidiness rule, it is a liveness one. `tower_lsp::Server::serve` aborts the stream feeding stdout the moment stdin reaches end of file, and an aborted stream is never polled again. Its server-to-client queue holds one message, so the *second* notification a handler sends waits for space nobody will free; an outgoing request is worse, because no reply can arrive once the stdin reader has stopped. Either way the handler never finishes, `serve()` never returns, and the process stays alive doing nothing.
@@ -226,12 +226,12 @@ Routing the client through the outbox makes this sturdier by accident: `did_chan
 
 In `hydra-lsp`:
 
-- `src/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
+- `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
 - `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_input`; the `document_inputs` lock order is documented on the field in `src/backend.rs`.
-- `src/backend/handlers.rs` — the `LanguageServer` impl, including `initialize`, and `spawn_definition_lookup`.
-- `src/backend/diagnostics.rs` — `compute_diagnostics` and the publish helpers, and the pull path's report building.
-- `src/outbox.rs` — the outbound queue and its drain task.
+- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `spawn_definition_lookup` in `lookup.rs`.
+- `src/backend/handlers/diagnostic.rs` — the pull handler, `compute_diagnostics` and the publish helpers. The report building is in `src/ide/diagnostics/report.rs`.
+- `src/backend/outbox.rs` — the outbound queue and its drain task.
 - `tests/server_cli.rs` — `EXIT_TIMEOUT`, the guard against the outbox hang coming back.
 
 In `hydrust-vscode`:

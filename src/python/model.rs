@@ -1,6 +1,8 @@
 //! What the Python analysis produces: signatures, classes, methods, and why a
 //! `_target_` could not be resolved.
 
+use ruff_db::files::File;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSignature {
     pub name: String,
@@ -316,6 +318,55 @@ pub struct ClassAttributeInfo {
     pub name: String,
     /// The value as a string (e.g., "ModelFactory", "SomeModule.SomeClass")
     pub value: String,
+}
+
+/// Successfully resolved Python definition data.
+#[derive(Clone)]
+pub struct ResolvedDefinition {
+    pub definition_info: DefinitionInfo,
+    pub file: File,
+    // The runtime implementation of the definition, if the definition was found in a
+    // stub.
+    pub source: Option<SourceDefinition>,
+    pub module_name: String,
+    pub symbol_name: String,
+    pub target_path: TargetPath,
+}
+
+/// A `_target_` split into its module and attribute path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetPath {
+    pub module: String,
+    pub attributes: Vec<String>,
+}
+
+impl TargetPath {
+    /// Split `target` so that its first `module_end` dotted parts are the
+    /// module and the rest are the attributes.
+    ///
+    /// Panics if `module_end` is greater than the number of dotted parts.
+    pub fn split(target: &str, module_end: usize) -> Self {
+        let parts: Vec<&str> = target.split('.').collect();
+        Self {
+            module: parts[..module_end].join("."),
+            attributes: parts[module_end..]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SourceDefinition {
+    pub file: File,
+    pub ranges: Vec<SourceRange>,
+}
+
+/// Split a dotted path at its last dot, into module path and symbol name.
+/// Example: "myproject.models.MyClass" -> ("myproject.models", "MyClass")
+pub(super) fn split_target(target: &str) -> Option<(&str, &str)> {
+    target.rsplit_once('.')
 }
 
 #[cfg(test)]
@@ -649,5 +700,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(DefinitionInfo::Method(method).implicit_param(), Some("cls"));
+    }
+
+    #[test]
+    fn test_split_target() {
+        assert_eq!(
+            split_target("myproject.models.MyClass"),
+            Some(("myproject.models", "MyClass"))
+        );
+    }
+
+    #[test]
+    fn test_split_target_short() {
+        assert_eq!(split_target("module.Class"), Some(("module", "Class")));
+    }
+
+    #[test]
+    fn test_split_target_invalid() {
+        assert_eq!(split_target("InvalidTarget"), None);
+    }
+
+    #[test]
+    fn test_split_target_deeply_nested() {
+        assert_eq!(
+            split_target("a.b.c.d.e.FinalClass"),
+            Some(("a.b.c.d.e", "FinalClass"))
+        );
     }
 }

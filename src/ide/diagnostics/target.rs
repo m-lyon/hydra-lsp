@@ -3,10 +3,10 @@ use std::collections::HashSet;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 
 use super::diagnostic_in;
-use crate::python::cache::{
-    PythonConfig, TargetString, is_builtin_symbol, resolved_definition, resolver_environment,
-};
+use crate::python::definition::{TargetString, resolved_definition};
+use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::python::model::{DefinitionInfo, ResolveError};
+use crate::python::modules::is_builtin_symbol;
 use crate::python::typeshed::BUILTINS_MODULE;
 use crate::rules::DiagnosticRule;
 use crate::yaml::HydraObject;
@@ -80,7 +80,7 @@ fn target_format_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostics::test_support::{build_hydra_object, test_env};
+    use crate::ide::diagnostics::test_support::{build_hydra_object, test_env};
     use crate::python::test_support::get_simple_test_dir;
 
     // ==================== ResolveError::rule tests ====================

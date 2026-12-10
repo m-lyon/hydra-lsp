@@ -22,11 +22,13 @@ use ty_python_core::platform::PythonPlatform;
 use ty_python_core::{Program, ProgramFile, semantic_index};
 use ty_python_semantic::{ResolvedDefinition as TyDefinition, map_stub_definition};
 
-use super::cache::{
-    ClassKey, ResolvedDefinition, SourceDefinition, SymbolName, class_defining_method,
-};
+use super::model::{ResolvedDefinition, SourceDefinition};
+
+use super::modules::SymbolName;
+
 use super::extract::{extract_class_info, extract_method_info, source_range};
 use super::model::{DefinitionInfo, MethodInfo, ResolveError, SourcePosition};
+use super::mro::{ClassKey, class_defining_method};
 use super::resolve::extract_definition_info;
 
 /// [`extract_definition_info`], with the definition's runtime implementation
@@ -130,7 +132,7 @@ fn map_definition_at(
     // is never given a semantic index.
     stub_file_to_real_module(db, ResolverFile::new(db, stub, environment))?;
 
-    // The same program `cache::program` builds for the session, so this
+    // The same program `environment::program` builds for the session, so this
     // shares its parses and semantic indexes.
     let program = Program::new(db, PythonPlatform::default(), environment);
     let program_file = ProgramFile::new(db, stub, program);
@@ -224,4 +226,256 @@ fn definition_statement_at(
     let mut finder = Finder { start, found: None };
     source_order::walk_body(&mut finder, parsed.suite());
     finder.found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::python::test_support::{
+        Layout, builtins_stub, docstring, on_disk, vendored, write_file,
+    };
+
+    /// Every stdlib module resolves from its stub, even when the interpreter's
+    /// stdlib has no source to offer, as when it was not found.
+    #[test]
+    fn test_stdlib_module_without_source_resolves_to_its_stub() {
+        let layout = Layout::new();
+        assert_eq!(
+            layout.resolve("collections"),
+            Some(vendored("stdlib/collections/__init__.pyi"))
+        );
+        let (_, _, source) = layout.definition("collections.OrderedDict");
+        assert_eq!(source, None);
+    }
+
+    #[test]
+    fn test_stdlib_definition_takes_location_from_source_and_keeps_stub_docstring() {
+        let layout = Layout::new();
+        let source = layout.stdlib.join("collections").join("__init__.py");
+        write_file(
+            &source,
+            "class OrderedDict(dict):\n    'From the source.'\n",
+        );
+
+        let (info, typing, source_path) = layout.definition("collections.OrderedDict");
+        assert_eq!(typing, vendored("stdlib/collections/__init__.pyi"));
+        assert_eq!(source_path, Some(on_disk(&source)));
+        assert_eq!(
+            docstring(&info),
+            Some("Dictionary that remembers insertion order")
+        );
+    }
+
+    /// The stub hides private names, but with a source to confirm it a private
+    /// stdlib name is one Hydra can import.
+    #[test]
+    fn test_private_stdlib_name_with_source_resolves() {
+        let layout = Layout::new();
+        write_file(
+            &layout.stdlib.join("collections").join("__init__.py"),
+            "class _OrderedDictKeysView:\n    pass\n",
+        );
+
+        let (_, _, source) = layout.definition("collections._OrderedDictKeysView");
+        assert!(source.is_some());
+    }
+
+    /// The runtime module can re-export the definition, as `pathlib` does from
+    /// `pathlib._local` from Python 3.13. ty resolves that import against the
+    /// stubs, and with no `pathlib/_local.pyi` there it stops at the import,
+    /// as ty's own go-to-definition does.
+    #[test]
+    fn test_stdlib_source_stops_at_a_runtime_only_reexport() {
+        let layout = Layout::new();
+        let pathlib = layout.stdlib.join("pathlib");
+        write_file(&pathlib.join("__init__.py"), "from ._local import Path\n");
+        write_file(
+            &pathlib.join("_local.py"),
+            "class Path:\n    'PurePath subclass that can make system calls.'\n",
+        );
+
+        let (_, _, source) = layout.definition("pathlib.Path");
+        assert_eq!(source, Some(on_disk(&pathlib.join("__init__.py"))));
+    }
+
+    #[test]
+    fn test_stub_method_takes_docs_from_source() {
+        let layout = Layout::new();
+        let source = layout.workspace.join("typed.py");
+        write_file(
+            &source,
+            "class Path:\n    @classmethod\n    def home(cls):\n        'Return the home directory.'\n",
+        );
+        write_file(
+            &layout.workspace.join("typed.pyi"),
+            "class Path:\n    @classmethod\n    def home(cls) -> Path: ...\n",
+        );
+
+        let (info, _, source_path) = layout.definition("typed.Path.home");
+        assert_eq!(source_path, Some(on_disk(&source)));
+        assert_eq!(docstring(&info), Some("Return the home directory."));
+    }
+
+    /// The source's own docstring wins over one the stub class only inherits.
+    #[test]
+    fn test_source_docstring_wins_over_inherited_stub_docstring() {
+        let layout = Layout::new();
+        write_file(
+            &layout.workspace.join("typed.py"),
+            "class Base:\n    pass\nclass Child(Base):\n    'From the source.'\n",
+        );
+        write_file(
+            &layout.workspace.join("typed.pyi"),
+            "class Base:\n    'Base doc'\nclass Child(Base): ...\n",
+        );
+
+        let (info, _, source) = layout.definition("typed.Child");
+        assert!(source.is_some());
+        assert_eq!(docstring(&info), Some("From the source."));
+    }
+
+    /// A stub's own docstring wins over the source's, as in ty's hover.
+    #[test]
+    fn test_stub_docstring_wins_over_source() {
+        let layout = Layout::new();
+        write_file(
+            &layout.workspace.join("typed.py"),
+            "def f(x):\n    'From the source.'\n",
+        );
+        write_file(
+            &layout.workspace.join("typed.pyi"),
+            "def f(x: int) -> int:\n    'From the stub.'\n",
+        );
+
+        let (info, _, source) = layout.definition("typed.f");
+        assert!(source.is_some());
+        assert_eq!(docstring(&info), Some("From the stub."));
+    }
+
+    /// `os.path` is `ntpath` or `posixpath` at run time, and its stub
+    /// re-exports the host platform's one.
+    #[test]
+    fn test_os_path_function_resolves_through_the_platform_module() {
+        let layout = Layout::new();
+        let (_, typing, _) = layout.definition("os.path.join");
+        let expected = if cfg!(windows) {
+            "stdlib/ntpath.pyi"
+        } else {
+            "stdlib/posixpath.pyi"
+        };
+        assert_eq!(typing, vendored(expected));
+    }
+
+    /// A method the class inherits resolves to the base that defines it.
+    #[test]
+    fn test_inherited_method_resolves_to_the_defining_base() {
+        let layout = Layout::new();
+        let source = layout.workspace.join("typed.py");
+        write_file(
+            &source,
+            "class Base:\n    def run(self):\n        'Run it.'\n\nclass Child(Base):\n    pass\n",
+        );
+        write_file(
+            &layout.workspace.join("typed.pyi"),
+            "class Base:\n    def run(self) -> None: ...\n\nclass Child(Base): ...\n",
+        );
+
+        let (info, _, source_path) = layout.definition("typed.Child.run");
+        let DefinitionInfo::Method(method) = &info else {
+            panic!("run is a method");
+        };
+        assert_eq!(method.class_name, "Base");
+        assert_eq!(source_path, Some(on_disk(&source)));
+        assert_eq!(docstring(&info), Some("Run it."));
+    }
+
+    /// The stub declares the method on the class, while the implementation
+    /// inherits it from a base.
+    #[test]
+    fn test_method_the_implementation_inherits_maps_to_the_base() {
+        let layout = Layout::new();
+        let source = layout.workspace.join("typed.py");
+        write_file(
+            &source,
+            "class Base:\n    def run(self):\n        'Run it.'\n\nclass Child(Base):\n    pass\n",
+        );
+        write_file(
+            &layout.workspace.join("typed.pyi"),
+            "class Base: ...\n\nclass Child(Base):\n    def run(self) -> None: ...\n",
+        );
+
+        let db = layout.db();
+        let def = definition_with_source(&db, "typed.Child.run", layout.environment(&db))
+            .expect("typed.Child.run should resolve");
+        let source_def = def.source.expect("the implementation is found");
+        assert_eq!(source_def.file.path(&db), &on_disk(&source));
+        assert_eq!(
+            source_def.ranges[0].start.line, 1,
+            "the range is `Base.run`"
+        );
+        assert_eq!(docstring(&def.definition_info), Some("Run it."));
+    }
+
+    /// A stub-only module has no source, so its definition keeps the stub.
+    #[test]
+    fn test_compiled_in_definition_has_no_source() {
+        let layout = Layout::new();
+        let (_, typing, source) = layout.definition("builtins.len");
+        assert_eq!(typing, builtins_stub());
+        assert_eq!(source, None);
+    }
+
+    /// Types come from a `<name>-stubs` package, docstrings and navigation from
+    /// the package it stubs.
+    #[test]
+    fn test_stub_package_definition_takes_docs_from_the_package() {
+        let layout = Layout::new();
+        let package = layout.site_packages.join("acme").join("__init__.py");
+        write_file(&package, "def run(x):\n    'Run it.'\n");
+        let stub = layout.site_packages.join("acme-stubs").join("__init__.pyi");
+        write_file(&stub, "def run(x: int) -> None: ...\n");
+
+        let (info, typing, source) = layout.definition("acme.run");
+        assert_eq!(typing, on_disk(&stub));
+        assert_eq!(source, Some(on_disk(&package)));
+        let DefinitionInfo::Function(sig) = info else {
+            panic!("run is a function");
+        };
+        assert_eq!(sig.docstring.as_deref(), Some("Run it."));
+        assert_eq!(
+            sig.parameters[0].type_annotation.as_deref(),
+            Some("int"),
+            "the signature comes from the stub"
+        );
+    }
+
+    #[test]
+    fn test_stub_next_to_source_takes_docs_from_source() {
+        let layout = Layout::new();
+        let source = layout.workspace.join("typed.py");
+        write_file(&source, "def f(x):\n    'Documented.'\n");
+        write_file(
+            &layout.workspace.join("typed.pyi"),
+            "def f(x: int) -> int: ...\n",
+        );
+
+        let (info, _, source_path) = layout.definition("typed.f");
+        assert_eq!(source_path, Some(on_disk(&source)));
+        assert_eq!(docstring(&info), Some("Documented."));
+    }
+
+    /// A stub whose source keeps its own docstring keeps that one.
+    #[test]
+    fn test_stub_docstring_is_kept_without_one_in_source() {
+        let layout = Layout::new();
+        write_file(&layout.workspace.join("typed.py"), "def f(x):\n    pass\n");
+        write_file(
+            &layout.workspace.join("typed.pyi"),
+            "def f(x: int) -> int:\n    'From the stub.'\n",
+        );
+
+        let (info, _, _) = layout.definition("typed.f");
+        assert_eq!(docstring(&info), Some("From the stub."));
+    }
 }

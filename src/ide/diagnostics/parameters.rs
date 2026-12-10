@@ -345,7 +345,7 @@ pub fn narrow_overloads(definition: &mut DefinitionInfo, hydra_obj: &HydraObject
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostics::test_support::{build_hydra_object, codes, make_param};
+    use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param};
     use crate::python::test_support::{sig_for, sig_param};
     use crate::yaml::{ConfigValue, HydraParameter, YamlValue};
 

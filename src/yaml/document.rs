@@ -3,8 +3,7 @@ use std::sync::Arc;
 use salsa::Setter;
 use tracing::debug;
 
-use crate::python::cache::{PythonConfig, TargetString, target_shape};
-use crate::yaml::{HydraSemanticToken, ParsedContent, YamlParseError, YamlParser};
+use super::{ParsedContent, YamlParseError, is_hydra_text, parse};
 
 /// A salsa input representing a document's source text.
 ///
@@ -86,7 +85,7 @@ impl Eq for ParsedYaml {}
 pub fn is_hydra_file(db: &dyn salsa::Database, input: DocumentInput) -> bool {
     debug!("is_hydra_file: executing (cache miss)");
     let text = input.text(db);
-    YamlParser::is_hydra_file(text)
+    is_hydra_text(text)
 }
 
 /// Cached YAML parsing for a document.
@@ -103,32 +102,13 @@ pub fn is_hydra_file(db: &dyn salsa::Database, input: DocumentInput) -> bool {
 pub fn parsed_yaml(db: &dyn salsa::Database, input: DocumentInput) -> ParsedYaml {
     debug!("parsed_yaml: executing (cache miss)");
     let text = input.text(db);
-    ParsedYaml::new(YamlParser::parse(text))
-}
-
-/// Cached semantic-token list for a document.
-#[salsa::tracked(lru = 256)]
-pub fn semantic_tokens(
-    db: &dyn ty_python_semantic::Db,
-    input: DocumentInput,
-    config: PythonConfig,
-) -> Vec<HydraSemanticToken> {
-    debug!("semantic_tokens: executing (cache miss)");
-    let parsed = parsed_yaml(db, input);
-    let Ok(content) = parsed.result() else {
-        return Vec::new();
-    };
-    content.extract_semantic_tokens(|target| {
-        target_shape(db, config, TargetString::new(db, target.to_string()))
-    })
+    ParsedYaml::new(parse(text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::database::tests::TestDb;
-    use crate::python::test_support::filesystem_root;
-    use crate::yaml::SemanticTokenType;
 
     fn hydra_yaml() -> &'static str {
         "# @hydra\nmodel:\n  _target_: my.Module\n  param: 42\n"
@@ -136,15 +116,6 @@ mod tests {
 
     fn non_hydra_yaml() -> &'static str {
         "server:\n  host: localhost\n  port: 8080\n"
-    }
-
-    /// A config whose workspace holds no Python, so no target resolves.
-    fn empty_config(db: &TestDb) -> PythonConfig {
-        PythonConfig::frozen(
-            db,
-            filesystem_root().join("empty-workspace"),
-            Some("/nonexistent/python".into()),
-        )
     }
 
     #[test]
@@ -281,61 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn test_semantic_tokens_hydra_file() {
-        let db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
-        let config = empty_config(&db);
-        let tokens = semantic_tokens(&db, input, config);
-        // "my.Module" → at least a namespace token + a class token + a property token
-        assert!(!tokens.is_empty(), "should produce tokens for a hydra file");
-    }
-
-    #[test]
-    fn test_semantic_tokens_non_hydra_file() {
-        let db = TestDb::new();
-        let input = DocumentInput::new(&db, non_hydra_yaml().to_string(), 1);
-        let config = empty_config(&db);
-        let tokens = semantic_tokens(&db, input, config);
-        // Non-hydra YAML has no targets → no tokens
-        assert!(
-            tokens.is_empty(),
-            "should produce no tokens for a non-hydra file"
-        );
-    }
-
-    #[test]
-    fn test_semantic_tokens_cache_returns_same_slice() {
-        let db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
-        let config = empty_config(&db);
-        let t1 = semantic_tokens(&db, input, config) as *const _;
-        let t2 = semantic_tokens(&db, input, config) as *const _;
-        // Both calls return a reference to the same cached allocation.
-        assert!(std::ptr::eq(t1, t2), "should be the same cached Vec");
-    }
-
-    #[test]
-    fn test_semantic_tokens_invalidates_on_change() {
-        let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
-        let config = empty_config(&db);
-        let count_before = semantic_tokens(&db, input, config).len();
-
-        // Change content to add a second target — token count should increase.
-        input.set_text(&mut db).to(
-            "# @hydra\nmodel:\n  _target_: my.Module\n  param: 42\nother:\n  _target_: other.Class\n"
-                .to_string(),
-        );
-        input.set_version(&mut db).to(2);
-
-        let count_after = semantic_tokens(&db, input, config).len();
-        assert!(
-            count_after > count_before,
-            "token count should increase after adding a second target"
-        );
-    }
-
-    #[test]
     fn test_close_then_reopen_reuses_input_and_recomputes() {
         let mut db = TestDb::new();
         let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
@@ -377,196 +293,5 @@ optimizer:
         let parsed = parsed_yaml(&db, input);
         let content = parsed.result().unwrap();
         assert_eq!(content.hydra_objects.len(), 2);
-    }
-
-    const MODELS_PY: &str = "\
-class partial:
-    pass
-
-
-def MakeModel():
-    pass
-
-
-class Factory:
-    @classmethod
-    def from_config(cls, config):
-        pass
-
-    class Inner:
-        pass
-
-
-class Outer:
-    factory = Factory
-
-
-class Twice:
-    outer = Outer
-";
-
-    /// A workspace with `pkg/models.py` holding `source`, and a config for it.
-    fn models_workspace(db: &mut TestDb, source: &str) -> PythonConfig {
-        use ruff_db::system::DbWithWritableSystem;
-
-        let workspace = filesystem_root().join("workspace");
-        db.write_file(workspace.join("pkg/__init__.py"), "")
-            .expect("write __init__");
-        db.write_file(workspace.join("pkg/models.py"), source)
-            .expect("write models");
-        let config = PythonConfig::frozen(db, workspace, Some("/nonexistent/python".into()));
-        db.set_python_config(config);
-        config
-    }
-
-    /// The `(text, type)` of each token on the `_target_` value of `target`.
-    fn target_tokens(
-        db: &TestDb,
-        config: PythonConfig,
-        target: &str,
-    ) -> Vec<(String, SemanticTokenType)> {
-        let line = format!("  _target_: {target}");
-        let input = DocumentInput::new(db, format!("# @hydra\nobj:\n{line}\n"), 1);
-        semantic_tokens(db, input, config)
-            .iter()
-            .filter(|t| t.line == 2 && t.token_type != SemanticTokenType::Property)
-            .map(|t| {
-                let start = t.start_char as usize;
-                let text = line[start..start + t.length as usize].to_string();
-                (text, t.token_type)
-            })
-            .collect()
-    }
-
-    fn tokens(expected: &[(&str, SemanticTokenType)]) -> Vec<(String, SemanticTokenType)> {
-        expected
-            .iter()
-            .map(|(text, ty)| (text.to_string(), *ty))
-            .collect()
-    }
-
-    #[test]
-    fn test_semantic_tokens_use_resolved_kinds() {
-        use SemanticTokenType::{Class, Function, Method, Namespace};
-
-        let mut db = TestDb::new();
-        let config = models_workspace(&mut db, MODELS_PY);
-
-        assert_eq!(
-            target_tokens(&db, config, "pkg.models.partial"),
-            tokens(&[
-                ("pkg", Namespace),
-                ("models", Namespace),
-                ("partial", Class)
-            ])
-        );
-        assert_eq!(
-            target_tokens(&db, config, "pkg.models.MakeModel"),
-            tokens(&[
-                ("pkg", Namespace),
-                ("models", Namespace),
-                ("MakeModel", Function)
-            ])
-        );
-        assert_eq!(
-            target_tokens(&db, config, "pkg.models.Factory.from_config"),
-            tokens(&[
-                ("pkg", Namespace),
-                ("models", Namespace),
-                ("Factory", Class),
-                ("from_config", Method)
-            ])
-        );
-        assert_eq!(
-            target_tokens(&db, config, "pkg.models.Factory.Inner"),
-            tokens(&[
-                ("pkg", Namespace),
-                ("models", Namespace),
-                ("Factory", Class),
-                ("Inner", Class)
-            ])
-        );
-        assert_eq!(
-            target_tokens(&db, config, "pkg.models.Outer.factory.from_config"),
-            tokens(&[
-                ("pkg", Namespace),
-                ("models", Namespace),
-                ("Outer", Class),
-                ("factory", Class),
-                ("from_config", Method)
-            ])
-        );
-        assert_eq!(
-            target_tokens(&db, config, "pkg.models.Twice.outer.factory"),
-            tokens(&[
-                ("pkg", Namespace),
-                ("models", Namespace),
-                ("Twice", Class),
-                ("outer", Class),
-                ("factory", Class)
-            ])
-        );
-    }
-
-    #[test]
-    fn test_semantic_tokens_fall_back_for_unresolved_targets() {
-        use SemanticTokenType::{Class, Namespace};
-
-        let mut db = TestDb::new();
-        let config = models_workspace(&mut db, MODELS_PY);
-
-        assert_eq!(
-            target_tokens(&db, config, "missing.Outer.Inner"),
-            tokens(&[
-                ("missing", Namespace),
-                ("Outer", Namespace),
-                ("Inner", Class)
-            ])
-        );
-    }
-
-    /// A Python edit re-runs `semantic_tokens` only when it changes the shape
-    /// of a target the document names.
-    #[test]
-    fn test_semantic_tokens_rerun_only_when_a_shape_changes() {
-        use ruff_db::system::DbWithWritableSystem;
-
-        let (mut db, log) = TestDb::with_execution_log();
-        let config = models_workspace(&mut db, MODELS_PY);
-        let models = filesystem_root().join("workspace/pkg/models.py");
-        let input = DocumentInput::new(
-            &db,
-            "# @hydra\nobj:\n  _target_: pkg.models.partial\n".to_string(),
-            1,
-        );
-        let ran_tokens = |db: &TestDb| {
-            semantic_tokens(db, input, config);
-            db.take_executed(&log)
-                .iter()
-                .any(|name| name == "semantic_tokens")
-        };
-        assert!(ran_tokens(&db), "the first request computes the tokens");
-
-        db.write_file(&models, format!("{MODELS_PY}\nEXTRA = 1\n"))
-            .expect("edit models");
-        assert!(
-            !ran_tokens(&db),
-            "an edit that keeps every shape must not re-run semantic_tokens"
-        );
-
-        db.write_file(
-            &models,
-            MODELS_PY.replace("class partial:", "def partial():"),
-        )
-        .expect("edit models");
-        assert!(
-            ran_tokens(&db),
-            "an edit that turns the class into a function must re-run semantic_tokens"
-        );
-        let tokens = semantic_tokens(&db, input, config);
-        assert_eq!(
-            tokens.last().map(|t| t.token_type),
-            Some(SemanticTokenType::Function)
-        );
     }
 }

@@ -1,10 +1,13 @@
-pub(crate) mod cache;
 pub(crate) mod call_check;
+pub(crate) mod definition;
 mod env;
+pub(crate) mod environment;
 mod extract;
 pub(crate) mod format;
 mod import_resolver;
 pub(crate) mod model;
+pub(crate) mod modules;
+mod mro;
 mod resolve;
 mod stub_mapping;
 pub(crate) mod typeshed;
@@ -13,11 +16,20 @@ mod value_type;
 /// Helpers shared by the unit tests of the modules above.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use super::model::{FunctionSignature, ParameterInfo, ParameterKind, SourceRange};
-    use crate::database::HydraDatabase;
-    use ruff_db::files::{File, system_path_to_file};
-    use ruff_db::system::SystemPathBuf;
+    use ruff_db::files::{File, FilePath, system_path_to_file};
+    use ruff_db::system::{SystemPath, SystemPathBuf};
+    use ruff_db::vendored::VendoredPathBuf;
+    use ruff_python_ast::PythonVersion;
     use std::path::{Path, PathBuf};
+    use ty_module_resolver::ResolverEnvironment;
+
+    use super::environment::resolver_environment_from_parts;
+    use super::model::{
+        DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind, SourceRange,
+    };
+    use super::modules::resolve_module_by_name;
+    use super::stub_mapping::definition_with_source;
+    use crate::database::HydraDatabase;
 
     /// The `tests/workspace/<name>` fixture directory.
     pub(crate) fn fixture_dir(name: &str) -> PathBuf {
@@ -130,11 +142,98 @@ pub(crate) mod test_support {
         db: &dyn ty_module_resolver::Db,
         target: &str,
         roots: &[PathBuf],
-    ) -> Result<super::cache::ResolvedDefinition, super::model::ResolveError> {
+    ) -> Result<super::model::ResolvedDefinition, super::model::ResolveError> {
         super::resolve::extract_definition_info(
             db,
             target,
-            super::cache::resolver_environment_for_roots(db, roots),
+            super::environment::resolver_environment_for_roots(db, roots),
         )
+    }
+
+    /// A workspace, a site-packages directory and an interpreter's stdlib
+    /// directory on disk, each starting empty.
+    pub(crate) struct Layout {
+        _tmp: tempfile::TempDir,
+        pub(crate) workspace: PathBuf,
+        pub(crate) site_packages: PathBuf,
+        pub(crate) stdlib: PathBuf,
+    }
+
+    /// The path of the vendored `builtins` stub.
+    pub(crate) fn builtins_stub() -> FilePath {
+        vendored("stdlib/builtins.pyi")
+    }
+
+    pub(crate) fn docstring(info: &DefinitionInfo) -> Option<&str> {
+        match info {
+            DefinitionInfo::Function(sig) => sig.docstring.as_deref(),
+            DefinitionInfo::Class(class) => class.docstring.as_deref(),
+            DefinitionInfo::Method(method) => method.signature.docstring.as_deref(),
+        }
+    }
+
+    impl Layout {
+        pub(crate) fn new() -> Self {
+            let tmp = tempfile::TempDir::new().expect("tempdir");
+            let root = canonicalize(tmp.path());
+            let workspace = root.join("workspace");
+            let site_packages = root.join("venv").join("site-packages");
+            let stdlib = root.join("python").join("lib");
+            std::fs::create_dir_all(&workspace).expect("create workspace");
+            std::fs::create_dir_all(&site_packages).expect("create site-packages");
+            std::fs::create_dir_all(&stdlib).expect("create stdlib");
+            Self {
+                _tmp: tmp,
+                workspace,
+                site_packages,
+                stdlib,
+            }
+        }
+
+        pub(crate) fn db(&self) -> HydraDatabase {
+            HydraDatabase::new(SystemPath::from_std_path(&self.workspace).unwrap())
+        }
+
+        pub(crate) fn environment<'db>(&self, db: &'db HydraDatabase) -> ResolverEnvironment<'db> {
+            resolver_environment_from_parts(
+                db,
+                vec![system_path(&self.workspace)],
+                vec![system_path(&self.site_packages)],
+                Some(system_path(&self.stdlib)),
+                PythonVersion::latest_ty(),
+            )
+        }
+
+        pub(crate) fn resolve(&self, module: &str) -> Option<FilePath> {
+            let db = self.db();
+            resolve_module_by_name(&db, module, self.environment(&db))
+                .map(|file| file.path(&db).clone())
+        }
+
+        /// The definition `target` resolves to, with the path of its typing
+        /// file and of its runtime source, if any.
+        pub(crate) fn definition(
+            &self,
+            target: &str,
+        ) -> (DefinitionInfo, FilePath, Option<FilePath>) {
+            let db = self.db();
+            let def = definition_with_source(&db, target, self.environment(&db))
+                .unwrap_or_else(|err| panic!("{target} should resolve: {err}"));
+            let source = def
+                .source
+                .as_ref()
+                .map(|source| source.file.path(&db).clone());
+            (def.definition_info, def.file.path(&db).clone(), source)
+        }
+    }
+
+    /// The path of the file at `path` on disk.
+    pub(crate) fn on_disk(path: &Path) -> FilePath {
+        system_path(path).into()
+    }
+
+    /// The path of the vendored typeshed file at `path`.
+    pub(crate) fn vendored(path: &str) -> FilePath {
+        VendoredPathBuf::from(path).into()
     }
 }

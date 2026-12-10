@@ -10,7 +10,7 @@ use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::{AnalysisSettings, PythonVersionWithSource, default_lint_registry};
 
-use crate::python::cache::{PythonConfig, program, python_version_with_source};
+use crate::python::environment::{PythonConfig, program, python_version_with_source};
 
 /// The core Salsa database for hydrust.
 ///
@@ -373,7 +373,7 @@ pub mod tests {
 
     #[test]
     fn test_hydra_database_memory_usage_after_queries() {
-        use crate::yaml_cache::{DocumentInput, is_hydra_file, parsed_yaml};
+        use crate::yaml::document::{DocumentInput, is_hydra_file, parsed_yaml};
 
         let mut db = TestDb::new();
         let input =
@@ -393,13 +393,13 @@ pub mod tests {
     fn test_testdb_new() {
         let db = TestDb::new();
         // Verify basic salsa operations work
-        let input = crate::yaml_cache::DocumentInput::new(&db, "test".to_string(), 0);
+        let input = crate::yaml::document::DocumentInput::new(&db, "test".to_string(), 0);
         assert_eq!(input.text(&db), "test");
     }
 
     #[test]
     fn test_hydra_database_clone() {
-        use crate::yaml_cache::{DocumentInput, is_hydra_file};
+        use crate::yaml::document::{DocumentInput, is_hydra_file};
 
         let db = crate::python::test_support::test_db();
         let input = DocumentInput::new(&db, "# @hydra\n_target_: a.B\n".to_string(), 1);
