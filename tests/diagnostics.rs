@@ -1667,3 +1667,42 @@ from_config_bare:
         .collect();
     assert!(summary.is_empty(), "got: {summary:?}");
 }
+
+/// A static method whose decorator is bound under another name takes no implicit first
+/// parameter, so the config must pass `value` and is told when it does not.
+#[tokio::test]
+async fn test_aliased_staticmethod_targets() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let content = r#"# @hydra
+module_alias:
+  _target_: aliased_decorators.AliasedFactory.module_static
+  value: 1
+
+imported:
+  _target_: aliased_decorators.AliasedFactory.imported_static
+  value: 1
+
+assigned:
+  _target_: aliased_decorators.AliasedFactory.assigned_static
+  value: 1
+
+missing:
+  _target_: aliased_decorators.AliasedFactory.imported_static
+"#;
+    ctx.open_document("aliased_static.yaml", content.to_string())
+        .await;
+
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    let summary: Vec<_> = dp
+        .diagnostics
+        .iter()
+        .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+        .collect();
+    assert_eq!(summary.len(), 1, "got: {summary:?}");
+    assert!(
+        summary[0].starts_with("14: missing-argument:") && summary[0].contains("'value'"),
+        "got: {summary:?}"
+    );
+}

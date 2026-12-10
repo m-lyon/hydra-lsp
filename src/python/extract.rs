@@ -2,6 +2,7 @@
 //! and the AST visitors that pull out a function, class, method or class
 //! attribute by name.
 
+use super::import_resolver::{ModuleAliases, TYPING_MODULES};
 use super::model::{
     ClassAttributeInfo, ClassInfo, FunctionSignature, MethodInfo, ParameterInfo, ParameterKind,
     SourcePosition, SourceRange,
@@ -63,10 +64,12 @@ pub(super) fn extract_function_signature(
     python_version: PythonVersion,
 ) -> Option<FunctionSignature> {
     find_in_module(db, file, python_version, |suite, source| {
+        let aliases = decorator_aliases(suite);
         let mut visitor = FunctionExtractor {
             target_name: function_name,
             result: None,
             source,
+            aliases: &aliases,
         };
         visitor.visit_body(suite);
         visitor.result
@@ -80,29 +83,30 @@ pub(super) fn module_defines_top_level(
     name: &str,
     python_version: PythonVersion,
 ) -> bool {
-    fn body_binds(body: &[Stmt], name: &str) -> bool {
+    fn body_binds(body: &[Stmt], name: &str, aliases: &ModuleAliases) -> bool {
         body.iter().any(|stmt| match stmt {
             Stmt::FunctionDef(func_def) => {
                 func_def.name.as_str() == name
-                    && !has_type_check_only_decorator(&func_def.decorator_list)
+                    && !has_type_check_only_decorator(&func_def.decorator_list, aliases)
             }
             Stmt::ClassDef(class_def) => {
                 class_def.name.as_str() == name
-                    && !has_type_check_only_decorator(&class_def.decorator_list)
+                    && !has_type_check_only_decorator(&class_def.decorator_list, aliases)
             }
             Stmt::Assign(_) | Stmt::AnnAssign(_) => assigned_value(stmt, name).is_some(),
             Stmt::If(if_stmt) => {
-                body_binds(&if_stmt.body, name)
+                body_binds(&if_stmt.body, name, aliases)
                     || if_stmt
                         .elif_else_clauses
                         .iter()
-                        .any(|clause| body_binds(&clause.body, name))
+                        .any(|clause| body_binds(&clause.body, name, aliases))
             }
             _ => false,
         })
     }
 
-    body_binds(parsed_python_module(db, file, python_version).suite(), name)
+    let parsed = parsed_python_module(db, file, python_version);
+    body_binds(parsed.suite(), name, &decorator_aliases(parsed.suite()))
 }
 
 /// Extract class information from source code via salsa-cached parsing.
@@ -113,10 +117,12 @@ pub(super) fn extract_class_info(
     python_version: PythonVersion,
 ) -> Option<ClassInfo> {
     find_in_module(db, file, python_version, |suite, source| {
+        let aliases = decorator_aliases(suite);
         let mut visitor = ClassExtractor {
             target_name: class_name,
             result: None,
             source,
+            aliases: &aliases,
         };
         visitor.visit_body(suite);
         visitor.result
@@ -132,11 +138,13 @@ pub(super) fn extract_method_info(
     python_version: PythonVersion,
 ) -> Option<MethodInfo> {
     find_in_module(db, file, python_version, |suite, source| {
+        let aliases = decorator_aliases(suite);
         let mut visitor = MethodExtractor {
             class_name,
             method_name,
             result: None,
             source,
+            aliases: &aliases,
         };
         visitor.visit_body(suite);
         visitor.result
@@ -223,6 +231,7 @@ struct FunctionExtractor<'s> {
     target_name: &'s str,
     result: Option<FunctionSignature>,
     source: &'s str,
+    aliases: &'s ModuleAliases<'s>,
 }
 
 impl<'a> Visitor<'a> for FunctionExtractor<'_> {
@@ -237,8 +246,9 @@ impl<'a> Visitor<'a> for FunctionExtractor<'_> {
         if body.iter().any(|stmt| {
             matches!(stmt, Stmt::FunctionDef(func_def) if func_def.name.as_str() == self.target_name)
         }) {
-            self.result = extract_declared_signature(body, self.target_name, self.source)
-                .map(|(_, signature)| signature);
+            self.result =
+                extract_declared_signature(body, self.target_name, self.source, self.aliases)
+                    .map(|(_, signature)| signature);
             return;
         }
         for stmt in body {
@@ -264,6 +274,7 @@ struct ClassExtractor<'s> {
     target_name: &'s str,
     source: &'s str,
     result: Option<ClassInfo>,
+    aliases: &'s ModuleAliases<'s>,
 }
 
 impl<'a> Visitor<'a> for ClassExtractor<'_> {
@@ -275,7 +286,11 @@ impl<'a> Visitor<'a> for ClassExtractor<'_> {
         if let Stmt::ClassDef(class_def) = stmt
             && class_def.name.as_str() == self.target_name
         {
-            self.result = Some(extract_class_info_from_def(class_def, self.source));
+            self.result = Some(extract_class_info_from_def(
+                class_def,
+                self.source,
+                self.aliases,
+            ));
             return;
         }
 
@@ -290,6 +305,7 @@ struct MethodExtractor<'s> {
     method_name: &'s str,
     result: Option<MethodInfo>,
     source: &'s str,
+    aliases: &'s ModuleAliases<'s>,
 }
 
 /// Visitor to extract class attribute assignments from a class definition
@@ -343,12 +359,16 @@ impl<'a> Visitor<'a> for MethodExtractor<'_> {
 
         if let Stmt::ClassDef(class_def) = stmt
             && class_def.name.as_str() == self.class_name
-            && let Some((declaration, signature)) =
-                extract_declared_signature(&class_def.body, self.method_name, self.source)
+            && let Some((declaration, signature)) = extract_declared_signature(
+                &class_def.body,
+                self.method_name,
+                self.source,
+                self.aliases,
+            )
         {
             // Decorators come from the declaration actually chosen.
             let (is_classmethod, is_staticmethod) =
-                check_method_decorators(&declaration.decorator_list);
+                check_method_decorators(&declaration.decorator_list, self.aliases);
 
             self.result = Some(MethodInfo {
                 class_name: self.class_name.to_string(),
@@ -370,6 +390,7 @@ impl<'a> Visitor<'a> for MethodExtractor<'_> {
 fn resolve_declaration<'a>(
     body: &'a [Stmt],
     name: &str,
+    aliases: &ModuleAliases,
 ) -> Option<(&'a ast::StmtFunctionDef, bool)> {
     let declarations: Vec<&ast::StmtFunctionDef> = body
         .iter()
@@ -382,13 +403,13 @@ fn resolve_declaration<'a>(
     let first = *declarations.first()?;
     if !declarations
         .iter()
-        .any(|func_def| has_overload_decorator(&func_def.decorator_list))
+        .any(|func_def| has_overload_decorator(&func_def.decorator_list, aliases))
     {
         return Some((first, false));
     }
     match declarations
         .iter()
-        .find(|func_def| !has_overload_decorator(&func_def.decorator_list))
+        .find(|func_def| !has_overload_decorator(&func_def.decorator_list, aliases))
     {
         Some(implementation) => Some((implementation, false)),
         None => Some((first, true)),
@@ -401,22 +422,28 @@ fn extract_declared_signature<'a>(
     body: &'a [Stmt],
     name: &str,
     source: &str,
+    aliases: &ModuleAliases,
 ) -> Option<(&'a ast::StmtFunctionDef, FunctionSignature)> {
-    let (func_def, is_overloaded) = resolve_declaration(body, name)?;
+    let (func_def, is_overloaded) = resolve_declaration(body, name, aliases)?;
     let mut signature = extract_function_signature_from_def(func_def, source);
     signature.is_overloaded = is_overloaded;
-    signature.overloads = overload_signatures(body, name, source);
+    signature.overloads = overload_signatures(body, name, source, aliases);
     Some((func_def, signature))
 }
 
 /// The signature of every `@overload` declaration of `name` in `body`, in
 /// source order.
-fn overload_signatures(body: &[Stmt], name: &str, source: &str) -> Vec<FunctionSignature> {
+fn overload_signatures(
+    body: &[Stmt],
+    name: &str,
+    source: &str,
+    aliases: &ModuleAliases,
+) -> Vec<FunctionSignature> {
     body.iter()
         .filter_map(|stmt| match stmt {
             Stmt::FunctionDef(func_def)
                 if func_def.name.as_str() == name
-                    && has_overload_decorator(&func_def.decorator_list) =>
+                    && has_overload_decorator(&func_def.decorator_list, aliases) =>
             {
                 Some(extract_function_signature_from_def(func_def, source))
             }
@@ -425,38 +452,44 @@ fn overload_signatures(body: &[Stmt], name: &str, source: &str) -> Vec<FunctionS
         .collect()
 }
 
+/// The modules whose decorators extraction recognises.
+const DECORATOR_MODULES: &[&str] = &["abc", "builtins", "typing", "typing_extensions"];
+
+/// The names `suite` binds to the modules in [`DECORATOR_MODULES`] and their members.
+fn decorator_aliases(suite: &[Stmt]) -> ModuleAliases<'_> {
+    ModuleAliases::new(suite, DECORATOR_MODULES)
+}
+
 /// Check for `@overload`, however `typing.overload` was imported.
-fn has_overload_decorator(decorators: &[ast::Decorator]) -> bool {
-    has_decorator(decorators, "overload", None)
+fn has_overload_decorator(decorators: &[ast::Decorator], aliases: &ModuleAliases) -> bool {
+    has_decorator(decorators, aliases, TYPING_MODULES, "overload")
 }
 
 /// Check for `@type_check_only`, however `typing.type_check_only` was imported.
-fn has_type_check_only_decorator(decorators: &[ast::Decorator]) -> bool {
-    has_decorator(decorators, "type_check_only", None)
+fn has_type_check_only_decorator(decorators: &[ast::Decorator], aliases: &ModuleAliases) -> bool {
+    has_decorator(decorators, aliases, TYPING_MODULES, "type_check_only")
 }
 
-/// Match a decorator name, restricting the attribute form when a qualifier is given.
-fn has_decorator(decorators: &[ast::Decorator], name: &str, qualifier: Option<&str>) -> bool {
-    decorators.iter().any(|decorator| match &decorator.expression {
-        Expr::Name(expression) => expression.id.as_str() == name,
-        Expr::Attribute(attribute) => {
-            attribute.attr.as_str() == name
-                && qualifier.is_none_or(|qualifier| {
-                    matches!(attribute.value.as_ref(), Expr::Name(module) if module.id.as_str() == qualifier)
-                })
-        }
-        _ => false,
-    })
+/// Whether a decorator is `name` from one of `modules`, under any name the
+/// module bound it to.
+fn has_decorator(
+    decorators: &[ast::Decorator],
+    aliases: &ModuleAliases,
+    modules: &[&str],
+    name: &str,
+) -> bool {
+    decorators
+        .iter()
+        .any(|decorator| aliases.refers_to(&decorator.expression, modules, name))
 }
 
 /// Check if a function has @classmethod or @staticmethod decorators, or their deprecated
 /// `abc` subclasses
-fn check_method_decorators(decorators: &[ast::Decorator]) -> (bool, bool) {
+fn check_method_decorators(decorators: &[ast::Decorator], aliases: &ModuleAliases) -> (bool, bool) {
+    let has = |module, name| has_decorator(decorators, aliases, &[module], name);
     (
-        has_decorator(decorators, "classmethod", Some("builtins"))
-            || has_decorator(decorators, "abstractclassmethod", Some("abc")),
-        has_decorator(decorators, "staticmethod", Some("builtins"))
-            || has_decorator(decorators, "abstractstaticmethod", Some("abc")),
+        has("builtins", "classmethod") || has("abc", "abstractclassmethod"),
+        has("builtins", "staticmethod") || has("abc", "abstractstaticmethod"),
     )
 }
 
@@ -502,15 +535,19 @@ fn extract_function_signature_from_def(
 }
 
 /// Extract class info from a class definition node
-fn extract_class_info_from_def(class_def: &ast::StmtClassDef, source: &str) -> ClassInfo {
+fn extract_class_info_from_def(
+    class_def: &ast::StmtClassDef,
+    source: &str,
+    aliases: &ModuleAliases,
+) -> ClassInfo {
     let docstring = extract_docstring(&class_def.body);
 
     // Extract base classes
     let base_classes: Vec<String> = class_def.bases().iter().map(expr_to_string).collect();
 
-    let init_signature = extract_declared_signature(&class_def.body, "__init__", source)
+    let init_signature = extract_declared_signature(&class_def.body, "__init__", source, aliases)
         .map(|(_, signature)| signature);
-    let new_signature = extract_declared_signature(&class_def.body, "__new__", source)
+    let new_signature = extract_declared_signature(&class_def.body, "__new__", source, aliases)
         .map(|(_, signature)| signature);
 
     ClassInfo {
@@ -914,6 +951,100 @@ mod tests {
             kinds,
             [(false, true), (true, false), (false, true), (true, false)]
         );
+    }
+
+    #[test]
+    fn test_extract_aliased_method_decorators() {
+        let path = get_simple_test_dir().join("aliased_decorators.py");
+        let db = test_db();
+
+        let kinds = [
+            "module_static",
+            "module_class",
+            "imported_static",
+            "imported_class",
+            "assigned_static",
+            "other_module_static",
+        ]
+        .map(|name| {
+            let method = extract_method_info(
+                &db,
+                system_file(&db, &path),
+                "AliasedFactory",
+                name,
+                PythonVersion::latest_ty(),
+            )
+            .unwrap();
+            (method.is_classmethod, method.is_staticmethod)
+        });
+        assert_eq!(
+            kinds,
+            [
+                (false, true),
+                (true, false),
+                (false, true),
+                (true, false),
+                (false, true),
+                (false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_extract_aliased_overload() {
+        let path = get_simple_test_dir().join("aliased_decorators.py");
+        let db = test_db();
+
+        for name in ["load", "save"] {
+            let sig = extract_function_signature(
+                &db,
+                system_file(&db, &path),
+                name,
+                PythonVersion::latest_ty(),
+            )
+            .unwrap();
+            assert!(!sig.is_overloaded, "{name}");
+            assert_eq!(sig.overloads.len(), 2, "{name}");
+            assert!(sig.parameters[1].has_default(), "{name}");
+        }
+    }
+
+    /// `overload` read off a name that is not bound to `typing` or
+    /// `typing_extensions` is some other decorator.
+    #[test]
+    fn test_overload_from_other_module_is_not_an_overload() {
+        let path = get_simple_test_dir().join("aliased_decorators.py");
+        let db = test_db();
+
+        let sig = extract_function_signature(
+            &db,
+            system_file(&db, &path),
+            "not_overloaded",
+            PythonVersion::latest_ty(),
+        )
+        .unwrap();
+        assert!(!sig.is_overloaded);
+        assert!(sig.overloads.is_empty());
+    }
+
+    #[test]
+    fn test_module_defines_top_level_ignores_aliased_type_check_only() {
+        let path = get_simple_test_dir().join("aliased_decorators.py");
+        let db = test_db();
+        let file = system_file(&db, &path);
+
+        assert!(!module_defines_top_level(
+            &db,
+            file,
+            "stub_only",
+            PythonVersion::latest_ty()
+        ));
+        assert!(module_defines_top_level(
+            &db,
+            file,
+            "load",
+            PythonVersion::latest_ty()
+        ));
     }
 
     // ==================== source range tests ====================

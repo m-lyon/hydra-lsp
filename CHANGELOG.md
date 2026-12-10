@@ -11,6 +11,7 @@
 - Fix: Hover, go-to-definition, signature help and completion now find the entry under the cursor in a flow mapping with several entries on one line, such as `{_target_: pkg.Model, lr: 1}`. Before, every lookup on that line answered for only one of its entries.
 - Fix: A `# hydrust: ignore[...]` comment now applies to every `_target_` and parameter that starts on its line, not only to one of them.
 - Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.
+- Fix: `staticmethod`, `classmethod`, `overload` and `type_check_only` are now recognised when imported or assigned under another name, such as `import builtins as b`, `from typing import overload as ov` or `sm = staticmethod`. An `@x.overload` decorator now counts as an overload only when `x` is bound to `typing` or `typing_extensions`. A `from typing import TYPE_CHECKING as TC` guard is also recognised.
 - Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
 
 ## [0.8.0]
