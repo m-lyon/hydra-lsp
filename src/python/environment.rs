@@ -167,7 +167,7 @@ mod tests {
     use crate::database::HydraDatabase;
     use crate::database::tests::TestDb;
     use crate::python::test_support::{
-        canonicalize, get_simple_test_dir, system_path, test_db, write_file, write_venv,
+        canonicalize, get_simple_test_dir, set_mtime, system_path, test_db, write_file, write_venv,
     };
 
     /// The editable roots the `.pth` files in `site_packages` list.
@@ -320,7 +320,6 @@ mod tests {
 
     #[test]
     fn test_cached_definition_info_invalidation_on_pth_file_sync() {
-        use filetime::{FileTime, set_file_mtime};
         use ruff_db::files::File;
         use std::fs;
         use tempfile::TempDir;
@@ -334,8 +333,7 @@ mod tests {
 
         let pth_file = site_packages.join("editable_package.pth");
         fs::write(&pth_file, "../src\n").expect("write initial pth");
-        set_file_mtime(&pth_file, FileTime::from_unix_time(1_000_000, 0))
-            .expect("set initial pth mtime");
+        set_mtime(&pth_file, 1_000_000).expect("set initial pth mtime");
 
         let mut db = test_db();
         let result1 = editables(&db, &site_packages);
@@ -343,8 +341,7 @@ mod tests {
         assert_eq!(canonicalize(&result1[0]), canonicalize(&editable_src),);
 
         fs::write(&pth_file, "../missing\n").expect("write updated pth");
-        set_file_mtime(&pth_file, FileTime::from_unix_time(2_000_000, 0))
-            .expect("set updated pth mtime");
+        set_mtime(&pth_file, 2_000_000).expect("set updated pth mtime");
 
         let sys_path = SystemPath::from_std_path(&pth_file).unwrap();
         File::sync_path(&mut db, sys_path);
