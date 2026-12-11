@@ -1706,3 +1706,57 @@ missing:
         "got: {summary:?}"
     );
 }
+
+/// `staticmethod` re-exported from another module still makes a static method, and a
+/// module-level `def staticmethod` that shadows the builtin does not. Classifying the
+/// decorators does not depend on `invalid-argument-type`, so turning it off changes nothing.
+#[tokio::test]
+async fn test_reexported_and_shadowed_staticmethod_targets() {
+    let content = r#"# @hydra
+reexported:
+  _target_: reexported_decorators.models.Factory.make
+  value: 1
+
+reexported_missing:
+  _target_: reexported_decorators.models.Factory.make
+
+shadowed:
+  _target_: shadowed_decorators.Shadowed.method
+  value: 1
+
+shadowed_missing:
+  _target_: shadowed_decorators.Shadowed.method
+"#;
+    for settings in [
+        None,
+        Some(serde_json::json!({ "disabledRules": ["invalid-argument-type"] })),
+    ] {
+        let mut ctx = TestContext::new(TestWorkspace::Simple);
+        match &settings {
+            Some(settings) => ctx.initialize_with_settings(settings.clone()).await,
+            None => ctx.initialize().await,
+        }
+        ctx.open_document("decorators.yaml", content.to_string())
+            .await;
+
+        let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+        let mut summary: Vec<_> = dp
+            .diagnostics
+            .iter()
+            .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+            .collect();
+        summary.sort();
+        // The shadowed method is an instance method, which Hydra calls unbound, so the
+        // config must pass `self` as well.
+        assert_eq!(
+            summary,
+            [
+                "13: missing-argument: Missing required parameter 'self' for 'method'",
+                "13: missing-argument: Missing required parameter 'value' for 'method'",
+                "6: missing-argument: Missing required parameter 'value' for 'make'",
+                "9: missing-argument: Missing required parameter 'self' for 'method'",
+            ],
+            "{settings:?}"
+        );
+    }
+}

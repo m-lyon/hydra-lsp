@@ -18,14 +18,14 @@ use ruff_python_ast::{self as ast, AnyNodeRef};
 use ruff_source_file::{OneIndexed, PositionEncoding, SourceLocation};
 use ruff_text_size::{Ranged, TextSize};
 use ty_module_resolver::{ResolverEnvironment, ResolverFile, stub_file_to_real_module};
-use ty_python_core::platform::PythonPlatform;
-use ty_python_core::{Program, ProgramFile, semantic_index};
+use ty_python_core::{ProgramFile, semantic_index};
 use ty_python_semantic::{ResolvedDefinition as TyDefinition, map_stub_definition};
 
 use super::model::{ResolvedDefinition, SourceDefinition};
 
 use super::modules::SymbolName;
 
+use super::classify::{classify_definition, classify_signature, program};
 use super::extract::{extract_class_info, extract_method_info, source_range};
 use super::model::{DefinitionInfo, MethodInfo, ResolveError, SourcePosition};
 use super::mro::{ClassKey, class_defining_method};
@@ -39,6 +39,7 @@ pub(crate) fn definition_with_source<'db>(
     environment: ResolverEnvironment<'db>,
 ) -> Result<ResolvedDefinition, ResolveError> {
     let mut definition = extract_definition_info(db, target, environment)?;
+    classify_definition(db, &mut definition, environment);
     if let Some((source, docstring)) = implementation(db, &definition, environment) {
         if let Some(docstring) = docstring {
             match &mut definition.definition_info {
@@ -102,13 +103,14 @@ fn inherited_implementation(
         environment,
     )?;
     let file = defining.file(db);
-    let found = extract_method_info(
+    let mut found = extract_method_info(
         db,
         file,
         defining.class(db).as_str(),
         &method.method_name,
         python_version,
     )?;
+    classify_signature(db, program(db, environment), &mut found.signature);
     // A base imported from a module with a stub resolves to that stub.
     if file.is_stub(db) {
         return map_definition_at(db, file, found.signature.range.start, environment);
@@ -134,8 +136,7 @@ fn map_definition_at(
 
     // The same program `environment::program` builds for the session, so this
     // shares its parses and semantic indexes.
-    let program = Program::new(db, PythonPlatform::default(), environment);
-    let program_file = ProgramFile::new(db, stub, program);
+    let program_file = ProgramFile::new(db, stub, program(db, environment));
     let parsed = parsed_module(db, program_file.python_file(db)).load(db);
     let start = text_offset(db, stub, start);
     let stub_definition = match definition_statement_at(&parsed, start)? {
@@ -175,7 +176,7 @@ fn map_definition_at(
 
 /// The byte offset of `position`, a zero-based line and UTF-16 column, in
 /// `file`.
-fn text_offset(db: &dyn ruff_db::Db, file: File, position: SourcePosition) -> TextSize {
+pub(super) fn text_offset(db: &dyn ruff_db::Db, file: File, position: SourcePosition) -> TextSize {
     let location = SourceLocation {
         line: OneIndexed::from_zero_indexed(position.line as usize),
         character_offset: OneIndexed::from_zero_indexed(position.column as usize),

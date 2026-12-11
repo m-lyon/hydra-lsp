@@ -7,7 +7,7 @@ from builtins import classmethod as cm
 from builtins import staticmethod as sm
 from types import SimpleNamespace
 from typing import overload as ov
-from typing_extensions import type_check_only as tco
+from typing import type_check_only as tco
 
 static = staticmethod
 other = SimpleNamespace(overload=lambda function: function)
