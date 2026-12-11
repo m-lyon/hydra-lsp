@@ -17,6 +17,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Missing required parameters
   - Positional-only parameters passed by name instead of through `_args_`
   - Basic `_target_` format validation
+  - OmegaConf MISSING values (`???`) that an override must supply, as information diagnostics
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
   - Class, function and method names
@@ -83,11 +84,17 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 | `-v, --verbosity <LEVEL>` | Logging verbosity: error, warn, info, debug, trace |
 | `-f, --output-format <FORMAT>` | Output format: pretty (default), json, compact, github |
 | `--trace-resolution` | Show detailed resolution steps for each target (written to stderr) |
-| `--disable-rule <RULE>` | Disable a diagnostic rule; may be repeated |
+| `--error <RULE>` | Report a rule as an error; may be repeated or comma-separated |
+| `--warn <RULE>` | Report a rule as a warning; may be repeated or comma-separated |
+| `--info <RULE>` | Report a rule as information; may be repeated or comma-separated |
+| `--hint <RULE>` | Report a rule as a hint; may be repeated or comma-separated |
+| `--ignore <RULE>` | Turn a rule off; may be repeated or comma-separated. `--disable-rule` is an alias |
 | `--default-convert <MODE>` | `_convert_` for nodes that set none: none (default), partial, all, object |
 | `--default-recursive <BOOL>` | `_recursive_` for nodes that set none (default: true) |
 
 When `--workspace` is omitted, `hydrust` resolves Python modules against the current directory.
+
+When the severity flags name a rule more than once, the flag that comes last wins. Only errors fail the check, so `--error missing-value` fails it on any `???`, and `--warn unknown-argument` stops unknown arguments from failing it.
 
 #### Continuous integration
 
@@ -139,7 +146,7 @@ in [src/backend/capabilities.rs](src/backend/capabilities.rs)):
 
 - `protocolVersion` — the version of this block's shape.
 - `supportedSettings` — keys read from `initializationOptions.settings`.
-- `supportedRules` — codes accepted in `disabledRules`.
+- `supportedRules` — codes accepted in `rules` and `disabledRules`.
 - `features` — optional behaviours switched on *for this session*, after matching
   what the server can do against what the client asked for.
 

@@ -12,7 +12,7 @@ use super::keywords::{
 };
 use super::load::scalar_of;
 use super::position::{EntrySpan, target_segments, utf16_len};
-use super::scalar::Scalar;
+use super::scalar::{MISSING, Scalar};
 use crate::rules::DiagnosticRule;
 
 /// A YAML value paired with its source position, used for sequence elements.
@@ -80,6 +80,19 @@ pub struct Parameter {
     pub line: u32,
     pub value_range: Range,
     pub suppressed_rules: HashSet<DiagnosticRule>,
+    /// The OmegaConf MISSING values (`???`) in the value, outside any `_target_` mapping
+    /// in it, which reports its own.
+    pub missing_values: Vec<MissingValue>,
+}
+
+/// An OmegaConf MISSING value (`???`) in a [`Parameter`]'s value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissingValue {
+    /// Where it sits in the value, such as `[1]` or `.k`. Empty for the value itself.
+    pub path: String,
+    pub range: Range,
+    /// Whether a `# hydrust: ignore[missing-value]` comment on its own line suppresses it.
+    pub suppressed: bool,
 }
 
 impl Parameter {
@@ -102,6 +115,11 @@ impl Parameter {
             ConfigValue::Scalar(scalar) => Some(scalar),
             _ => None,
         }
+    }
+
+    /// Whether the value is OmegaConf's MISSING marker.
+    pub fn is_missing(&self) -> bool {
+        self.scalar().is_some_and(Scalar::is_missing)
     }
 
     /// When the value is a `_target_` mapping, the index of its node in
@@ -247,6 +265,11 @@ impl HydraObject {
         let offset = character.checked_sub(self.target.value_start)?;
         let segment = target_segments(value).find(|seg| offset <= seg.start + seg.len)?;
         (segment.byte_end < value.len()).then(|| &value[..segment.byte_end])
+    }
+
+    /// Whether the `_target_` is OmegaConf's MISSING marker, which an override must replace.
+    pub fn has_missing_target(&self) -> bool {
+        self.target.value == MISSING
     }
 
     /// Whether `rule` is off.

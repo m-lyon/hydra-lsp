@@ -1587,6 +1587,90 @@ async fn test_invalid_argument_type_can_be_disabled() {
     assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
 }
 
+#[tokio::test]
+async fn test_invalid_argument_type_can_be_turned_off_in_rules() {
+    let diagnostics = type_diagnostics(serde_json::json!({
+        "rules": { "invalid-argument-type": "off" },
+    }))
+    .await;
+    assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+}
+
+/// The `rules` setting reports each rule at its level, wins over
+/// `disabledRules` for the rules it names, and ignores unknown codes and levels.
+#[tokio::test]
+async fn test_rules_setting_sets_severities() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    fs::write(
+        ctx.workspace.path().join("levels.py"),
+        "def strict(a: int) -> None: ...\ndef loose(a: int, **kwargs) -> None: ...\n",
+    )
+    .unwrap();
+    ctx.initialize_with_settings(serde_json::json!({
+        "disabledRules": ["unknown-argument", "missing-argument"],
+        "rules": {
+            "unknown-argument": "warning",
+            "missing-value": "error",
+            "kwargs-argument": "nonsense",
+            "no-such-rule": "off",
+        },
+    }))
+    .await;
+
+    let content = "# @hydra\nstrict:\n  _target_: levels.strict\n  b: 1\n\
+                   loose:\n  _target_: levels.loose\n  a: ???\n  extra: 1\n";
+    ctx.open_document("levels.yaml", content.to_string()).await;
+
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    let summary: Vec<_> = dp
+        .diagnostics
+        .iter()
+        .map(|d| (d.range.start.line, extract_code(d), d.severity.unwrap()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                3,
+                "unknown-argument".to_string(),
+                DiagnosticSeverity::WARNING
+            ),
+            (6, "missing-value".to_string(), DiagnosticSeverity::ERROR),
+            (7, "kwargs-argument".to_string(), DiagnosticSeverity::HINT),
+        ]
+    );
+}
+
+/// `kwargs-argument` is a rule like any other: off in `rules`, or ignored inline.
+#[tokio::test]
+async fn test_kwargs_argument_can_be_turned_off() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    fs::write(
+        ctx.workspace.path().join("levels.py"),
+        "def loose(a: int, **kwargs) -> None: ...\n",
+    )
+    .unwrap();
+    ctx.initialize_with_settings(serde_json::json!({ "rules": { "kwargs-argument": "off" } }))
+        .await;
+    let content = "# @hydra\nloose:\n  _target_: levels.loose\n  a: 1\n  extra: 1\n";
+    ctx.open_document("off.yaml", content.to_string()).await;
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    assert!(dp.diagnostics.is_empty(), "got: {:?}", dp.diagnostics);
+
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    fs::write(
+        ctx.workspace.path().join("levels.py"),
+        "def loose(a: int, **kwargs) -> None: ...\n",
+    )
+    .unwrap();
+    ctx.initialize().await;
+    let content = "# @hydra\nloose:\n  _target_: levels.loose\n  a: 1\n  \
+                   extra: 1  # hydrust: ignore[kwargs-argument]\n";
+    ctx.open_document("ignored.yaml", content.to_string()).await;
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    assert!(dp.diagnostics.is_empty(), "got: {:?}", dp.diagnostics);
+}
+
 /// An instance-method `_target_` resolves to the plain function, so Python binds
 /// nothing and the config must pass `self` itself.
 #[tokio::test]

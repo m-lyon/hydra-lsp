@@ -24,7 +24,11 @@ impl HydraLspBackend {
         let Ok(content) = parsed.result() else {
             return Ok(None);
         };
-        let Some(target_info) = content.target_at_position(position).cloned() else {
+        let Some(target_info) = content
+            .target_at_position(position)
+            .filter(|object| !object.has_missing_target())
+            .cloned()
+        else {
             return Ok(None);
         };
         let segment_prefix = target_info

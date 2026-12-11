@@ -269,13 +269,23 @@ fn tokenize_hydra_keywords(
         length: utf16_len(TARGET_KEY),
         token_type: SemanticTokenType::Property,
     });
-    tokenize_target_value(
-        &target.value,
-        target.line,
-        target.value_start,
-        shape_of(&target.value),
-        tokens,
-    );
+    if hydra_object.has_missing_target() {
+        // OmegaConf's MISSING marker, coloured as an argument's `???` is.
+        tokens.push(HydraSemanticToken {
+            line: target.line,
+            start_char: target.value_start,
+            length: utf16_len(&target.value),
+            token_type: SemanticTokenType::String,
+        });
+    } else {
+        tokenize_target_value(
+            &target.value,
+            target.line,
+            target.value_start,
+            shape_of(&target.value),
+            tokens,
+        );
+    }
 
     for (keyword, hp) in hydra_object.keywords() {
         let Some(hp) = hp else { continue };
@@ -366,6 +376,28 @@ mod tests {
         assert_eq!(
             SemanticTokenType::from_index(SEMANTIC_TOKEN_LEGEND.len() as u32),
             None
+        );
+    }
+
+    /// A MISSING `_target_` is not a module path: it is coloured as an argument's `???` is,
+    /// and never resolved.
+    #[test]
+    fn test_missing_target_is_a_string() {
+        use SemanticTokenType::{Parameter, Property, String};
+
+        let parsed = parse("m:\n  _target_: ???\n  a: ???\n").unwrap();
+        let tokens: Vec<_> = tokenize(&parsed, |_| panic!("a MISSING target is not resolved"))
+            .iter()
+            .map(|t| (t.line, t.start_char, t.length, t.token_type))
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                (1, 2, 8, Property),
+                (1, 12, 3, String),
+                (2, 2, 1, Parameter),
+                (2, 5, 3, String),
+            ]
         );
     }
 

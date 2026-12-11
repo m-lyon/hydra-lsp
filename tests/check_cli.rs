@@ -432,6 +432,267 @@ fn test_clean_run_exits_zero() {
     );
 }
 
+#[test]
+fn test_missing_values_are_information_that_can_be_disabled() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("my_module.py"),
+        "def f(a: int) -> None: ...\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("config.yaml"),
+        "m:\n  _target_: ???\n  a: 1\nn:\n  _target_: my_module.f\n  a: ???\n",
+    )
+    .unwrap();
+
+    let result = check_in(dir.path(), &["config.yaml", "--output-format", "compact"]);
+    assert_eq!(
+        result.code, 0,
+        "information does not fail the check, got: {}",
+        result.stdout
+    );
+    assert_eq!(
+        result.stdout.lines().collect::<Vec<_>>(),
+        [
+            "config.yaml:2:13: info: [missing-value] '_target_' is MISSING ('???'); an \
+             override must supply it. hydrust does not check the arguments of this node",
+            "config.yaml:6:6: info: [missing-value] 'a' is MISSING ('???'); an override must \
+             supply it before 'instantiate'",
+        ]
+    );
+
+    let result = check_in(
+        dir.path(),
+        &[
+            "config.yaml",
+            "--disable-rule",
+            "missing-value",
+            "--output-format",
+            "compact",
+        ],
+    );
+    assert_eq!(result.code, 0, "got: {}", result.stdout);
+    assert!(
+        result.stdout.contains("OK - no issues found"),
+        "got: {}",
+        result.stdout
+    );
+}
+
+/// One diagnostic from each of `missing-value` (information), `unknown-argument`
+/// (error), `kwargs-argument` (hint) and `unresolved-import` (error).
+fn levels_workspace() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("my_module.py"),
+        "def f(a: int) -> None: ...\ndef g(**kwargs) -> None: ...\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("config.yaml"),
+        "m:\n  _target_: my_module.f\n  a: ???\n  b: 1\nk:\n  _target_: my_module.g\n  \
+         extra: 1\nn:\n  _target_: no_such_module.Thing\n",
+    )
+    .unwrap();
+    dir
+}
+
+/// The `file:line:col: severity: [code]` prefix of each compact line.
+fn compact_prefixes(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(|line| line.split(']').next().unwrap().to_string() + "]")
+        .collect()
+}
+
+#[test]
+fn test_rule_levels_default() {
+    let dir = levels_workspace();
+    let result = check_in(dir.path(), &["config.yaml", "-f", "compact"]);
+    assert_eq!(result.code, 1, "got: {}", result.stdout);
+    assert_eq!(
+        compact_prefixes(&result.stdout),
+        [
+            "config.yaml:3:6: info: [missing-value]",
+            "config.yaml:4:3: error: [unknown-argument]",
+            "config.yaml:7:3: hint: [kwargs-argument]",
+            "config.yaml:9:13: error: [unresolved-import]",
+        ]
+    );
+}
+
+/// Only errors fail the check, so a rule raised to an error fails it and the
+/// errors lowered to warnings or turned off no longer do.
+#[test]
+fn test_rule_level_flags_decide_the_exit_code() {
+    let dir = levels_workspace();
+    let result = check_in(
+        dir.path(),
+        &[
+            "config.yaml",
+            "-f",
+            "compact",
+            "--warn",
+            "unknown-argument",
+            "--ignore",
+            "unresolved-import",
+        ],
+    );
+    assert_eq!(result.code, 0, "got: {}", result.stdout);
+    assert_eq!(
+        compact_prefixes(&result.stdout),
+        [
+            "config.yaml:3:6: info: [missing-value]",
+            "config.yaml:4:3: warning: [unknown-argument]",
+            "config.yaml:7:3: hint: [kwargs-argument]",
+        ]
+    );
+
+    let result = check_in(
+        dir.path(),
+        &[
+            "config.yaml",
+            "-f",
+            "compact",
+            "--ignore",
+            "unknown-argument,unresolved-import,kwargs-argument",
+            "--error",
+            "missing-value",
+        ],
+    );
+    assert_eq!(result.code, 1, "got: {}", result.stdout);
+    assert_eq!(
+        compact_prefixes(&result.stdout),
+        ["config.yaml:3:6: error: [missing-value]"]
+    );
+}
+
+/// A rule named by several flags takes the level of the last one.
+#[test]
+fn test_last_rule_level_flag_wins() {
+    let dir = levels_workspace();
+    let base = [
+        "config.yaml",
+        "-f",
+        "compact",
+        "--ignore",
+        "unresolved-import",
+    ];
+
+    let result = check_in(
+        dir.path(),
+        &[
+            &base[..],
+            &["--ignore", "unknown-argument", "--hint", "unknown-argument"],
+        ]
+        .concat(),
+    );
+    assert!(
+        result
+            .stdout
+            .contains("config.yaml:4:3: hint: [unknown-argument]"),
+        "got: {}",
+        result.stdout
+    );
+
+    let result = check_in(
+        dir.path(),
+        &[
+            &base[..],
+            &[
+                "--hint",
+                "missing-value,unknown-argument",
+                "--disable-rule",
+                "unknown-argument",
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(result.code, 0, "got: {}", result.stdout);
+    assert_eq!(
+        compact_prefixes(&result.stdout),
+        [
+            "config.yaml:3:6: hint: [missing-value]",
+            "config.yaml:7:3: hint: [kwargs-argument]",
+        ]
+    );
+}
+
+#[test]
+fn test_unknown_rule_in_a_level_flag_is_a_usage_error() {
+    let dir = levels_workspace();
+    let result = check_in(dir.path(), &["config.yaml", "--warn", "missing-value,nope"]);
+    assert_eq!(result.code, 2, "got: {}", result.stdout);
+    assert!(
+        result.stderr.contains("unresolved-import"),
+        "got: {}",
+        result.stderr
+    );
+}
+
+/// Every output format renders each of the four levels.
+#[test]
+fn test_every_format_renders_every_level() {
+    let dir = levels_workspace();
+    let levels = [
+        "--error",
+        "missing-value",
+        "--warn",
+        "unknown-argument",
+        "--info",
+        "kwargs-argument",
+        "--hint",
+        "unresolved-import",
+    ];
+    let run = |format: &str| {
+        let result = check_in(
+            dir.path(),
+            &[&["config.yaml", "-f", format][..], &levels].concat(),
+        );
+        assert_eq!(result.code, 1, "got: {}", result.stdout);
+        result.stdout
+    };
+
+    assert_eq!(
+        compact_prefixes(&run("compact")),
+        [
+            "config.yaml:3:6: error: [missing-value]",
+            "config.yaml:4:3: warning: [unknown-argument]",
+            "config.yaml:7:3: info: [kwargs-argument]",
+            "config.yaml:9:13: hint: [unresolved-import]",
+        ]
+    );
+
+    let json: serde_json::Value = serde_json::from_str(&run("json")).unwrap();
+    let severities: Vec<_> = json["files"][0]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["severity"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(severities, ["error", "warning", "information", "hint"]);
+    assert_eq!(json["summary"]["errors"], 1);
+    assert_eq!(json["summary"]["warnings"], 1);
+    assert_eq!(json["summary"]["other"], 2);
+
+    let github: Vec<_> = run("github")
+        .lines()
+        .map(|line| line.split(' ').next().unwrap().to_string())
+        .collect();
+    assert_eq!(github, ["::error", "::warning", "::notice", "::notice"]);
+
+    let pretty = run("pretty");
+    for label in [
+        "ERROR [missing-value]",
+        "WARNING [unknown-argument]",
+        "INFO [kwargs-argument]",
+        "HINT [unresolved-import]",
+    ] {
+        assert!(pretty.contains(label), "no {label} in: {pretty}");
+    }
+}
+
 /// A `_target_` that only resolves when the workspace root is the directory
 /// holding `my_module.py`.
 const MODULE_CONFIG: &str = "model:\n  _target_: my_module.Thing\n  size: 4\n";

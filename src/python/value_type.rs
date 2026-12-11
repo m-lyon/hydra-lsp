@@ -7,10 +7,7 @@ use ty_python_semantic::embed::{
 };
 use ty_python_semantic::types::Type;
 
-use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode};
-
-/// OmegaConf's marker for a value that must be supplied by an override.
-const MISSING: &str = "???";
+use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
 pub(super) struct ContainerTypes<'db> {

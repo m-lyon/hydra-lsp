@@ -20,7 +20,7 @@ pub use python::model::{
     ClassInfo, DefaultStyle, DefinitionInfo, FunctionSignature, MethodInfo, ParameterInfo,
     ParameterKind, ResolveError,
 };
-pub use rules::DiagnosticRule;
+pub use rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 pub use yaml::document::{DocumentInput, parsed_yaml};
 pub use yaml::{
     CompletionContext, ConvertMode, HydraObject, InstantiateDefaults, InstantiateFlag,

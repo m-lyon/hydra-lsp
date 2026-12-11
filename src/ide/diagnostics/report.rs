@@ -1,13 +1,12 @@
 //! The diagnostics for a document, as the server sends them: with a YAML syntax
 //! error for a document that does not parse, and as a pull report.
 
-use std::collections::HashSet;
 use tower_lsp::lsp_types::*;
 
 use super::{create_diagnostic, validate_document};
 use crate::database::HydraDatabase;
 use crate::python::environment::PythonConfig;
-use crate::rules::DiagnosticRule;
+use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::InstantiateDefaults;
 use crate::yaml::document::DocumentInput;
 
@@ -16,16 +15,15 @@ use crate::yaml::document::DocumentInput;
 pub(crate) fn document_diagnostics(
     db: &HydraDatabase,
     input: DocumentInput,
-    disabled_rules: &HashSet<DiagnosticRule>,
+    rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Vec<Diagnostic> {
-    match validate_document(db, input, disabled_rules, defaults, python_config) {
+    match validate_document(db, input, rule_levels, defaults, python_config) {
         Ok(diagnostics) => diagnostics,
         // A document that fails to parse has no suppression comments to read,
-        // so `disabledRules` is the only way to silence this one.
-        Err(_) if disabled_rules.contains(&DiagnosticRule::YamlSyntaxError) => Vec::new(),
-        Err(e) => vec![yaml_syntax_error_diagnostic(&e)],
+        // so the settings are the only way to silence or downgrade this one.
+        Err(e) => rule_levels.apply(vec![yaml_syntax_error_diagnostic(&e)]),
     }
 }
 

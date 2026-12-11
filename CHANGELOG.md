@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Added the `missing-value` diagnostic, at information severity, for OmegaConf's MISSING marker (`???`) in a `_target_`, an argument, or a list or mapping inside an argument, which an override must supply. A `_target_: ???` is no longer reported as an invalid `_target_` format, and the node's arguments are not checked. A `???` keyword argument of a `_partial_: true` node is not reported, and the partial leaves it unbound, as Hydra does. Turn the rule off with `--ignore missing-value`, `"rules": {"missing-value": "off"}`, or `# hydrust: ignore[missing-value]`.
+- Each rule's severity is now configurable: the `rules` setting maps a rule code to `error`, `warning`, `information`, `hint` or `off`, and takes precedence over `disabledRules` for the codes it names. `hydrust check` takes `--error`, `--warn`, `--info`, `--hint` and `--ignore` (with `--disable-rule` kept as an alias of `--ignore`), each repeatable or a comma-separated list; when a rule is given more than once the last flag wins. The exit code is still 1 only when an error remains, so `--error missing-value` fails CI on `???` and `--warn unknown-argument` stops failing on unknown arguments.
+- The "will be passed via **kwargs" hint now has the rule code `kwargs-argument`, so it can be configured, disabled, or suppressed with `# hydrust: ignore[kwargs-argument]`. `ignore[unknown-argument]` no longer suppresses it.
 - Fix: semantic tokens for a `_target_` now take the symbol kind from the Python definition the target resolves to, instead of guessing it from the spelling.
 - Added the `method` semantic token type to the legend.
 - A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves.
