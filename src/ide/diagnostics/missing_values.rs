@@ -23,7 +23,7 @@ pub(super) fn missing_value_diagnostics(
     if hydra_obj.has_missing_target() {
         diagnostics.push(diagnostic_in(
             hydra_obj.target_range(),
-            DiagnosticSeverity::HINT,
+            DiagnosticSeverity::INFORMATION,
             Some(rule),
             format!(
                 "'{TARGET_KEY}' is MISSING ('{MISSING}'); an override must supply it. \
@@ -52,7 +52,7 @@ pub(super) fn missing_value_diagnostics(
             }
             diagnostics.push(diagnostic_in(
                 missing.range,
-                DiagnosticSeverity::HINT,
+                DiagnosticSeverity::INFORMATION,
                 Some(rule),
                 format!(
                     "'{argument}{}' is MISSING ('{MISSING}'); an override must supply it \
@@ -94,7 +94,7 @@ mod tests {
                         "missing-value".to_string()
                     ))
                 );
-                assert_eq!(d.severity, Some(DiagnosticSeverity::HINT));
+                assert_eq!(d.severity, Some(DiagnosticSeverity::INFORMATION));
                 (
                     (d.range.start.line, d.range.start.character),
                     (d.range.end.line, d.range.end.character),

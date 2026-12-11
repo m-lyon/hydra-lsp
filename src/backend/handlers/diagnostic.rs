@@ -70,12 +70,9 @@ impl HydraLspBackend {
         else {
             return Ok(empty_full_report());
         };
-        let (disabled_rules, defaults) = {
+        let (rule_levels, defaults) = {
             let settings = self.settings.read();
-            (
-                settings.disabled_rules.clone(),
-                settings.instantiate_defaults,
-            )
+            (settings.rule_levels.clone(), settings.instantiate_defaults)
         };
 
         // The push path's parse + validate, but on the worker pool, inside the
@@ -85,7 +82,7 @@ impl HydraLspBackend {
             if !document::is_hydra_file(db, input) {
                 return Vec::new();
             }
-            document_diagnostics(db, input, &disabled_rules, defaults, python_config)
+            document_diagnostics(db, input, &rule_levels, defaults, python_config)
         })
         .await;
 
@@ -177,19 +174,16 @@ impl HydraLspBackend {
             return;
         };
 
-        let (disabled_rules, defaults) = {
+        let (rule_levels, defaults) = {
             let settings = self.settings.read();
-            (
-                settings.disabled_rules.clone(),
-                settings.instantiate_defaults,
-            )
+            (settings.rule_levels.clone(), settings.instantiate_defaults)
         };
         let diagnostics = self.with_session("compute_diagnostics", |s| {
             // Hold the lock across the whole compute: with no interleaved
             // `set_text`, the revision can't move under us, so `parsed_yaml`
             // and `validate_document` never observe a `salsa::Cancelled`.
             let db = s.db.lock();
-            document_diagnostics(&db, input, &disabled_rules, defaults, s.python_config)
+            document_diagnostics(&db, input, &rule_levels, defaults, s.python_config)
         });
 
         if let Some(diagnostics) = diagnostics {

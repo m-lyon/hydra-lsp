@@ -186,6 +186,7 @@ fn check_positional_only_keywords(binding: &ArgumentBinding, diagnostics: &mut V
 
 fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
     let rule = DiagnosticRule::UnknownArgument;
+    let kwargs_rule = DiagnosticRule::KwargsArgument;
     let mut hinted = HashSet::new();
     for arg in &binding.keywords {
         if binding.named(arg.key).is_some() {
@@ -203,11 +204,11 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
                     ),
                 ));
             }
-        } else if hinted.insert(arg.key) && !binding.suppressed_at(rule, arg) {
+        } else if hinted.insert(arg.key) && !binding.suppressed_at(kwargs_rule, arg) {
             diagnostics.push(binding.at_key(
                 arg,
                 DiagnosticSeverity::HINT,
-                None,
+                Some(kwargs_rule),
                 format!("Parameter '{}' will be passed via **kwargs", arg.key),
             ));
         }

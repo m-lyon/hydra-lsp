@@ -13,7 +13,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
-use crate::rules::DiagnosticRule;
+use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{DocumentInput, parsed_yaml};
 use crate::yaml::{InstantiateDefaults, ParsedContent};
 use argument_types::argument_type_diagnostics;
@@ -60,7 +60,8 @@ fn diagnostic_in(
     }
 }
 
-/// Parse the document in `input` and return its diagnostics.
+/// Parse the document in `input` and return its diagnostics, each at the
+/// severity `rule_levels` sets for its rule.
 ///
 /// Runs [`validate_parsed_content`] with the argument type checks, unless
 /// `invalid-argument-type` is off for the whole document.
@@ -69,23 +70,23 @@ fn diagnostic_in(
 pub fn validate_document(
     db: &dyn ty_python_semantic::Db,
     input: DocumentInput,
-    disabled_rules: &HashSet<DiagnosticRule>,
+    rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Result<Vec<Diagnostic>, String> {
     let parsed = parsed_yaml(db, input);
     let parsed_content = parsed.result().map_err(str::to_owned)?;
     let rule = DiagnosticRule::InvalidArgumentType;
-    let checks = (!disabled_rules.contains(&rule)
-        && !parsed_content.file_suppressions.contains(&rule))
-    .then(|| call_checks(db, input, python_config, defaults));
-    Ok(validate_parsed_content(
+    let checks = (!rule_levels.is_off(rule) && !parsed_content.file_suppressions.contains(&rule))
+        .then(|| call_checks(db, input, python_config, defaults));
+    let diagnostics = validate_parsed_content(
         db,
         parsed_content,
-        disabled_rules,
+        rule_levels,
         python_config,
         checks.as_ref(),
-    ))
+    );
+    Ok(rule_levels.apply(diagnostics))
 }
 
 /// Validate all targets in a document.
@@ -93,31 +94,28 @@ pub fn validate_document(
 /// Takes a salsa database and `PythonConfig` so target resolution shares the
 /// resolved_definition LRU with the rest of the LSP.
 ///
-/// `disabled_rules` is unioned with the file's own suppressions so the
-/// caller can inject globally-disabled rules (e.g. from user settings) without
-/// mutating the cached `ParsedContent`.
+/// The rules `rule_levels` turns off are unioned with the file's own
+/// suppressions so the caller can inject globally-disabled rules (e.g. from
+/// user settings) without mutating the cached `ParsedContent`. Diagnostics keep
+/// their built-in severity: [`validate_document`] applies the configured ones.
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics.
 pub(crate) fn validate_parsed_content(
     db: &dyn ty_python_semantic::Db,
     parsed_content: &ParsedContent,
-    disabled_rules: &HashSet<DiagnosticRule>,
+    rule_levels: &RuleSeverities,
     python_config: PythonConfig,
     call_checks: Option<&DocumentCallChecks>,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
-    let suppressions: HashSet<DiagnosticRule> = if disabled_rules.is_empty() {
-        parsed_content.file_suppressions.clone()
-    } else {
-        parsed_content
-            .file_suppressions
-            .iter()
-            .copied()
-            .chain(disabled_rules.iter().copied())
-            .collect()
-    };
+    let suppressions: HashSet<DiagnosticRule> = parsed_content
+        .file_suppressions
+        .iter()
+        .copied()
+        .chain(rule_levels.off_rules())
+        .collect();
 
     diagnostics.extend(validate_instantiate_directives(
         &parsed_content.instantiate_directives,
@@ -280,8 +278,13 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics =
-            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics = validate_parsed_content(
+            &db,
+            &parsed_content,
+            &RuleSeverities::default(),
+            config,
+            None,
+        );
 
         // Should have at least 2 errors (invalid format and module not found)
         let errors: Vec<_> = diagnostics
@@ -324,7 +327,7 @@ mod tests {
         let diagnostics = validate_document(
             &db,
             input,
-            &HashSet::new(),
+            &RuleSeverities::default(),
             InstantiateDefaults::default(),
             config,
         )
@@ -368,8 +371,13 @@ mod tests {
         };
 
         let (db, config) = test_env(Some(dir.path()));
-        let diagnostics =
-            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics = validate_parsed_content(
+            &db,
+            &parsed_content,
+            &RuleSeverities::default(),
+            config,
+            None,
+        );
         assert_eq!(
             codes(&diagnostics),
             vec![DiagnosticRule::UnknownArgument.as_code().to_string()],
@@ -398,8 +406,13 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics =
-            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics = validate_parsed_content(
+            &db,
+            &parsed_content,
+            &RuleSeverities::default(),
+            config,
+            None,
+        );
 
         assert!(
             diagnostics.iter().any(|d| d.message.contains(CONVERT_KEY)),
@@ -427,8 +440,13 @@ mod tests {
 
         let resources_dir = get_simple_test_dir();
         let (db, config) = test_env(Some(&resources_dir));
-        let diagnostics =
-            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics = validate_parsed_content(
+            &db,
+            &parsed_content,
+            &RuleSeverities::default(),
+            config,
+            None,
+        );
 
         let missing_param_diag = diagnostics.iter().find(|d| {
             d.message.contains("Missing required parameter") && d.message.contains("name")
@@ -453,7 +471,7 @@ mod tests {
             let diagnostics = validate_document(
                 &db,
                 input,
-                &HashSet::new(),
+                &RuleSeverities::default(),
                 InstantiateDefaults::default(),
                 config,
             )
@@ -483,7 +501,7 @@ mod tests {
         );
     }
 
-    /// `???` is only a `missing-value` hint: a MISSING `_target_` is not resolved or its
+    /// `???` is only a `missing-value` diagnostic: a MISSING `_target_` is not resolved or its
     /// arguments checked, and a MISSING argument has a type any parameter accepts.
     #[test]
     fn test_missing_values() {
@@ -499,7 +517,7 @@ mod tests {
             let diagnostics = validate_document(
                 &db,
                 input,
-                &HashSet::new(),
+                &RuleSeverities::default(),
                 InstantiateDefaults::default(),
                 config,
             )
@@ -539,8 +557,13 @@ mod tests {
         };
 
         let (db, config) = test_env(None);
-        let diagnostics =
-            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics = validate_parsed_content(
+            &db,
+            &parsed_content,
+            &RuleSeverities::default(),
+            config,
+            None,
+        );
 
         assert!(
             diagnostics.is_empty(),
@@ -563,8 +586,13 @@ mod tests {
         };
 
         let (db, config) = test_env(None);
-        let diagnostics =
-            validate_parsed_content(&db, &parsed_content, &HashSet::new(), config, None);
+        let diagnostics = validate_parsed_content(
+            &db,
+            &parsed_content,
+            &RuleSeverities::default(),
+            config,
+            None,
+        );
 
         assert!(
             diagnostics.is_empty(),
