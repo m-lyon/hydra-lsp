@@ -27,6 +27,9 @@ updates:
     # together with saphyr.
     ignore:
       - dependency-name: hashlink
+      # salsa must match the version the m-lyon/ruff fork builds against, so
+      # bump it together with the ruff rev in Cargo.toml.
+      - dependency-name: salsa
       # Major upgrades are done by hand.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
