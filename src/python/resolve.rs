@@ -366,8 +366,9 @@ fn extract_method_info_with_imports<'db>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::python::classify::module_defines_top_level;
     use crate::python::environment::resolver_environment_for_roots;
-    use crate::python::extract::{module_defines_top_level, read_source};
+    use crate::python::extract::read_source;
     use crate::python::format::{format_class, format_function, format_method};
     use crate::python::model::ParameterKind;
     use ruff_python_ast::PythonVersion;
@@ -953,10 +954,9 @@ class B(Base):
 
     #[test]
     fn test_builtin_open_is_overloaded() {
-        let db = test_db();
-        let sig =
-            extract_function_signature(&db, builtins_stub(&db), "open", PythonVersion::latest_ty())
-                .unwrap();
+        let DefinitionInfo::Function(sig) = resolve_in(Path::new("."), "builtins.open") else {
+            panic!("`open` is a function");
+        };
 
         assert!(
             sig.is_overloaded,
@@ -968,11 +968,9 @@ class B(Base):
 
     #[test]
     fn test_builtin_int_uses_new_as_its_constructor() {
-        let db = test_db();
         // The `__new__` fallback is applied by `extract_class_info_with_imports`,
         // once the MRO has had its chance to supply an `__init__`.
-        let (class_info, _) =
-            extract_class_info_with_imports(&db, builtins_stub(&db), "int", &[]).unwrap();
+        let class_info = resolve_class(Path::new("."), "builtins.int");
 
         let init = class_info
             .init_signature
@@ -1019,10 +1017,7 @@ class Child(Base):
 
     #[test]
     fn test_builtin_dict_init_is_overloaded() {
-        let db = test_db();
-        let class_info =
-            extract_class_info(&db, builtins_stub(&db), "dict", PythonVersion::latest_ty())
-                .unwrap();
+        let class_info = resolve_class(Path::new("."), "builtins.dict");
 
         let init = class_info
             .init_signature
@@ -1051,7 +1046,6 @@ class Child(Base):
     /// call and the symbol is reported as overloaded.
     #[test]
     fn test_overload_without_implementation_is_overloaded() {
-        let db = test_db();
         let source = concat!(
             "from typing import overload\n",
             "\n",
@@ -1060,16 +1054,14 @@ class Child(Base):
             "@overload\n",
             "def render(value: str) -> str: ...\n",
         );
-        let (_dir, path) = temp_module("stub.pyi", source);
+        let (dir, _path) = temp_module("stub.pyi", source);
 
-        let render = extract_function_signature(
-            &db,
-            system_file(&db, &path),
-            "render",
-            PythonVersion::latest_ty(),
-        )
-        .unwrap();
+        let DefinitionInfo::Function(render) = resolve_in(dir.path(), "stub.render") else {
+            panic!("`render` is a function");
+        };
         assert!(render.is_overloaded);
+        assert_eq!(render.overloads.len(), 2);
+        assert_eq!(render.parameters[0].type_annotation.as_deref(), Some("int"));
     }
 
     /// A generic base is written with its type arguments, which no resolver can
@@ -1269,7 +1261,6 @@ class Thing(Widget):
     /// silently switch off argument validation for the target.
     #[test]
     fn test_property_setter_pair_is_not_an_overload() {
-        let db = test_db();
         let source = r#"
 class Widget:
     @property
@@ -1281,42 +1272,40 @@ class Widget:
     def value(self, new_value: int) -> None:
         self._value = new_value
 "#;
-        let (_dir, path) = temp_module("prop.py", source);
+        let (dir, _path) = temp_module("prop.py", source);
 
-        let method = extract_method_info(
-            &db,
-            system_file(&db, &path),
-            "Widget",
-            "value",
-            PythonVersion::latest_ty(),
-        )
-        .unwrap();
+        let DefinitionInfo::Method(method) = resolve_in(dir.path(), "prop.Widget.value") else {
+            panic!("`value` is a method");
+        };
         assert!(!method.signature.is_overloaded);
+        assert_eq!(method.signature.docstring.as_deref(), Some("The value."));
         assert!(!format_method(&method).contains("@overload"));
     }
 
     #[test]
     fn test_module_defines_top_level_ignores_methods() {
         let db = test_db();
-        assert!(module_defines_top_level(
-            &db,
-            builtins_stub(&db),
-            "len",
-            PythonVersion::latest_ty()
-        ));
-        assert!(module_defines_top_level(
-            &db,
-            builtins_stub(&db),
-            "dict",
-            PythonVersion::latest_ty()
-        ));
+        let defines = |name| {
+            module_defines_top_level(
+                &db,
+                builtins_stub(&db),
+                name,
+                resolver_environment_for_roots(&db, &[]),
+            )
+        };
+        assert!(defines("len"));
+        assert!(defines("dict"));
         assert!(
-            !module_defines_top_level(&db, builtins_stub(&db), "count", PythonVersion::latest_ty()),
+            !defines("count"),
             "`count` is a method of `list`, not a builtin"
         );
         assert!(
-            module_defines_top_level(&db, builtins_stub(&db), "aiter", PythonVersion::latest_ty()),
+            defines("aiter"),
             "typeshed guards `aiter` behind `if sys.version_info >= (3, 10):`"
+        );
+        assert!(
+            !defines("Any"),
+            "`builtins.pyi` imports `Any` from `typing`"
         );
     }
 
@@ -1342,14 +1331,12 @@ def plain(value, /, other, *, flag=False):
         // A `.py` overload set ends with the implementation, whose signature is
         // the one Hydra will call — so there is something definite to validate
         // against and the symbol is not reported as overloaded.
-        let render = extract_function_signature(
-            &db,
-            system_file(&db, &path),
-            "render",
-            PythonVersion::latest_ty(),
-        )
-        .unwrap();
+        let DefinitionInfo::Function(render) = resolve_in(path.parent().unwrap(), "mod.render")
+        else {
+            panic!("`render` is a function");
+        };
         assert!(!render.is_overloaded);
+        assert_eq!(render.overloads.len(), 2);
         assert_eq!(render.docstring.as_deref(), Some("Render a value."));
         assert!(render.parameters[0].type_annotation.is_none());
 

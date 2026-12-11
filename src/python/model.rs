@@ -15,6 +15,9 @@ pub struct FunctionSignature {
     /// Every `@overload` declaration, in source order; empty if not overloaded.
     pub overloads: Vec<FunctionSignature>,
     pub range: SourceRange,
+    /// The file the signature was read from, where ty reads its decorators. `None` for a
+    /// signature built by hand.
+    pub file: Option<File>,
 }
 
 /// A zero-based line and UTF-16 column in a source file.
@@ -504,6 +507,7 @@ mod tests {
             is_overloaded: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
+            file: None,
         });
         assert_eq!(def.implicit_param(), None);
     }
@@ -535,6 +539,7 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
+                file: None,
             }),
             new_signature: None,
             all_bases_resolved: true,
@@ -562,6 +567,7 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
+                file: None,
             }),
             new_signature: None,
             all_bases_resolved: true,
@@ -602,6 +608,7 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
+                file: None,
             },
             is_classmethod: false,
             is_staticmethod: false,
@@ -627,6 +634,7 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
+                file: None,
             },
             is_classmethod: true,
             is_staticmethod: false,
@@ -652,6 +660,7 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
+                file: None,
             },
             is_classmethod: true,
             is_staticmethod: false,
@@ -677,6 +686,7 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
+                file: None,
             },
             is_classmethod: false,
             is_staticmethod: true,
@@ -686,20 +696,15 @@ mod tests {
 
     #[test]
     fn test_implicit_param_abstractclassmethod() {
-        use crate::python::extract::extract_method_info;
-        use crate::python::test_support::{get_simple_test_dir, system_file, test_db};
+        use crate::python::test_support::{extract_definition_info, get_simple_test_dir, test_db};
 
-        let path = get_simple_test_dir().join("class_methods.py");
-        let db = test_db();
-        let method = extract_method_info(
-            &db,
-            system_file(&db, &path),
-            "AbstractFactory",
-            "from_config",
-            ruff_python_ast::PythonVersion::latest_ty(),
+        let definition = extract_definition_info(
+            &test_db(),
+            "class_methods.AbstractFactory.from_config",
+            &[get_simple_test_dir()],
         )
         .unwrap();
-        assert_eq!(DefinitionInfo::Method(method).implicit_param(), Some("cls"));
+        assert_eq!(definition.definition_info.implicit_param(), Some("cls"));
     }
 
     #[test]

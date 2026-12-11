@@ -8,6 +8,7 @@ use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
 use rustc_hash::FxHashSet;
+use std::cell::OnceCell;
 use std::path::{Component, Path};
 use ty_module_resolver::{
     ImportingFile, ModuleName, ResolverEnvironment, system_module_search_paths,
@@ -179,7 +180,9 @@ impl<'db> ImportResolver<'db> {
         symbol_name: &str,
     ) -> Option<ImportInfo> {
         let parsed = self.parsed(file);
-        let mut typing_aliases: Option<FxHashSet<String>> = None;
+        // Collecting the aliases walks the module, so fill them on first need.
+        let aliases = OnceCell::new();
+        let aliases = || aliases.get_or_init(|| collect_typing_aliases(parsed.suite()));
         for stmt in parsed.suite() {
             let Stmt::If(if_stmt) = stmt else { continue };
             let is_guard = match if_stmt.test.as_ref() {
@@ -187,13 +190,19 @@ impl<'db> ImportResolver<'db> {
                 // name spelled `TYPE_CHECKING`, without checking where it came
                 // from, since that spelling carries typing semantics by
                 // convention.
-                Expr::Name(name) => name.id.as_str() == "TYPE_CHECKING",
-                // Only the attribute form needs the alias set, and collecting
-                // it walks the module, so fill it on first need.
+                Expr::Name(name) => {
+                    name.id.as_str() == "TYPE_CHECKING"
+                        || aliases().type_checking.contains(name.id.as_str())
+                }
+                // The base must be a name the module bound to `typing`, so an
+                // unrelated `settings.TYPE_CHECKING` flag is not mistaken for
+                // `typing.TYPE_CHECKING`.
                 Expr::Attribute(attr) => {
-                    let aliases = typing_aliases
-                        .get_or_insert_with(|| collect_typing_aliases(parsed.suite()));
-                    is_typing_type_checking_attribute(attr, aliases)
+                    attr.attr.as_str() == "TYPE_CHECKING"
+                        && matches!(
+                            attr.value.as_ref(),
+                            Expr::Name(base) if aliases().modules.contains(base.id.as_str())
+                        )
                 }
                 _ => false,
             };
@@ -543,21 +552,37 @@ fn host_platform_condition(test: &Expr) -> Option<bool> {
     }
 }
 
-/// Visitor to find the names `typing` is bound to by `import` statements.
+/// `typing` and the backport that re-exports its names.
+const TYPING_MODULES: &[&str] = &["typing", "typing_extensions"];
+
+/// The module-level names bound to `typing` and to its `TYPE_CHECKING`.
 #[derive(Default)]
-struct TypingAliasFinder {
-    aliases: FxHashSet<String>,
+struct TypingAliases {
+    /// Names bound to the module, such as `t` for `import typing as t`.
+    modules: FxHashSet<String>,
+    /// Names bound to `TYPE_CHECKING`, such as `TC` for
+    /// `from typing import TYPE_CHECKING as TC`.
+    type_checking: FxHashSet<String>,
 }
 
-impl<'a> Visitor<'a> for TypingAliasFinder {
+impl<'a> Visitor<'a> for TypingAliases {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    let module = alias.name.as_str();
-                    if module == "typing" || module == "typing_extensions" {
-                        self.aliases.insert(local_name(alias).to_string());
+                    if TYPING_MODULES.contains(&alias.name.as_str()) {
+                        self.modules.insert(local_name(alias).to_string());
+                    }
+                }
+            }
+            Stmt::ImportFrom(import_from)
+                if import_from.level == 0
+                    && TYPING_MODULES.contains(&from_module(import_from).as_str()) =>
+            {
+                for alias in &import_from.names {
+                    if alias.name.as_str() == "TYPE_CHECKING" {
+                        self.type_checking.insert(local_name(alias).to_string());
                     }
                 }
             }
@@ -566,26 +591,12 @@ impl<'a> Visitor<'a> for TypingAliasFinder {
     }
 }
 
-/// Names the `typing` module is bound to by the module's `import` statements,
-/// e.g. including `import typing as t`. `typing_extensions`  is included also.
-fn collect_typing_aliases(suite: &[Stmt]) -> FxHashSet<String> {
-    let mut finder = TypingAliasFinder::default();
-    finder.visit_body(suite);
-    finder.aliases
-}
-
-/// Whether an attribute expression is `<typing alias>.TYPE_CHECKING`, one of
-/// the two forms `typing.TYPE_CHECKING` is conventionally guarded with. The
-/// other form, the bare name, is tested by the caller.
-///
-/// The base must be a name the module actually bound to `typing`, so an
-/// unrelated `settings.TYPE_CHECKING` flag is not mistaken for a typing guard.
-fn is_typing_type_checking_attribute(
-    attr: &ast::ExprAttribute,
-    typing_aliases: &FxHashSet<String>,
-) -> bool {
-    attr.attr.as_str() == "TYPE_CHECKING"
-        && matches!(attr.value.as_ref(), Expr::Name(base) if typing_aliases.contains(base.id.as_str()))
+/// The names `suite` binds to `typing`, `typing_extensions` and their
+/// `TYPE_CHECKING`, outside function and class bodies.
+fn collect_typing_aliases(suite: &[Stmt]) -> TypingAliases {
+    let mut aliases = TypingAliases::default();
+    aliases.visit_body(suite);
+    aliases
 }
 
 /// Extract a list of strings from an expression (for __all__)
@@ -1010,6 +1021,30 @@ mod tests {
 
         let (file_path, symbol_name) = resolve_lazy_export(&root, "ExportedClass")
             .expect("an aliased `typing` guard should resolve");
+
+        assert!(file_path.ends_with("_implementation.py"));
+        assert_eq!(symbol_name, "ExportedClass");
+    }
+
+    #[test]
+    fn test_lazy_export_with_aliased_type_checking_guard() {
+        let (_temp, root) = lazy_export_fixture(
+            "from importlib import import_module\n\
+             from typing import TYPE_CHECKING as TC\n\
+             \n\
+             if TC:\n    \
+                 from ._implementation import ExportedClass\n\
+             \n\
+             __all__ = [\"ExportedClass\"]\n\
+             \n\
+             \n\
+             def __getattr__(name):\n    \
+                 return getattr(import_module(\"example_pkg._implementation\"), name)\n",
+            "ExportedClass",
+        );
+
+        let (file_path, symbol_name) = resolve_lazy_export(&root, "ExportedClass")
+            .expect("an aliased `TYPE_CHECKING` guard should resolve");
 
         assert!(file_path.ends_with("_implementation.py"));
         assert_eq!(symbol_name, "ExportedClass");

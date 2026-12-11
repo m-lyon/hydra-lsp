@@ -67,42 +67,11 @@ pub(super) fn extract_function_signature(
             target_name: function_name,
             result: None,
             source,
+            file,
         };
         visitor.visit_body(suite);
         visitor.result
     })
-}
-
-/// Whether `name` is bound at module scope in `file`.
-pub(super) fn module_defines_top_level(
-    db: &dyn ruff_db::Db,
-    file: File,
-    name: &str,
-    python_version: PythonVersion,
-) -> bool {
-    fn body_binds(body: &[Stmt], name: &str) -> bool {
-        body.iter().any(|stmt| match stmt {
-            Stmt::FunctionDef(func_def) => {
-                func_def.name.as_str() == name
-                    && !has_type_check_only_decorator(&func_def.decorator_list)
-            }
-            Stmt::ClassDef(class_def) => {
-                class_def.name.as_str() == name
-                    && !has_type_check_only_decorator(&class_def.decorator_list)
-            }
-            Stmt::Assign(_) | Stmt::AnnAssign(_) => assigned_value(stmt, name).is_some(),
-            Stmt::If(if_stmt) => {
-                body_binds(&if_stmt.body, name)
-                    || if_stmt
-                        .elif_else_clauses
-                        .iter()
-                        .any(|clause| body_binds(&clause.body, name))
-            }
-            _ => false,
-        })
-    }
-
-    body_binds(parsed_python_module(db, file, python_version).suite(), name)
 }
 
 /// Extract class information from source code via salsa-cached parsing.
@@ -117,6 +86,7 @@ pub(super) fn extract_class_info(
             target_name: class_name,
             result: None,
             source,
+            file,
         };
         visitor.visit_body(suite);
         visitor.result
@@ -137,6 +107,7 @@ pub(super) fn extract_method_info(
             method_name,
             result: None,
             source,
+            file,
         };
         visitor.visit_body(suite);
         visitor.result
@@ -223,13 +194,13 @@ struct FunctionExtractor<'s> {
     target_name: &'s str,
     result: Option<FunctionSignature>,
     source: &'s str,
+    file: File,
 }
 
 impl<'a> Visitor<'a> for FunctionExtractor<'_> {
-    /// Matching is done per *body* rather than per statement so that the
-    /// sibling declarations are in scope: a name declared more than once, or
-    /// decorated with `@overload`, is overloaded, and this is only discernible through
-    /// the enclosing body.
+    /// Matching is done per *body* rather than per statement, so the result is
+    /// the first declaration in the body that declares the name. `classify`
+    /// later reads that body's `@overload` set.
     fn visit_body(&mut self, body: &'a [Stmt]) {
         if self.result.is_some() {
             return; // Already found
@@ -237,8 +208,8 @@ impl<'a> Visitor<'a> for FunctionExtractor<'_> {
         if body.iter().any(|stmt| {
             matches!(stmt, Stmt::FunctionDef(func_def) if func_def.name.as_str() == self.target_name)
         }) {
-            self.result = extract_declared_signature(body, self.target_name, self.source)
-                .map(|(_, signature)| signature);
+            self.result =
+                extract_declared_signature(body, self.target_name, self.source, self.file);
             return;
         }
         for stmt in body {
@@ -264,6 +235,7 @@ struct ClassExtractor<'s> {
     target_name: &'s str,
     source: &'s str,
     result: Option<ClassInfo>,
+    file: File,
 }
 
 impl<'a> Visitor<'a> for ClassExtractor<'_> {
@@ -275,7 +247,11 @@ impl<'a> Visitor<'a> for ClassExtractor<'_> {
         if let Stmt::ClassDef(class_def) = stmt
             && class_def.name.as_str() == self.target_name
         {
-            self.result = Some(extract_class_info_from_def(class_def, self.source));
+            self.result = Some(extract_class_info_from_def(
+                class_def,
+                self.source,
+                self.file,
+            ));
             return;
         }
 
@@ -290,6 +266,7 @@ struct MethodExtractor<'s> {
     method_name: &'s str,
     result: Option<MethodInfo>,
     source: &'s str,
+    file: File,
 }
 
 /// Visitor to extract class attribute assignments from a class definition
@@ -343,19 +320,20 @@ impl<'a> Visitor<'a> for MethodExtractor<'_> {
 
         if let Stmt::ClassDef(class_def) = stmt
             && class_def.name.as_str() == self.class_name
-            && let Some((declaration, signature)) =
-                extract_declared_signature(&class_def.body, self.method_name, self.source)
+            && let Some(signature) = extract_declared_signature(
+                &class_def.body,
+                self.method_name,
+                self.source,
+                self.file,
+            )
         {
-            // Decorators come from the declaration actually chosen.
-            let (is_classmethod, is_staticmethod) =
-                check_method_decorators(&declaration.decorator_list);
-
+            // `classify` reads the decorators once the target is resolved.
             self.result = Some(MethodInfo {
                 class_name: self.class_name.to_string(),
                 method_name: self.method_name.to_string(),
                 signature,
-                is_classmethod,
-                is_staticmethod,
+                is_classmethod: false,
+                is_staticmethod: false,
             });
             return;
         }
@@ -365,99 +343,22 @@ impl<'a> Visitor<'a> for MethodExtractor<'_> {
     }
 }
 
-/// The declaration of `name` in `body` that describes the callable actually
-/// called, plus whether it is an overload set with no single signature.
-fn resolve_declaration<'a>(
-    body: &'a [Stmt],
-    name: &str,
-) -> Option<(&'a ast::StmtFunctionDef, bool)> {
-    let declarations: Vec<&ast::StmtFunctionDef> = body
-        .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(func_def) if func_def.name.as_str() == name => Some(func_def),
-            _ => None,
-        })
-        .collect();
-
-    let first = *declarations.first()?;
-    if !declarations
-        .iter()
-        .any(|func_def| has_overload_decorator(&func_def.decorator_list))
-    {
-        return Some((first, false));
-    }
-    match declarations
-        .iter()
-        .find(|func_def| !has_overload_decorator(&func_def.decorator_list))
-    {
-        Some(implementation) => Some((implementation, false)),
-        None => Some((first, true)),
-    }
-}
-
-/// The declaration of `name` in `body` and its signature, resolved through
-/// any `@overload` set.
-fn extract_declared_signature<'a>(
-    body: &'a [Stmt],
+/// The signature of the first `def` of `name` in `body`.
+///
+/// Which declaration of an `@overload` set is called depends on the decorators, which
+/// `classify` reads through ty once the target is resolved, so this does not look at them.
+fn extract_declared_signature(
+    body: &[Stmt],
     name: &str,
     source: &str,
-) -> Option<(&'a ast::StmtFunctionDef, FunctionSignature)> {
-    let (func_def, is_overloaded) = resolve_declaration(body, name)?;
-    let mut signature = extract_function_signature_from_def(func_def, source);
-    signature.is_overloaded = is_overloaded;
-    signature.overloads = overload_signatures(body, name, source);
-    Some((func_def, signature))
-}
-
-/// The signature of every `@overload` declaration of `name` in `body`, in
-/// source order.
-fn overload_signatures(body: &[Stmt], name: &str, source: &str) -> Vec<FunctionSignature> {
-    body.iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(func_def)
-                if func_def.name.as_str() == name
-                    && has_overload_decorator(&func_def.decorator_list) =>
-            {
-                Some(extract_function_signature_from_def(func_def, source))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Check for `@overload`, however `typing.overload` was imported.
-fn has_overload_decorator(decorators: &[ast::Decorator]) -> bool {
-    has_decorator(decorators, "overload", None)
-}
-
-/// Check for `@type_check_only`, however `typing.type_check_only` was imported.
-fn has_type_check_only_decorator(decorators: &[ast::Decorator]) -> bool {
-    has_decorator(decorators, "type_check_only", None)
-}
-
-/// Match a decorator name, restricting the attribute form when a qualifier is given.
-fn has_decorator(decorators: &[ast::Decorator], name: &str, qualifier: Option<&str>) -> bool {
-    decorators.iter().any(|decorator| match &decorator.expression {
-        Expr::Name(expression) => expression.id.as_str() == name,
-        Expr::Attribute(attribute) => {
-            attribute.attr.as_str() == name
-                && qualifier.is_none_or(|qualifier| {
-                    matches!(attribute.value.as_ref(), Expr::Name(module) if module.id.as_str() == qualifier)
-                })
+    file: File,
+) -> Option<FunctionSignature> {
+    body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(func_def) if func_def.name.as_str() == name => {
+            Some(extract_function_signature_from_def(func_def, source, file))
         }
-        _ => false,
+        _ => None,
     })
-}
-
-/// Check if a function has @classmethod or @staticmethod decorators, or their deprecated
-/// `abc` subclasses
-fn check_method_decorators(decorators: &[ast::Decorator]) -> (bool, bool) {
-    (
-        has_decorator(decorators, "classmethod", Some("builtins"))
-            || has_decorator(decorators, "abstractclassmethod", Some("abc")),
-        has_decorator(decorators, "staticmethod", Some("builtins"))
-            || has_decorator(decorators, "abstractstaticmethod", Some("abc")),
-    )
 }
 
 /// Convert a TextRange to line/column positions.
@@ -481,10 +382,11 @@ pub(super) fn source_range(range: TextRange, source: &str) -> SourceRange {
     }
 }
 
-/// Extract function signature from a function definition node
-fn extract_function_signature_from_def(
+/// Extract function signature from a function definition node in `file`
+pub(super) fn extract_function_signature_from_def(
     func_def: &ast::StmtFunctionDef,
     source: &str,
+    file: File,
 ) -> FunctionSignature {
     let parameters = extract_parameters(&func_def.parameters);
     let return_type = func_def.returns.as_ref().map(|e| expr_to_string(e));
@@ -498,20 +400,23 @@ fn extract_function_signature_from_def(
         is_overloaded: false,
         overloads: Vec::new(),
         range: source_range(func_def.range, source),
+        file: Some(file),
     }
 }
 
 /// Extract class info from a class definition node
-fn extract_class_info_from_def(class_def: &ast::StmtClassDef, source: &str) -> ClassInfo {
+fn extract_class_info_from_def(
+    class_def: &ast::StmtClassDef,
+    source: &str,
+    file: File,
+) -> ClassInfo {
     let docstring = extract_docstring(&class_def.body);
 
     // Extract base classes
     let base_classes: Vec<String> = class_def.bases().iter().map(expr_to_string).collect();
 
-    let init_signature = extract_declared_signature(&class_def.body, "__init__", source)
-        .map(|(_, signature)| signature);
-    let new_signature = extract_declared_signature(&class_def.body, "__new__", source)
-        .map(|(_, signature)| signature);
+    let init_signature = extract_declared_signature(&class_def.body, "__init__", source, file);
+    let new_signature = extract_declared_signature(&class_def.body, "__new__", source, file);
 
     ClassInfo {
         name: class_def.name.to_string(),
@@ -871,49 +776,6 @@ mod tests {
             PythonVersion::latest_ty(),
         );
         assert!(result.is_none());
-    }
-
-    // ==================== extract_method_info tests ====================
-
-    #[test]
-    fn test_extract_qualified_method_decorators() {
-        let path = get_simple_test_dir().join("class_methods.py");
-        let db = test_db();
-
-        let kinds = ["make", "from_value", "custom"].map(|name| {
-            let method = extract_method_info(
-                &db,
-                system_file(&db, &path),
-                "QualifiedFactory",
-                name,
-                PythonVersion::latest_ty(),
-            )
-            .unwrap();
-            (method.is_classmethod, method.is_staticmethod)
-        });
-        assert_eq!(kinds, [(false, true), (true, false), (false, false)]);
-    }
-
-    #[test]
-    fn test_extract_abc_abstract_method_decorators() {
-        let path = get_simple_test_dir().join("class_methods.py");
-        let db = test_db();
-
-        let kinds = ["make", "from_config", "make_bare", "from_config_bare"].map(|name| {
-            let method = extract_method_info(
-                &db,
-                system_file(&db, &path),
-                "AbstractFactory",
-                name,
-                PythonVersion::latest_ty(),
-            )
-            .unwrap();
-            (method.is_classmethod, method.is_staticmethod)
-        });
-        assert_eq!(
-            kinds,
-            [(false, true), (true, false), (false, true), (true, false)]
-        );
     }
 
     // ==================== source range tests ====================

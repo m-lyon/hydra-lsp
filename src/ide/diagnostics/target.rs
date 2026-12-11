@@ -65,7 +65,7 @@ impl ResolveError {
 }
 
 fn target_format_hint(
-    db: &dyn ty_module_resolver::Db,
+    db: &dyn ty_python_semantic::Db,
     target: TargetString<'_>,
     python_config: PythonConfig,
 ) -> String {
