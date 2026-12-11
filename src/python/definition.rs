@@ -137,7 +137,9 @@ mod tests {
     use salsa::Setter;
 
     use crate::database::tests::TestDb;
-    use crate::python::test_support::{filesystem_root, get_simple_test_dir, system_path, test_db};
+    use crate::python::test_support::{
+        filesystem_root, get_simple_test_dir, set_mtime, system_path, test_db,
+    };
 
     #[test]
     fn test_target_string_interning() {
@@ -233,7 +235,6 @@ mod tests {
 
     #[test]
     fn test_cached_definition_info_invalidation_on_file_sync() {
-        use filetime::{FileTime, set_file_mtime};
         use ruff_db::files::File;
         use std::fs;
         use tempfile::TempDir;
@@ -253,8 +254,7 @@ mod tests {
         // Pin the initial mtime so the post-write bump below is unambiguous,
         // even on filesystems with second-resolution mtimes (network mounts,
         // older HFS+, ext3) where relying on the wall clock is flaky.
-        set_file_mtime(&py_file, FileTime::from_unix_time(1_000_000, 0))
-            .expect("set initial mtime");
+        set_mtime(&py_file, 1_000_000).expect("set initial mtime");
 
         let mut db = test_db();
         let config = PythonConfig::frozen(&db, system_path(workspace), None);
@@ -272,8 +272,7 @@ mod tests {
             "class WatchedClass:\n    \"\"\"v2\"\"\"\n    pass\n",
         )
         .expect("write v2");
-        set_file_mtime(&py_file, FileTime::from_unix_time(2_000_000, 0))
-            .expect("set updated mtime");
+        set_mtime(&py_file, 2_000_000).expect("set updated mtime");
 
         let sys_path = SystemPath::from_std_path(&py_file).unwrap();
         File::sync_path(&mut db, sys_path);

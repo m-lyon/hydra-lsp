@@ -288,8 +288,6 @@ fn symlinked_venv_with_editable(ctx: &TestContext) -> (tempfile::TempDir, std::p
 #[cfg(unix)]
 #[tokio::test]
 async fn test_watched_pth_change_under_symlinked_venv() {
-    use filetime::{FileTime, set_file_mtime};
-
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     let (src, pth_rel) = symlinked_venv_with_editable(&ctx);
     let interpreter = ctx.workspace.path().join(".venv");
@@ -311,7 +309,12 @@ async fn test_watched_pth_change_under_symlinked_venv() {
 
     let pth = ctx.workspace.path().join(&pth_rel);
     fs::write(&pth, format!("{}\n", src.path().display())).unwrap();
-    set_file_mtime(&pth, FileTime::from_unix_time(2_000_000, 0)).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&pth)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000))
+        .unwrap();
     ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
         changes: vec![FileEvent {
             uri: Url::from_file_path(fs::canonicalize(&pth).unwrap()).unwrap(),

@@ -76,6 +76,14 @@ pub(crate) mod test_support {
         site_packages
     }
 
+    /// Sets `path`'s mtime to `secs` after the Unix epoch.
+    pub(crate) fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+    }
+
     /// `path` as a `SystemPathBuf`.
     pub(crate) fn system_path(path: &Path) -> SystemPathBuf {
         SystemPathBuf::from_path_buf(path.to_path_buf()).expect("UTF-8 path")
