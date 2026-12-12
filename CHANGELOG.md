@@ -17,6 +17,7 @@
 - Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.
 - Fix: `staticmethod`, `classmethod`, `overload` and `type_check_only` are now recognised however they are bound, such as `import builtins as b`, `from typing import overload as ov`, `sm = staticmethod` or an import from a module that re-exports them.
 - Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
+- Fix: Definitions under `if sys.version_info` and `if sys.platform` branches now resolve, following the environment's Python version and the host platform. For example, `pathlib.Path.exists` now resolves, and `subprocess.Popen` has a constructor signature. Signatures follow the interpreter's Python version: on 3.10, `pathlib.Path.exists` takes no `follow_symlinks`. With no interpreter found, the latest version applies.
 
 ## [0.8.0]
 

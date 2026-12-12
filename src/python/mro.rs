@@ -260,11 +260,9 @@ pub(super) fn class_parent_attribute<'db>(
     let file = class_key.file(db);
     let class_name = class_key.class(db).as_str();
     let attribute_name = attribute_key.value(db);
-    let python_version = environment.python_version(db);
-
     // An attribute the class defines shadows its parents', even one that
     // cannot resolve.
-    match extract_class_attribute(db, file, class_name, attribute_name, python_version) {
+    match extract_class_attribute(db, file, class_name, attribute_name, environment) {
         ClassAttribute::Found(info) => {
             return ClassAttributeLookup::found(info, file, class_name.to_string());
         }

@@ -9,6 +9,7 @@ mod import_resolver;
 pub(crate) mod model;
 pub(crate) mod modules;
 mod mro;
+mod reachable;
 mod resolve;
 mod stub_mapping;
 pub(crate) mod typeshed;

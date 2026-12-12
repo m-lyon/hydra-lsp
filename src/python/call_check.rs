@@ -381,6 +381,24 @@ stdlib:
         );
     }
 
+    /// `subprocess.Popen` declares every `__init__` overload under
+    /// `if sys.version_info`.
+    #[test]
+    fn constructor_under_a_version_branch_is_checked() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+popen:
+  _target_: subprocess.Popen
+  args: [ls]
+  bufsize: big
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            ["subprocess.Popen: no matching overload"]
+        );
+    }
+
     #[test]
     fn nested_targets_are_checked_before_their_parents() {
         let tmp = workspace();

@@ -3,6 +3,7 @@ use super::extract::{
 };
 use super::model::{ClassInfo, FunctionSignature};
 use super::modules::{find_module_file, resolve_module_by_name};
+use super::reachable::FileDefinitions;
 use ruff_db::files::File;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
@@ -215,12 +216,16 @@ impl<'db> ImportResolver<'db> {
         None
     }
 
-    /// Extract all star imports from a module, as `(module, level)` pairs
-    fn find_star_imports(&self, file: File) -> Vec<(String, u32)> {
-        let parsed = self.parsed(file);
-        let mut finder = StarImportFinder::default();
-        finder.visit_body(parsed.suite());
-        finder.star_imports
+    /// The star imports through which `file` binds `symbol_name`, as
+    /// `(module, level)` pairs. A star import under a branch ruled out for the
+    /// program's version or platform is skipped, as `os/path.pyi` picks
+    /// `ntpath` or `posixpath` by `sys.platform`.
+    fn find_star_imports(&self, file: File, symbol_name: &str) -> Vec<(String, u32)> {
+        FileDefinitions::new(self.db, file, self.environment)
+            .star_imports(symbol_name)
+            .into_iter()
+            .map(|import| (from_module(import), import.level))
+            .collect()
     }
 
     /// Check if a class is directly defined in the file
@@ -311,7 +316,7 @@ impl<'db> ImportResolver<'db> {
         }
 
         // Check star imports to see if the symbol is re-exported from another module
-        for (module, level) in self.find_star_imports(starting_file) {
+        for (module, level) in self.find_star_imports(starting_file, symbol_name) {
             let Some(module_file) = self.module_file(starting_file, &module, level) else {
                 continue;
             };
@@ -445,109 +450,6 @@ impl<'a> Visitor<'a> for ImportFinder<'_> {
             }
             _ => {}
         }
-    }
-}
-
-/// Visitor to find all star imports
-#[derive(Default)]
-struct StarImportFinder {
-    /// `(module, level)` for each `from module import *`
-    star_imports: Vec<(String, u32)>,
-}
-
-impl<'a> Visitor<'a> for StarImportFinder {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::ImportFrom(import_from) => {
-                for alias in &import_from.names {
-                    if alias.name.as_str() == "*" {
-                        self.star_imports
-                            .push((from_module(import_from), import_from.level));
-                    }
-                }
-            }
-            // Stubs pick the module to re-export by platform, as `os/path.pyi`
-            // does between `ntpath` and `posixpath`.
-            Stmt::If(if_stmt) => {
-                let clauses = std::iter::once((Some(&*if_stmt.test), &if_stmt.body)).chain(
-                    if_stmt
-                        .elif_else_clauses
-                        .iter()
-                        .map(|clause| (clause.test.as_ref(), &clause.body)),
-                );
-                for (test, body) in clauses {
-                    match test.map_or(Some(true), host_platform_condition) {
-                        Some(false) => continue,
-                        Some(true) => {
-                            self.visit_body(body);
-                            break;
-                        }
-                        // A condition this cannot decide leaves both its body
-                        // and the later clauses possible.
-                        None => self.visit_body(body),
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn host_sys_platform() -> &'static str {
-    match std::env::consts::OS {
-        "windows" => "win32",
-        "macos" => "darwin",
-        other => other,
-    }
-}
-
-/// Whether `test`, a `sys.platform == "..."`, `sys.platform != "..."` or
-/// `sys.platform.startswith("...")` check, holds on the host platform. `None`
-/// for any other condition.
-fn host_platform_condition(test: &Expr) -> Option<bool> {
-    fn is_sys_platform(expr: &Expr) -> bool {
-        matches!(
-            expr,
-            Expr::Attribute(attribute)
-                if attribute.attr.as_str() == "platform"
-                    && matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "sys")
-        )
-    }
-    fn string(expr: &Expr) -> Option<&str> {
-        match expr {
-            Expr::StringLiteral(literal) => Some(literal.value.to_str()),
-            _ => None,
-        }
-    }
-
-    let platform = host_sys_platform();
-    match test {
-        Expr::Compare(compare)
-            if compare.ops.len() == 1
-                && compare.operands.len() == 2
-                && is_sys_platform(&compare.operands[0]) =>
-        {
-            let value = string(&compare.operands[1])?;
-            match compare.ops[0] {
-                ast::CmpOp::Eq => Some(platform == value),
-                ast::CmpOp::NotEq => Some(platform != value),
-                _ => None,
-            }
-        }
-        Expr::Call(call) => {
-            let Expr::Attribute(method) = &*call.func else {
-                return None;
-            };
-            if method.attr.as_str() != "startswith"
-                || !is_sys_platform(&method.value)
-                || call.arguments.len() != 1
-            {
-                return None;
-            }
-            let prefix = string(call.arguments.args.first()?)?;
-            Some(platform.starts_with(prefix))
-        }
-        _ => None,
     }
 }
 
@@ -1048,10 +950,6 @@ mod tests {
         assert_eq!(symbol_name, "ExportedClass");
     }
 
-    /// A `TYPE_CHECKING` import that cannot be followed must not short-circuit
-    /// the remaining resolution paths. Here the name is a genuine re-export
-    /// that the star import serves, so the fallback has to fall through
-    /// instead of returning `None`.
     /// Write `pkg/__init__.py` as `init`, with `win.py` and `posix.py` each
     /// defining `join`, and return which of the two `pkg.join` resolves to.
     fn platform_reexport(init: &str) -> String {
@@ -1095,15 +993,27 @@ mod tests {
         assert_eq!(platform_reexport(startswith), host_module());
     }
 
-    /// A condition other than a platform check could hold, so its body is
-    /// still searched.
+    /// A condition ty cannot decide could hold, so its body is still searched.
     #[test]
     fn test_star_import_under_an_undecided_condition_is_followed() {
-        let init = "import sys\n\
-                    if sys.version_info >= (3, 10):\n    from .posix import *\n";
+        let init = "if FLAG:\n    from .posix import *\n";
         assert_eq!(platform_reexport(init), "posix");
     }
 
+    /// The default Python version is the latest, so a branch for older
+    /// versions is skipped.
+    #[test]
+    fn test_star_import_follows_the_python_version_branch() {
+        let init = "import sys\n\
+                    if sys.version_info < (3, 10):\n    from .win import *\n\
+                    else:\n    from .posix import *\n";
+        assert_eq!(platform_reexport(init), "posix");
+    }
+
+    /// A `TYPE_CHECKING` import that cannot be followed must not short-circuit
+    /// the remaining resolution paths. Here the name is a genuine re-export
+    /// that the star import serves, so the fallback has to fall through
+    /// instead of returning `None`.
     #[test]
     fn test_unfollowable_type_checking_import_falls_through_to_star_import() {
         let (_temp, root) = lazy_export_fixture(
