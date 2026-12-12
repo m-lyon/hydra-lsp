@@ -161,13 +161,9 @@ impl HydraLspBackend {
 
     /// Publish diagnostics for a document (push fallback for non-pull clients).
     ///
-    /// Computes on a snapshot on the worker pool, as pull does, so the runtime
-    /// thread stays free for other requests meanwhile. Each call starts a new
-    /// push round for `uri`, and a result is published only while its round is
-    /// still the latest, so a superseded round never publishes over a newer one.
-    /// A round cancelled by a write that left it the latest, such as an edit to
-    /// another document, is retried; the push client has no retrigger to ask
-    /// for it again.
+    /// Computes on the worker pool, as pull does. Publishes only while its push
+    /// round is the latest, and retries a cancelled round that still is,
+    /// because a push client cannot re-request it.
     async fn publish_diagnostics_for_document(&self, uri: &Url) {
         // Start the round before the first await: callers have just written the
         // input, and a later edit must find this round already started.
@@ -190,15 +186,14 @@ impl HydraLspBackend {
             return;
         }
 
-        let (rule_levels, defaults) = {
-            let settings = self.settings.read();
-            (settings.rule_levels.clone(), settings.instantiate_defaults)
-        };
         loop {
+            let (rule_levels, defaults) = {
+                let settings = self.settings.read();
+                (settings.rule_levels.clone(), settings.instantiate_defaults)
+            };
             let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
                 return;
             };
-            let rule_levels = rule_levels.clone();
             let outcome = spawn_on_pool(&self.worker_pool, db, move |db| {
                 if !document::is_hydra_file(db, input) {
                     return Vec::new();

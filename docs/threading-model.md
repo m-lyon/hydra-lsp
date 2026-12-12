@@ -64,7 +64,7 @@ The one exception is the push refresh after a watched Python file changes, which
 
 At the default of 4, with 5 pool threads, part of the pool sizing is unreachable and `numThreads` above 4 does nothing at all: the queue that fills under load is tower-lsp's admission gate, not rayon's.
 
-8 covers the 5 default pool threads plus a couple of notification handlers (`did_change`, `did_open`, `did_save`) alongside them. For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published, so they count against it like any request that waits on a pool. It is not a thread count; these are futures on the one runtime thread, so raising it costs memory for pending futures and nothing else.
+8 covers the 5 default pool threads plus a couple of notification handlers (`did_change`, `did_open`, `did_save`) alongside them. For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published, so they count against it like any request that waits on a pool. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it. It is not a thread count; these are futures on the one runtime thread, so raising it costs memory for pending futures and nothing else.
 
 Note it limits handlers *started*, not messages *read*. tower-lsp builds each handler future as it decodes and queues it 100 deep, so stdin keeps draining well past 8.
 
@@ -179,7 +179,7 @@ Moving the run to a pool makes it cancellable, and unlike pull, push has no clie
 - **Only the latest round publishes.** `push_rounds` on the backend holds, for each document, the number of the latest push round started for it. Each push starts a new round before its first `.await`, and a clear starts one too. A job publishes only if its round is still the latest when it finishes, so a result computed against an older revision never lands over a newer one, or over a clear. The check and the publish run together on the runtime thread, so no edit can come between them.
 - **A cancelled round that is still the latest retries.** A write cancels every snapshot, not just those for the document it touched, so an edit to one document cancels the push for another. If the round is still the latest, nothing else will publish for that document, so it takes a fresh snapshot and runs again. If a newer round has started, it is dropped, because that round will publish.
 
-A retry needs a write to happen first, so it cannot spin.
+A retry normally needs a write first, so it cannot spin. The exception is a panic in a query another thread was computing, which salsa reports to the waiting job as a cancellation. That retry computes the query itself and gets the panic, so it ends after a round or two.
 
 ### Handlers never await the client
 
@@ -224,7 +224,7 @@ Each of these is a real limitation that is left in place on purpose. Change one 
 **Ordering is safe, but only by accident of placement.** `buffer_unordered` polls futures for the first time in arrival order, and `did_change` calls `get_or_create_input` synchronously before its first `.await`. So the salsa
 input is updated before any later-arriving handler is first polled, and a hover arriving after an edit cannot be answered against the pre-edit revision. Completion order is unordered; the *input update* is not. If anything is ever inserted before that call, or an `.await` added ahead of it, that property is lost silently.
 
-Routing the client through the outbox makes this sturdier by accident: `did_change` has no `.await` at all before the input update, since the log message and the publish are both plain calls. That is less to trip over, but it is still an accident of placement, so the warning still stands.
+Routing the client through the outbox makes this sturdier by accident: `did_change` has no `.await` before the input update, since the log message is a plain call; its only `.await` is the push diagnostics job, which comes after. That is less to trip over, but it is still an accident of placement, so the warning still stands.
 
 ## Where this lives in the code
 
