@@ -4,7 +4,8 @@
 
 - Added the `missing-value` diagnostic.
 - Each rule's severity is now configurable: the `rules` setting maps a rule code to `error`, `warning`, `information`, `hint` or `off`, and takes precedence over `disabledRules` for the codes it names.
-- The "will be passed via **kwargs" hint now has the rule code `kwargs-argument`.
+- `hydrust check` takes `--error`, `--warn`, `--info`, `--hint` and `--ignore` to set a rule's level. Each flag can be repeated or take a comma-separated list, and `--disable-rule` now takes a comma-separated list too. When a rule is named more than once, the last flag wins. Only errors make the check exit with 1.
+- The "will be passed via **kwargs" hint now has the rule code `kwargs-argument`. `unknown-argument` no longer suppresses it: name `kwargs-argument` in `rules`, `disabledRules`, `--ignore` or `# hydrust: ignore[...]` to hide it.
 - Fix: semantic tokens for a `_target_` now take the symbol kind from the Python definition the target resolves to, instead of guessing it from the spelling.
 - Added the `method` semantic token type to the legend.
 - A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves.
