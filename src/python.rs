@@ -1,4 +1,5 @@
 pub(crate) mod call_check;
+mod classify;
 pub(crate) mod definition;
 mod env;
 pub(crate) mod environment;
@@ -147,7 +148,7 @@ pub(crate) mod test_support {
 
     /// `extract_definition_info` with `roots` as the first-party search roots.
     pub(crate) fn extract_definition_info(
-        db: &dyn ty_module_resolver::Db,
+        db: &dyn ty_python_semantic::Db,
         target: &str,
         roots: &[PathBuf],
     ) -> Result<super::model::ResolvedDefinition, super::model::ResolveError> {

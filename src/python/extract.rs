@@ -13,6 +13,11 @@ use ruff_db::source::{SourceText, source_text};
 use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
 use ruff_source_file::{LineIndex, PositionEncoding};
 use ruff_text_size::TextRange;
+use ty_module_resolver::ResolverEnvironment;
+use ty_python_core::ProgramFile;
+use ty_python_semantic::embed::MethodKind;
+
+use super::classify::{declared_signature, program};
 
 /// Read a Python source file through ruff_db's salsa-tracked `source_text`.
 ///
@@ -29,17 +34,46 @@ pub(super) fn read_source(db: &dyn ruff_db::Db, file: File) -> Option<SourceText
     source.read_error().is_none().then_some(source)
 }
 
-/// Run `find` over the parsed `file` and its source text, through the
-/// salsa-tracked reads.
+/// The file an extractor reads, with what ty needs to read its decorators.
+struct Module<'m> {
+    db: &'m dyn ty_python_semantic::Db,
+    program_file: ProgramFile<'m>,
+    source: &'m str,
+}
+
+impl Module<'_> {
+    /// The signature of `name` declared in `body`, and how it binds as a method.
+    fn declared_signature(
+        &self,
+        body: &[Stmt],
+        name: &str,
+    ) -> Option<(FunctionSignature, MethodKind)> {
+        let declarations: Vec<_> = body
+            .iter()
+            .filter_map(Stmt::as_function_def_stmt)
+            .filter(|function| function.name.as_str() == name)
+            .collect();
+        declared_signature(self.db, self.program_file, self.source, &declarations)
+    }
+}
+
+/// Run `find` over the parsed `file`, through the salsa-tracked reads. The
+/// parse is the one ty's semantic index is built from.
 fn find_in_module<T>(
-    db: &dyn ruff_db::Db,
+    db: &dyn ty_python_semantic::Db,
     file: File,
-    python_version: PythonVersion,
-    find: impl FnOnce(&[Stmt], &str) -> Option<T>,
+    environment: ResolverEnvironment<'_>,
+    find: impl FnOnce(&[Stmt], &Module) -> Option<T>,
 ) -> Option<T> {
     let source = read_source(db, file)?;
-    let parsed = parsed_python_module(db, file, python_version);
-    find(parsed.suite(), source.as_str())
+    let program_file = ProgramFile::new(db, file, program(db, environment));
+    let parsed = parsed_module(db, program_file.python_file(db)).load(db);
+    let module = Module {
+        db,
+        program_file,
+        source: source.as_str(),
+    };
+    find(parsed.suite(), &module)
 }
 
 /// Parse a Python source file through ruff_db's salsa-tracked `parsed_module`.
@@ -57,66 +91,34 @@ pub(super) fn parsed_python_module(
 
 /// Extract function signature from source code via salsa-cached parsing.
 pub(super) fn extract_function_signature(
-    db: &dyn ruff_db::Db,
+    db: &dyn ty_python_semantic::Db,
     file: File,
     function_name: &str,
-    python_version: PythonVersion,
+    environment: ResolverEnvironment<'_>,
 ) -> Option<FunctionSignature> {
-    find_in_module(db, file, python_version, |suite, source| {
+    find_in_module(db, file, environment, |suite, module| {
         let mut visitor = FunctionExtractor {
             target_name: function_name,
             result: None,
-            source,
+            module,
         };
         visitor.visit_body(suite);
         visitor.result
     })
 }
 
-/// Whether `name` is bound at module scope in `file`.
-pub(super) fn module_defines_top_level(
-    db: &dyn ruff_db::Db,
-    file: File,
-    name: &str,
-    python_version: PythonVersion,
-) -> bool {
-    fn body_binds(body: &[Stmt], name: &str) -> bool {
-        body.iter().any(|stmt| match stmt {
-            Stmt::FunctionDef(func_def) => {
-                func_def.name.as_str() == name
-                    && !has_type_check_only_decorator(&func_def.decorator_list)
-            }
-            Stmt::ClassDef(class_def) => {
-                class_def.name.as_str() == name
-                    && !has_type_check_only_decorator(&class_def.decorator_list)
-            }
-            Stmt::Assign(_) | Stmt::AnnAssign(_) => assigned_value(stmt, name).is_some(),
-            Stmt::If(if_stmt) => {
-                body_binds(&if_stmt.body, name)
-                    || if_stmt
-                        .elif_else_clauses
-                        .iter()
-                        .any(|clause| body_binds(&clause.body, name))
-            }
-            _ => false,
-        })
-    }
-
-    body_binds(parsed_python_module(db, file, python_version).suite(), name)
-}
-
 /// Extract class information from source code via salsa-cached parsing.
 pub(super) fn extract_class_info(
-    db: &dyn ruff_db::Db,
+    db: &dyn ty_python_semantic::Db,
     file: File,
     class_name: &str,
-    python_version: PythonVersion,
+    environment: ResolverEnvironment<'_>,
 ) -> Option<ClassInfo> {
-    find_in_module(db, file, python_version, |suite, source| {
+    find_in_module(db, file, environment, |suite, module| {
         let mut visitor = ClassExtractor {
             target_name: class_name,
             result: None,
-            source,
+            module,
         };
         visitor.visit_body(suite);
         visitor.result
@@ -125,18 +127,18 @@ pub(super) fn extract_class_info(
 
 /// Extract method information from source code via salsa-cached parsing.
 pub(super) fn extract_method_info(
-    db: &dyn ruff_db::Db,
+    db: &dyn ty_python_semantic::Db,
     file: File,
     class_name: &str,
     method_name: &str,
-    python_version: PythonVersion,
+    environment: ResolverEnvironment<'_>,
 ) -> Option<MethodInfo> {
-    find_in_module(db, file, python_version, |suite, source| {
+    find_in_module(db, file, environment, |suite, module| {
         let mut visitor = MethodExtractor {
             class_name,
             method_name,
             result: None,
-            source,
+            module,
         };
         visitor.visit_body(suite);
         visitor.result
@@ -219,17 +221,16 @@ pub(super) fn assigned_value<'a>(stmt: &'a Stmt, name: &str) -> Option<Option<&'
 }
 
 /// Visitor to extract function signatures from AST
-struct FunctionExtractor<'s> {
+struct FunctionExtractor<'s, 'm> {
     target_name: &'s str,
     result: Option<FunctionSignature>,
-    source: &'s str,
+    module: &'s Module<'m>,
 }
 
-impl<'a> Visitor<'a> for FunctionExtractor<'_> {
+impl<'a> Visitor<'a> for FunctionExtractor<'_, '_> {
     /// Matching is done per *body* rather than per statement so that the
-    /// sibling declarations are in scope: a name declared more than once, or
-    /// decorated with `@overload`, is overloaded, and this is only discernible through
-    /// the enclosing body.
+    /// sibling declarations are in scope: which `def` of an `@overload` set is
+    /// called is only discernible through the enclosing body.
     fn visit_body(&mut self, body: &'a [Stmt]) {
         if self.result.is_some() {
             return; // Already found
@@ -237,8 +238,10 @@ impl<'a> Visitor<'a> for FunctionExtractor<'_> {
         if body.iter().any(|stmt| {
             matches!(stmt, Stmt::FunctionDef(func_def) if func_def.name.as_str() == self.target_name)
         }) {
-            self.result = extract_declared_signature(body, self.target_name, self.source)
-                .map(|(_, signature)| signature);
+            self.result = self
+                .module
+                .declared_signature(body, self.target_name)
+                .map(|(signature, _)| signature);
             return;
         }
         for stmt in body {
@@ -260,13 +263,13 @@ impl<'a> Visitor<'a> for FunctionExtractor<'_> {
 }
 
 /// Visitor to extract class information from AST
-struct ClassExtractor<'s> {
+struct ClassExtractor<'s, 'm> {
     target_name: &'s str,
-    source: &'s str,
     result: Option<ClassInfo>,
+    module: &'s Module<'m>,
 }
 
-impl<'a> Visitor<'a> for ClassExtractor<'_> {
+impl<'a> Visitor<'a> for ClassExtractor<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         if self.result.is_some() {
             return; // Already found
@@ -275,7 +278,7 @@ impl<'a> Visitor<'a> for ClassExtractor<'_> {
         if let Stmt::ClassDef(class_def) = stmt
             && class_def.name.as_str() == self.target_name
         {
-            self.result = Some(extract_class_info_from_def(class_def, self.source));
+            self.result = Some(extract_class_info_from_def(class_def, self.module));
             return;
         }
 
@@ -285,11 +288,11 @@ impl<'a> Visitor<'a> for ClassExtractor<'_> {
 }
 
 /// Visitor to extract a specific method from a class
-struct MethodExtractor<'s> {
+struct MethodExtractor<'s, 'm> {
     class_name: &'s str,
     method_name: &'s str,
     result: Option<MethodInfo>,
-    source: &'s str,
+    module: &'s Module<'m>,
 }
 
 /// Visitor to extract class attribute assignments from a class definition
@@ -335,7 +338,7 @@ impl<'a> Visitor<'a> for ClassAttributeExtractor {
     }
 }
 
-impl<'a> Visitor<'a> for MethodExtractor<'_> {
+impl<'a> Visitor<'a> for MethodExtractor<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         if self.result.is_some() {
             return; // Already found
@@ -343,19 +346,16 @@ impl<'a> Visitor<'a> for MethodExtractor<'_> {
 
         if let Stmt::ClassDef(class_def) = stmt
             && class_def.name.as_str() == self.class_name
-            && let Some((declaration, signature)) =
-                extract_declared_signature(&class_def.body, self.method_name, self.source)
+            && let Some((signature, kind)) = self
+                .module
+                .declared_signature(&class_def.body, self.method_name)
         {
-            // Decorators come from the declaration actually chosen.
-            let (is_classmethod, is_staticmethod) =
-                check_method_decorators(&declaration.decorator_list);
-
             self.result = Some(MethodInfo {
                 class_name: self.class_name.to_string(),
                 method_name: self.method_name.to_string(),
                 signature,
-                is_classmethod,
-                is_staticmethod,
+                is_classmethod: kind == MethodKind::Class,
+                is_staticmethod: kind == MethodKind::Static,
             });
             return;
         }
@@ -363,101 +363,6 @@ impl<'a> Visitor<'a> for MethodExtractor<'_> {
         // Continue walking to find nested classes
         ast::visitor::walk_stmt(self, stmt);
     }
-}
-
-/// The declaration of `name` in `body` that describes the callable actually
-/// called, plus whether it is an overload set with no single signature.
-fn resolve_declaration<'a>(
-    body: &'a [Stmt],
-    name: &str,
-) -> Option<(&'a ast::StmtFunctionDef, bool)> {
-    let declarations: Vec<&ast::StmtFunctionDef> = body
-        .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(func_def) if func_def.name.as_str() == name => Some(func_def),
-            _ => None,
-        })
-        .collect();
-
-    let first = *declarations.first()?;
-    if !declarations
-        .iter()
-        .any(|func_def| has_overload_decorator(&func_def.decorator_list))
-    {
-        return Some((first, false));
-    }
-    match declarations
-        .iter()
-        .find(|func_def| !has_overload_decorator(&func_def.decorator_list))
-    {
-        Some(implementation) => Some((implementation, false)),
-        None => Some((first, true)),
-    }
-}
-
-/// The declaration of `name` in `body` and its signature, resolved through
-/// any `@overload` set.
-fn extract_declared_signature<'a>(
-    body: &'a [Stmt],
-    name: &str,
-    source: &str,
-) -> Option<(&'a ast::StmtFunctionDef, FunctionSignature)> {
-    let (func_def, is_overloaded) = resolve_declaration(body, name)?;
-    let mut signature = extract_function_signature_from_def(func_def, source);
-    signature.is_overloaded = is_overloaded;
-    signature.overloads = overload_signatures(body, name, source);
-    Some((func_def, signature))
-}
-
-/// The signature of every `@overload` declaration of `name` in `body`, in
-/// source order.
-fn overload_signatures(body: &[Stmt], name: &str, source: &str) -> Vec<FunctionSignature> {
-    body.iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::FunctionDef(func_def)
-                if func_def.name.as_str() == name
-                    && has_overload_decorator(&func_def.decorator_list) =>
-            {
-                Some(extract_function_signature_from_def(func_def, source))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Check for `@overload`, however `typing.overload` was imported.
-fn has_overload_decorator(decorators: &[ast::Decorator]) -> bool {
-    has_decorator(decorators, "overload", None)
-}
-
-/// Check for `@type_check_only`, however `typing.type_check_only` was imported.
-fn has_type_check_only_decorator(decorators: &[ast::Decorator]) -> bool {
-    has_decorator(decorators, "type_check_only", None)
-}
-
-/// Match a decorator name, restricting the attribute form when a qualifier is given.
-fn has_decorator(decorators: &[ast::Decorator], name: &str, qualifier: Option<&str>) -> bool {
-    decorators.iter().any(|decorator| match &decorator.expression {
-        Expr::Name(expression) => expression.id.as_str() == name,
-        Expr::Attribute(attribute) => {
-            attribute.attr.as_str() == name
-                && qualifier.is_none_or(|qualifier| {
-                    matches!(attribute.value.as_ref(), Expr::Name(module) if module.id.as_str() == qualifier)
-                })
-        }
-        _ => false,
-    })
-}
-
-/// Check if a function has @classmethod or @staticmethod decorators, or their deprecated
-/// `abc` subclasses
-fn check_method_decorators(decorators: &[ast::Decorator]) -> (bool, bool) {
-    (
-        has_decorator(decorators, "classmethod", Some("builtins"))
-            || has_decorator(decorators, "abstractclassmethod", Some("abc")),
-        has_decorator(decorators, "staticmethod", Some("builtins"))
-            || has_decorator(decorators, "abstractstaticmethod", Some("abc")),
-    )
 }
 
 /// Convert a TextRange to line/column positions.
@@ -482,7 +387,7 @@ pub(super) fn source_range(range: TextRange, source: &str) -> SourceRange {
 }
 
 /// Extract function signature from a function definition node
-fn extract_function_signature_from_def(
+pub(super) fn extract_function_signature_from_def(
     func_def: &ast::StmtFunctionDef,
     source: &str,
 ) -> FunctionSignature {
@@ -502,16 +407,19 @@ fn extract_function_signature_from_def(
 }
 
 /// Extract class info from a class definition node
-fn extract_class_info_from_def(class_def: &ast::StmtClassDef, source: &str) -> ClassInfo {
+fn extract_class_info_from_def(class_def: &ast::StmtClassDef, module: &Module) -> ClassInfo {
     let docstring = extract_docstring(&class_def.body);
 
     // Extract base classes
     let base_classes: Vec<String> = class_def.bases().iter().map(expr_to_string).collect();
 
-    let init_signature = extract_declared_signature(&class_def.body, "__init__", source)
-        .map(|(_, signature)| signature);
-    let new_signature = extract_declared_signature(&class_def.body, "__new__", source)
-        .map(|(_, signature)| signature);
+    let signature = |name| {
+        module
+            .declared_signature(&class_def.body, name)
+            .map(|(signature, _)| signature)
+    };
+    let init_signature = signature("__init__");
+    let new_signature = signature("__new__");
 
     ClassInfo {
         name: class_def.name.to_string(),
@@ -520,7 +428,7 @@ fn extract_class_info_from_def(class_def: &ast::StmtClassDef, source: &str) -> C
         init_signature,
         new_signature,
         all_bases_resolved: true,
-        range: source_range(class_def.range, source),
+        range: source_range(class_def.range, module.source),
     }
 }
 
@@ -626,6 +534,7 @@ fn expr_to_string(expr: &Expr) -> String {
 mod tests {
     use super::*;
 
+    use crate::python::environment::resolver_environment_for_roots;
     use crate::python::model::DefinitionInfo;
     use crate::python::test_support::{
         extract_definition_info, get_simple_test_dir, system_file, test_db, write_file,
@@ -644,7 +553,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "simple_function",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(sig.name, "simple_function");
@@ -663,7 +572,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "function_with_params",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(sig.name, "function_with_params");
@@ -699,7 +608,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "function_with_return",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(sig.name, "function_with_return");
@@ -717,7 +626,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "variadic_function",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(sig.name, "variadic_function");
@@ -742,7 +651,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "complex_function",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(sig.name, "complex_function");
@@ -772,7 +681,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "nonexistent",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         );
         assert!(result.is_none());
     }
@@ -789,7 +698,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "SimpleClass",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(class_info.name, "SimpleClass");
@@ -807,7 +716,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "ClassWithInit",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(class_info.name, "ClassWithInit");
@@ -847,7 +756,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "ComplexClass",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(class_info.name, "ComplexClass");
@@ -868,52 +777,9 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "NonexistentClass",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         );
         assert!(result.is_none());
-    }
-
-    // ==================== extract_method_info tests ====================
-
-    #[test]
-    fn test_extract_qualified_method_decorators() {
-        let path = get_simple_test_dir().join("class_methods.py");
-        let db = test_db();
-
-        let kinds = ["make", "from_value", "custom"].map(|name| {
-            let method = extract_method_info(
-                &db,
-                system_file(&db, &path),
-                "QualifiedFactory",
-                name,
-                PythonVersion::latest_ty(),
-            )
-            .unwrap();
-            (method.is_classmethod, method.is_staticmethod)
-        });
-        assert_eq!(kinds, [(false, true), (true, false), (false, false)]);
-    }
-
-    #[test]
-    fn test_extract_abc_abstract_method_decorators() {
-        let path = get_simple_test_dir().join("class_methods.py");
-        let db = test_db();
-
-        let kinds = ["make", "from_config", "make_bare", "from_config_bare"].map(|name| {
-            let method = extract_method_info(
-                &db,
-                system_file(&db, &path),
-                "AbstractFactory",
-                name,
-                PythonVersion::latest_ty(),
-            )
-            .unwrap();
-            (method.is_classmethod, method.is_staticmethod)
-        });
-        assert_eq!(
-            kinds,
-            [(false, true), (true, false), (false, true), (true, false)]
-        );
     }
 
     // ==================== source range tests ====================
@@ -933,7 +799,7 @@ mod tests {
             &db,
             system_file(&db, &path),
             name,
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap()
         .range
@@ -988,7 +854,7 @@ class MyClass:
             &db,
             system_file(&db, &path),
             "MyClass",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
 

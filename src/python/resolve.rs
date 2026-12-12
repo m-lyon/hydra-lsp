@@ -32,7 +32,7 @@ enum ClassAttributeChainResult {
 /// follows the chain by looking up each class attribute to find the final
 /// class, or a method on it when the last attribute names one.
 fn resolve_attribute_chain<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     file: File,
     starting_class: &str,
     attribute_chain: &[&str],
@@ -41,7 +41,6 @@ fn resolve_attribute_chain<'db>(
     let mut current_file = file;
     let mut current_class = starting_class.to_string();
     let resolver = ImportResolver::new(db, environment);
-    let python_version = environment.python_version(db);
 
     for (i, attr) in attribute_chain.iter().enumerate() {
         let is_last = i == attribute_chain.len() - 1;
@@ -65,7 +64,7 @@ fn resolve_attribute_chain<'db>(
         if let Some((module_path, class_name)) = split_target(value) {
             current_file = resolver.resolve_module_file(module_path)?;
             current_class = class_name.to_string();
-        } else if extract_class_info(db, attribute.file, value, python_version).is_some() {
+        } else if extract_class_info(db, attribute.file, value, environment).is_some() {
             current_file = attribute.file;
             current_class = value.to_string();
         } else {
@@ -88,15 +87,14 @@ fn resolve_attribute_chain<'db>(
 /// This also resolves missing properties (docstring, __init__) from parent classes
 /// when they are not defined in the child class.
 fn extract_class_info_with_imports<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     file: File,
     class_name: &str,
     environment: ResolverEnvironment<'db>,
 ) -> Option<(ClassInfo, File)> {
-    let python_version = environment.python_version(db);
     let (mut class_info, resolved_file) =
         with_reexports(db, file, class_name, environment, |file, name| {
-            extract_class_info(db, file, name, python_version)
+            extract_class_info(db, file, name, environment)
         })?;
 
     // Resolve missing properties from parent classes via the memoised salsa query.
@@ -123,14 +121,13 @@ fn extract_class_info_with_imports<'db>(
 /// Extract function signature, following re-exports if necessary.
 /// Returns the FunctionSignature and the file where it was found.
 fn extract_function_signature_with_imports<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     file: File,
     function_name: &str,
     environment: ResolverEnvironment<'db>,
 ) -> Option<(FunctionSignature, File)> {
-    let python_version = environment.python_version(db);
     with_reexports(db, file, function_name, environment, |file, name| {
-        extract_function_signature(db, file, name, python_version)
+        extract_function_signature(db, file, name, environment)
     })
 }
 
@@ -138,7 +135,7 @@ fn extract_function_signature_with_imports<'db>(
 /// where the file's imports say `name` really lives. Returns the result and
 /// the file it came from.
 fn with_reexports<'db, T>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     file: File,
     name: &str,
     environment: ResolverEnvironment<'db>,
@@ -157,7 +154,7 @@ fn with_reexports<'db, T>(
 /// string, along with the file it was found in and the module name and
 /// symbol name the target resolved to.
 pub(super) fn extract_definition_info<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     target: &str,
     environment: ResolverEnvironment<'db>,
 ) -> Result<ResolvedDefinition, ResolveError> {
@@ -276,7 +273,7 @@ pub(super) fn extract_definition_info<'db>(
 /// Returns either a Method or Class result depending on what the chain resolves to, with the
 /// number of the target's dotted parts that name the module.
 fn resolve_class_attribute_chain<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     target: &str,
     environment: ResolverEnvironment<'db>,
 ) -> Option<(usize, ClassAttributeChainResult)> {
@@ -328,7 +325,7 @@ fn resolve_class_attribute_chain<'db>(
 /// The method `method_name` of the class `class_name` in `file`, found on the
 /// class itself or the first class in its MRO that defines it.
 fn method_in_mro<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     file: File,
     class_name: &str,
     method_name: &str,
@@ -350,27 +347,26 @@ fn method_in_mro<'db>(
 /// Extract method info, following re-exports if necessary.
 /// Returns the MethodInfo and the file where it was found.
 fn extract_method_info_with_imports<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     file: File,
     class_name: &str,
     method_name: &str,
     environment: ResolverEnvironment<'db>,
 ) -> Option<(MethodInfo, File)> {
-    let python_version = environment.python_version(db);
     // The class is what gets re-exported, so it is the name to follow.
     with_reexports(db, file, class_name, environment, |file, class| {
-        extract_method_info(db, file, class, method_name, python_version)
+        extract_method_info(db, file, class, method_name, environment)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::python::classify::module_defines_top_level;
     use crate::python::environment::resolver_environment_for_roots;
-    use crate::python::extract::{module_defines_top_level, read_source};
+    use crate::python::extract::read_source;
     use crate::python::format::{format_class, format_function, format_method};
     use crate::python::model::ParameterKind;
-    use ruff_python_ast::PythonVersion;
 
     use crate::python::test_support::{
         disk_path, extract_definition_info, get_simple_test_dir, system_file, test_db, write_file,
@@ -379,7 +375,7 @@ mod tests {
 
     /// `extract_class_info_with_imports` with `roots` as the search roots.
     fn extract_class_info_with_imports(
-        db: &dyn ty_module_resolver::Db,
+        db: &dyn ty_python_semantic::Db,
         file: File,
         class_name: &str,
         roots: &[PathBuf],
@@ -432,7 +428,7 @@ mod tests {
             &db,
             system_file(&db, &test_file),
             "ChildWithoutInit",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert_eq!(direct_info.name, "ChildWithoutInit");
@@ -936,9 +932,13 @@ class B(Base):
     #[test]
     fn test_builtin_len_parameter_is_positional_only() {
         let db = test_db();
-        let sig =
-            extract_function_signature(&db, builtins_stub(&db), "len", PythonVersion::latest_ty())
-                .unwrap();
+        let sig = extract_function_signature(
+            &db,
+            builtins_stub(&db),
+            "len",
+            resolver_environment_for_roots(&db, &[]),
+        )
+        .unwrap();
 
         assert!(!sig.is_overloaded);
         assert_eq!(sig.parameters.len(), 1);
@@ -953,10 +953,9 @@ class B(Base):
 
     #[test]
     fn test_builtin_open_is_overloaded() {
-        let db = test_db();
-        let sig =
-            extract_function_signature(&db, builtins_stub(&db), "open", PythonVersion::latest_ty())
-                .unwrap();
+        let DefinitionInfo::Function(sig) = resolve_in(Path::new("."), "builtins.open") else {
+            panic!("`open` is a function");
+        };
 
         assert!(
             sig.is_overloaded,
@@ -968,11 +967,9 @@ class B(Base):
 
     #[test]
     fn test_builtin_int_uses_new_as_its_constructor() {
-        let db = test_db();
         // The `__new__` fallback is applied by `extract_class_info_with_imports`,
         // once the MRO has had its chance to supply an `__init__`.
-        let (class_info, _) =
-            extract_class_info_with_imports(&db, builtins_stub(&db), "int", &[]).unwrap();
+        let class_info = resolve_class(Path::new("."), "builtins.int");
 
         let init = class_info
             .init_signature
@@ -1019,10 +1016,7 @@ class Child(Base):
 
     #[test]
     fn test_builtin_dict_init_is_overloaded() {
-        let db = test_db();
-        let class_info =
-            extract_class_info(&db, builtins_stub(&db), "dict", PythonVersion::latest_ty())
-                .unwrap();
+        let class_info = resolve_class(Path::new("."), "builtins.dict");
 
         let init = class_info
             .init_signature
@@ -1051,7 +1045,6 @@ class Child(Base):
     /// call and the symbol is reported as overloaded.
     #[test]
     fn test_overload_without_implementation_is_overloaded() {
-        let db = test_db();
         let source = concat!(
             "from typing import overload\n",
             "\n",
@@ -1060,16 +1053,14 @@ class Child(Base):
             "@overload\n",
             "def render(value: str) -> str: ...\n",
         );
-        let (_dir, path) = temp_module("stub.pyi", source);
+        let (dir, _path) = temp_module("stub.pyi", source);
 
-        let render = extract_function_signature(
-            &db,
-            system_file(&db, &path),
-            "render",
-            PythonVersion::latest_ty(),
-        )
-        .unwrap();
+        let DefinitionInfo::Function(render) = resolve_in(dir.path(), "stub.render") else {
+            panic!("`render` is a function");
+        };
         assert!(render.is_overloaded);
+        assert_eq!(render.overloads.len(), 2);
+        assert_eq!(render.parameters[0].type_annotation.as_deref(), Some("int"));
     }
 
     /// A generic base is written with its type arguments, which no resolver can
@@ -1127,7 +1118,7 @@ class Child(Base):
             &db,
             system_file(&db, &path),
             "with_varargs",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         let rendered = format_function(&with_varargs);
@@ -1140,7 +1131,7 @@ class Child(Base):
             &db,
             system_file(&db, &path),
             "without_varargs",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         let rendered = format_function(&without_varargs);
@@ -1269,7 +1260,6 @@ class Thing(Widget):
     /// silently switch off argument validation for the target.
     #[test]
     fn test_property_setter_pair_is_not_an_overload() {
-        let db = test_db();
         let source = r#"
 class Widget:
     @property
@@ -1281,42 +1271,40 @@ class Widget:
     def value(self, new_value: int) -> None:
         self._value = new_value
 "#;
-        let (_dir, path) = temp_module("prop.py", source);
+        let (dir, _path) = temp_module("prop.py", source);
 
-        let method = extract_method_info(
-            &db,
-            system_file(&db, &path),
-            "Widget",
-            "value",
-            PythonVersion::latest_ty(),
-        )
-        .unwrap();
+        let DefinitionInfo::Method(method) = resolve_in(dir.path(), "prop.Widget.value") else {
+            panic!("`value` is a method");
+        };
         assert!(!method.signature.is_overloaded);
+        assert_eq!(method.signature.docstring.as_deref(), Some("The value."));
         assert!(!format_method(&method).contains("@overload"));
     }
 
     #[test]
     fn test_module_defines_top_level_ignores_methods() {
         let db = test_db();
-        assert!(module_defines_top_level(
-            &db,
-            builtins_stub(&db),
-            "len",
-            PythonVersion::latest_ty()
-        ));
-        assert!(module_defines_top_level(
-            &db,
-            builtins_stub(&db),
-            "dict",
-            PythonVersion::latest_ty()
-        ));
+        let defines = |name| {
+            module_defines_top_level(
+                &db,
+                builtins_stub(&db),
+                name,
+                resolver_environment_for_roots(&db, &[]),
+            )
+        };
+        assert!(defines("len"));
+        assert!(defines("dict"));
         assert!(
-            !module_defines_top_level(&db, builtins_stub(&db), "count", PythonVersion::latest_ty()),
+            !defines("count"),
             "`count` is a method of `list`, not a builtin"
         );
         assert!(
-            module_defines_top_level(&db, builtins_stub(&db), "aiter", PythonVersion::latest_ty()),
+            defines("aiter"),
             "typeshed guards `aiter` behind `if sys.version_info >= (3, 10):`"
+        );
+        assert!(
+            !defines("Any"),
+            "`builtins.pyi` imports `Any` from `typing`"
         );
     }
 
@@ -1342,14 +1330,12 @@ def plain(value, /, other, *, flag=False):
         // A `.py` overload set ends with the implementation, whose signature is
         // the one Hydra will call — so there is something definite to validate
         // against and the symbol is not reported as overloaded.
-        let render = extract_function_signature(
-            &db,
-            system_file(&db, &path),
-            "render",
-            PythonVersion::latest_ty(),
-        )
-        .unwrap();
+        let DefinitionInfo::Function(render) = resolve_in(path.parent().unwrap(), "mod.render")
+        else {
+            panic!("`render` is a function");
+        };
         assert!(!render.is_overloaded);
+        assert_eq!(render.overloads.len(), 2);
         assert_eq!(render.docstring.as_deref(), Some("Render a value."));
         assert!(render.parameters[0].type_annotation.is_none());
 
@@ -1357,7 +1343,7 @@ def plain(value, /, other, *, flag=False):
             &db,
             system_file(&db, &path),
             "plain",
-            PythonVersion::latest_ty(),
+            resolver_environment_for_roots(&db, &[]),
         )
         .unwrap();
         assert!(!plain.is_overloaded);

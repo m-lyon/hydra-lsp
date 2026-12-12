@@ -230,13 +230,9 @@ mod tests {
                 .expect("Should resolve module");
 
         // Extract the class info (salsa-cached)
-        let class_info = extract_class_info(
-            &db,
-            module_path,
-            "EditableModel",
-            PythonVersion::latest_ty(),
-        )
-        .expect("Should extract class info");
+        let class_info =
+            extract_class_info(&db, module_path, "EditableModel", editable_environment(&db))
+                .expect("Should extract class info");
 
         assert_eq!(class_info.name, "EditableModel");
         assert!(class_info.docstring.is_some());

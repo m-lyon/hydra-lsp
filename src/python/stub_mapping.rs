@@ -18,14 +18,14 @@ use ruff_python_ast::{self as ast, AnyNodeRef};
 use ruff_source_file::{OneIndexed, PositionEncoding, SourceLocation};
 use ruff_text_size::{Ranged, TextSize};
 use ty_module_resolver::{ResolverEnvironment, ResolverFile, stub_file_to_real_module};
-use ty_python_core::platform::PythonPlatform;
-use ty_python_core::{Program, ProgramFile, semantic_index};
+use ty_python_core::{ProgramFile, semantic_index};
 use ty_python_semantic::{ResolvedDefinition as TyDefinition, map_stub_definition};
 
 use super::model::{ResolvedDefinition, SourceDefinition};
 
 use super::modules::SymbolName;
 
+use super::classify::program;
 use super::extract::{extract_class_info, extract_method_info, source_range};
 use super::model::{DefinitionInfo, MethodInfo, ResolveError, SourcePosition};
 use super::mro::{ClassKey, class_defining_method};
@@ -45,13 +45,8 @@ pub(crate) fn definition_with_source<'db>(
                 // The implementation's own docstring wins over one the stub
                 // class only inherits from a base.
                 DefinitionInfo::Class(class)
-                    if extract_class_info(
-                        db,
-                        definition.file,
-                        &class.name,
-                        environment.python_version(db),
-                    )
-                    .is_some_and(|own| own.docstring.is_none()) =>
+                    if extract_class_info(db, definition.file, &class.name, environment)
+                        .is_some_and(|own| own.docstring.is_none()) =>
                 {
                     class.docstring = Some(docstring);
                 }
@@ -92,8 +87,7 @@ fn inherited_implementation(
     method: &MethodInfo,
     environment: ResolverEnvironment<'_>,
 ) -> Option<Implementation> {
-    let python_version = environment.python_version(db);
-    let class = extract_class_info(db, stub, &method.class_name, python_version)?;
+    let class = extract_class_info(db, stub, &method.class_name, environment)?;
     let (class_source, _) = map_definition_at(db, stub, class.range.start, environment)?;
     let defining = class_defining_method(
         db,
@@ -107,7 +101,7 @@ fn inherited_implementation(
         file,
         defining.class(db).as_str(),
         &method.method_name,
-        python_version,
+        environment,
     )?;
     // A base imported from a module with a stub resolves to that stub.
     if file.is_stub(db) {
@@ -134,8 +128,7 @@ fn map_definition_at(
 
     // The same program `environment::program` builds for the session, so this
     // shares its parses and semantic indexes.
-    let program = Program::new(db, PythonPlatform::default(), environment);
-    let program_file = ProgramFile::new(db, stub, program);
+    let program_file = ProgramFile::new(db, stub, program(db, environment));
     let parsed = parsed_module(db, program_file.python_file(db)).load(db);
     let start = text_offset(db, stub, start);
     let stub_definition = match definition_statement_at(&parsed, start)? {

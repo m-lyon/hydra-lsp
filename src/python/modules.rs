@@ -7,8 +7,8 @@ use ty_module_resolver::{
     resolve_module_confident, stub_file_to_real_module, system_module_search_paths,
 };
 
+use super::classify::module_defines_top_level;
 use super::environment::{PythonConfig, resolver_environment};
-use super::extract::module_defines_top_level;
 use super::typeshed::{BUILTINS_MODULE, is_runtime_builtin_name, is_stubbed_pypi_package};
 
 /// An interned dotted module name, such as `pkg.models`.
@@ -76,7 +76,7 @@ pub(super) fn resolved_module_file<'db>(
 /// vendored stub.
 #[salsa::tracked(returns(copy))]
 pub(super) fn vendored_module_exposes<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     module: ModuleRef<'db>,
     symbol: SymbolName<'db>,
     environment: ResolverEnvironment<'db>,
@@ -92,12 +92,12 @@ pub(super) fn vendored_module_exposes<'db>(
         return false;
     }
 
-    module_defines_top_level(db, stub, symbol, environment.python_version(db))
+    module_defines_top_level(db, stub, symbol, environment)
 }
 
 /// Whether `name` is a symbol the runtime `builtins` module exposes.
 pub(crate) fn is_builtin_symbol<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     name: &str,
     environment: ResolverEnvironment<'db>,
 ) -> bool {
