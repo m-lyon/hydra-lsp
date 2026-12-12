@@ -1,13 +1,12 @@
 //! Settings, what the client can do, and the capabilities the server sends back
 //! from `initialize`, including the `experimental.hydrust` block.
 
-use std::collections::HashSet;
 use tower_lsp::lsp_types::*;
 
 use super::HydraLspBackend;
 use super::pools::clamp_num_threads;
 use crate::ide::semantic_tokens::SEMANTIC_TOKEN_LEGEND;
-use crate::rules::DiagnosticRule;
+use crate::rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 use crate::yaml::InstantiateDefaults;
 
 /// Declare the per-capability feature toggles once, as
@@ -70,7 +69,7 @@ feature_toggles! {
 #[derive(Debug, Default)]
 pub struct Settings {
     pub python_interpreter: Option<String>,
-    pub disabled_rules: HashSet<DiagnosticRule>,
+    pub rule_levels: RuleSeverities,
     pub features: FeatureToggles,
     pub instantiate_defaults: InstantiateDefaults,
 }
@@ -84,7 +83,7 @@ impl Settings {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let mut disabled_rules = HashSet::new();
+        let mut rule_levels = RuleSeverities::default();
         if let Some(rules) = settings.get("disabledRules")
             && let Some(rules_array) = rules.as_array()
         {
@@ -92,7 +91,17 @@ impl Settings {
                 if let Some(rule_str) = rule_value.as_str()
                     && let Some(rule) = DiagnosticRule::from_code(rule_str)
                 {
-                    disabled_rules.insert(rule);
+                    rule_levels.set(rule, RuleLevel::Off);
+                }
+            }
+        }
+        // Read second, so a level here wins over `disabledRules` for its rule.
+        if let Some(rules) = settings.get("rules").and_then(|v| v.as_object()) {
+            for (code, level) in rules {
+                if let Some(rule) = DiagnosticRule::from_code(code)
+                    && let Some(level) = level.as_str().and_then(RuleLevel::from_name)
+                {
+                    rule_levels.set(rule, level);
                 }
             }
         }
@@ -111,7 +120,7 @@ impl Settings {
 
         Self {
             python_interpreter,
-            disabled_rules,
+            rule_levels,
             features: FeatureToggles::from_json(settings),
             instantiate_defaults,
         }
@@ -138,6 +147,7 @@ const HYDRUST_PROTOCOL_VERSION: u32 = 1;
 const CORE_SETTINGS: &[&str] = &[
     "pythonInterpreter",
     "disabledRules",
+    "rules",
     "numThreads",
     "defaultConvert",
     "defaultRecursive",
@@ -272,8 +282,8 @@ pub struct HydrustCapabilities {
     pub protocol_version: u32,
     /// Setting keys under `initializationOptions.settings` that do something.
     pub supported_settings: &'static [&'static str],
-    /// Rule codes accepted in the `disabledRules` setting, and emitted as
-    /// diagnostic codes.
+    /// Rule codes accepted in the `rules` and `disabledRules` settings, and
+    /// emitted as diagnostic codes.
     pub supported_rules: &'static [&'static str],
     /// The features that are switched on for this session, after matching what
     /// the server can do against what the client asked for. A name being absent
@@ -401,10 +411,13 @@ impl HydraLspBackend {
             );
         }
 
-        if !parsed.disabled_rules.is_empty() {
+        if !parsed.rule_levels.is_empty() {
             self.outbox.log(
                 MessageType::INFO,
-                format!("Disabled rules: {:?}", parsed.disabled_rules),
+                format!(
+                    "Rule levels: {}",
+                    parsed.rule_levels.configured().join(", ")
+                ),
             );
         }
 
@@ -421,7 +434,7 @@ impl HydraLspBackend {
             if parsed.python_interpreter.is_some() {
                 s.python_interpreter = parsed.python_interpreter;
             }
-            s.disabled_rules = parsed.disabled_rules;
+            s.rule_levels = parsed.rule_levels;
             s.features = parsed.features;
             s.instantiate_defaults = parsed.instantiate_defaults;
         }

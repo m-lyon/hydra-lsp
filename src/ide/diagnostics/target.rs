@@ -13,8 +13,6 @@ use crate::yaml::HydraObject;
 
 /// Validate a Hydra `_target_` entry. Returns diagnostics and optionally the resolved
 /// DefinitionInfo.
-///
-/// Routes through `resolved_definition`.
 pub(super) fn validate_target(
     db: &dyn ty_python_semantic::Db,
     hydra_obj: &HydraObject,
@@ -22,6 +20,9 @@ pub(super) fn validate_target(
     python_config: PythonConfig,
 ) -> (Vec<Diagnostic>, Option<DefinitionInfo>) {
     let mut diagnostics = Vec::new();
+    if hydra_obj.has_missing_target() {
+        return (diagnostics, None);
+    }
 
     let target = TargetString::new(db, hydra_obj.target.value.clone());
     let cached = resolved_definition(db, python_config, target);
@@ -167,6 +168,17 @@ mod tests {
             "unresolved-reference",
             "Symbol 'NonExistentClass' not found in module 'my_module'",
         );
+    }
+
+    /// The `missing-value` rule reports a MISSING `_target_`, which is not resolved.
+    #[test]
+    fn test_validate_target_missing() {
+        let value_start = 10 + "_target_:".len() as u32 + 1;
+        let hydra_obj = build_hydra_object("???", Vec::new(), 0, 10, value_start, false);
+        let (db, config) = test_env(Some(&get_simple_test_dir()));
+        let (diagnostics, info) = validate_target(&db, &hydra_obj, &HashSet::new(), config);
+        assert!(diagnostics.is_empty(), "got {diagnostics:?}");
+        assert!(info.is_none());
     }
 
     #[test]

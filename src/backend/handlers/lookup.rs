@@ -1,23 +1,57 @@
-//! Python lookups for a request, run on the latency pool against a session
-//! snapshot.
+//! What a request is about: the Hydra object under the cursor, and the Python
+//! lookups for it, run on the latency pool against a session snapshot.
 
 use std::time::Instant;
 
 use ruff_db::system::SystemPathBuf;
-use tower_lsp::lsp_types::MessageType;
+use tower_lsp::lsp_types::{MessageType, Position, TextDocumentPositionParams};
 
 use crate::backend::HydraLspBackend;
+use crate::backend::capabilities::FeatureToggles;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::SessionSnapshot;
 use crate::database::HydraDatabase;
 use crate::ide::goto_definition::path_to_open;
 use crate::python::definition::{TargetString, resolved_definition};
 use crate::python::environment::PythonConfig;
-use crate::python::model::ResolveError;
-use crate::python::model::ResolvedDefinition;
+use crate::python::model::{DefinitionInfo, ResolveError, ResolvedDefinition};
 use crate::python::modules::module_file_for_config;
+use crate::yaml::ParsedContent;
+use crate::yaml::document::ParsedYaml;
 
 impl HydraLspBackend {
+    /// The Hydra document at the cursor, for a request gated on `feature`.
+    /// `None` when `feature` is off or the document is not a Hydra file.
+    /// `context` names the request in the session log.
+    pub(super) fn cursor(
+        &self,
+        params: &TextDocumentPositionParams,
+        feature: fn(&FeatureToggles) -> bool,
+        context: &'static str,
+    ) -> Option<Cursor> {
+        if !feature(&self.settings.read().features) {
+            return None;
+        }
+        let parsed = self.cached_parsed_yaml(&params.text_document.uri, context)?;
+        Some(Cursor {
+            parsed,
+            position: params.position,
+        })
+    }
+
+    /// The `DefinitionInfo` for `target_value`, for hover and signature help.
+    /// `None` after a failed lookup, which `log_lookup_failure` reports.
+    pub(super) async fn lookup_definition_info(
+        &self,
+        target_value: String,
+        context: Option<&str>,
+    ) -> Option<DefinitionInfo> {
+        self.spawn_definition_lookup(target_value, |_, def| def.definition_info.clone())
+            .await
+            .inspect_err(|err| self.log_lookup_failure(err, context))
+            .ok()
+    }
+
     /// Resolve `target_value` on the latency pool, and return what `project`
     /// takes from the definition while the snapshot is still available. The
     /// lookup holds no locks, so it does not block the async runtime.
@@ -104,6 +138,23 @@ impl HydraLspBackend {
                 .log(MessageType::WARNING, format!("{context}: {err}")),
             (_, None) => self.outbox.log(MessageType::WARNING, err),
         }
+    }
+}
+
+/// A Hydra document and a cursor position in it.
+pub(super) struct Cursor {
+    parsed: ParsedYaml,
+    position: Position,
+}
+
+impl Cursor {
+    /// What `find` takes from the document at the cursor. `None` when the
+    /// document did not parse or `find` finds nothing.
+    pub(super) fn find<'a, T>(
+        &'a self,
+        find: impl FnOnce(&'a ParsedContent, Position) -> Option<T>,
+    ) -> Option<T> {
+        find(self.parsed.result().ok()?, self.position)
     }
 }
 

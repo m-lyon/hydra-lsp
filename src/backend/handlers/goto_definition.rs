@@ -12,24 +12,24 @@ impl HydraLspBackend {
         &self,
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
-        if !self.settings.read().features.goto_definition {
-            return Ok(None);
-        }
-        let uri = params.text_document_position_params.text_document.uri;
-        let position = params.text_document_position_params.position;
-
-        let Some(parsed) = self.cached_parsed_yaml(&uri, "goto_definition") else {
+        let Some(cursor) = self.cursor(
+            &params.text_document_position_params,
+            |f| f.goto_definition,
+            "goto_definition",
+        ) else {
             return Ok(None);
         };
-        let Ok(content) = parsed.result() else {
+        let Some((target_info, segment_prefix)) = cursor.find(|content, position| {
+            let object = content
+                .target_at_position(position)
+                .filter(|object| !object.has_missing_target())?;
+            let prefix = object
+                .target_prefix_at(position.character)
+                .map(str::to_owned);
+            Some((object, prefix))
+        }) else {
             return Ok(None);
         };
-        let Some(target_info) = content.target_at_position(position).cloned() else {
-            return Ok(None);
-        };
-        let segment_prefix = target_info
-            .target_prefix_at(position.character)
-            .map(str::to_owned);
 
         let segment_location = match segment_prefix {
             Some(prefix) => match self.segment_location(prefix).await {
