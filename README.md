@@ -17,7 +17,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Missing required parameters
   - Positional-only parameters passed by name instead of through `_args_`
   - Basic `_target_` format validation
-  - OmegaConf MISSING values (`???`) that an override must supply, as information diagnostics
+  - OmegaConf missing values (`???`)
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
   - Class, function and method names
@@ -93,8 +93,6 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 | `--default-recursive <BOOL>` | `_recursive_` for nodes that set none (default: true) |
 
 When `--workspace` is omitted, `hydrust` resolves Python modules against the current directory.
-
-When the severity flags name a rule more than once, the flag that comes last wins. Only errors fail the check, so `--error missing-value` fails it on any `???`, and `--warn unknown-argument` stops unknown arguments from failing it.
 
 #### Continuous integration
 

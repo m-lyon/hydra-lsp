@@ -9,40 +9,27 @@ impl HydraLspBackend {
         &self,
         params: SignatureHelpParams,
     ) -> Result<Option<SignatureHelp>> {
-        if !self.settings.read().features.signature_help {
-            return Ok(None);
-        }
-        let uri = params.text_document_position_params.text_document.uri;
-        let position = params.text_document_position_params.position;
-
-        let Some(parsed) = self.cached_parsed_yaml(&uri, "signature_help") else {
+        let Some(cursor) = self.cursor(
+            &params.text_document_position_params,
+            |f| f.signature_help,
+            "signature_help",
+        ) else {
             return Ok(None);
         };
-        let Ok(content) = parsed.result() else {
-            return Ok(None);
-        };
-        let Some((hydra_object, param_context)) = content
-            .parameter_at(position)
-            .filter(|(object, _)| !object.has_missing_target())
-        else {
+        let Some((hydra_object, param_context)) = cursor.find(|content, position| {
+            content
+                .parameter_at(position)
+                .filter(|(object, _)| !object.has_missing_target())
+        }) else {
             return Ok(None);
         };
 
-        let lookup = self
-            .spawn_definition_lookup(hydra_object.target.value.clone(), |_, def| {
-                def.definition_info.clone()
-            })
+        let definition_info = self
+            .lookup_definition_info(
+                hydra_object.target.value.clone(),
+                Some("Python analysis failed for signature help"),
+            )
             .await;
-        match lookup {
-            Ok(definition_info) => Ok(Some(signature_help(
-                &definition_info,
-                hydra_object,
-                &param_context,
-            ))),
-            Err(e) => {
-                self.log_lookup_failure(&e, Some("Python analysis failed for signature help"));
-                Ok(None)
-            }
-        }
+        Ok(definition_info.map(|info| signature_help(&info, hydra_object, &param_context)))
     }
 }

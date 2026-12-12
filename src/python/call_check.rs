@@ -96,7 +96,6 @@ pub fn call_checks(
         // Hydra passes `_args_` before the keywords.
         let (positional, mut keywords): (Vec<usize>, Vec<usize>) =
             (0..object.parameters.len()).partition(|&i| object.parameters[i].is_positional());
-        // A partial node leaves a MISSING keyword unbound.
         if object.is_partial() {
             keywords.retain(|&i| !object.parameters[i].is_missing());
         }

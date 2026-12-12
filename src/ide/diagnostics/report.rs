@@ -21,8 +21,6 @@ pub(crate) fn document_diagnostics(
 ) -> Vec<Diagnostic> {
     match validate_document(db, input, rule_levels, defaults, python_config) {
         Ok(diagnostics) => diagnostics,
-        // A document that fails to parse has no suppression comments to read,
-        // so the settings are the only way to silence or downgrade this one.
         Err(e) => rule_levels.apply(vec![yaml_syntax_error_diagnostic(&e)]),
     }
 }

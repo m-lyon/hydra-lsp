@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use saphyr::ScalarStyle;
 
-/// OmegaConf's marker for a value that an override must supply.
+/// OmegaConf's marker for a missing value.
 pub const MISSING: &str = "???";
 
 /// A scalar as it is written in the source: its text, with any quotes and escapes already
@@ -33,8 +33,7 @@ pub enum ConfigScalar<'a> {
 }
 
 impl Scalar {
-    /// Whether this is OmegaConf's MISSING marker, which OmegaConf reads whatever the quote
-    /// style.
+    /// Whether this is OmegaConf's MISSING marker.
     pub fn is_missing(&self) -> bool {
         self.text == MISSING
     }

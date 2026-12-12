@@ -270,7 +270,6 @@ fn tokenize_hydra_keywords(
         token_type: SemanticTokenType::Property,
     });
     if hydra_object.has_missing_target() {
-        // OmegaConf's MISSING marker, coloured as an argument's `???` is.
         tokens.push(HydraSemanticToken {
             line: target.line,
             start_char: target.value_start,

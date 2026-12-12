@@ -6,11 +6,7 @@ use super::diagnostic_in;
 use crate::rules::DiagnosticRule;
 use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, MISSING, TARGET_KEY};
 
-/// Report the OmegaConf MISSING values (`???`) in `hydra_obj`: its `_target_`, its arguments,
-/// and the lists and mappings in its arguments.
-///
-/// Hydra skips a keyword argument that is itself MISSING in a `_partial_: true` node, so that
-/// argument is not reported.
+/// Report the OmegaConf MISSING values (`???`) in `hydra_obj`.
 pub(super) fn missing_value_diagnostics(
     hydra_obj: &HydraObject,
     suppressions: &HashSet<DiagnosticRule>,

@@ -486,8 +486,7 @@ fn extract_parameters(
     (parameters, args)
 }
 
-/// The OmegaConf MISSING values (`???`) in `node`, an argument's value, and in the lists and
-/// mappings in it. A `_target_` mapping is not searched: it is a node, which reports its own.
+/// The OmegaConf MISSING values (`???`) in `node`
 fn missing_values(
     node: &MarkedYamlOwned,
     lines: &[&str],

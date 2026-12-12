@@ -63,9 +63,6 @@ fn diagnostic_in(
 /// Parse the document in `input` and return its diagnostics, each at the
 /// severity `rule_levels` sets for its rule.
 ///
-/// Runs [`validate_parsed_content`] with the argument type checks, unless
-/// `invalid-argument-type` is off for the whole document.
-///
 /// Returns `Err` with the parse error message when `input` does not parse.
 pub fn validate_document(
     db: &dyn ty_python_semantic::Db,
@@ -90,9 +87,6 @@ pub fn validate_document(
 }
 
 /// Validate all targets in a document.
-///
-/// Takes a salsa database and `PythonConfig` so target resolution shares the
-/// resolved_definition LRU with the rest of the LSP.
 ///
 /// The rules `rule_levels` turns off are unioned with the file's own
 /// suppressions so the caller can inject globally-disabled rules (e.g. from

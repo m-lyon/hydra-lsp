@@ -75,7 +75,6 @@ impl fmt::Display for DiagnosticRule {
     }
 }
 
-/// The level a rule is configured at: a severity, or `Off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuleLevel {
     Error,
@@ -86,8 +85,6 @@ pub enum RuleLevel {
 }
 
 impl RuleLevel {
-    /// Parse a level from its name in settings: `error`, `warning`,
-    /// `information`, `hint` or `off`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "error" => Some(Self::Error),
@@ -109,7 +106,6 @@ impl RuleLevel {
         }
     }
 
-    /// The severity diagnostics are reported at, or `None` when they are off.
     pub fn severity(&self) -> Option<DiagnosticSeverity> {
         match self {
             Self::Error => Some(DiagnosticSeverity::ERROR),
@@ -138,7 +134,6 @@ impl RuleSeverities {
         self.levels.get(&rule) == Some(&RuleLevel::Off)
     }
 
-    /// The severity `rule` is reported at, or `None` when it is off.
     pub fn severity(&self, rule: DiagnosticRule) -> Option<DiagnosticSeverity> {
         match self.levels.get(&rule) {
             Some(level) => level.severity(),
@@ -146,7 +141,6 @@ impl RuleSeverities {
         }
     }
 
-    /// Every rule that is off.
     pub fn off_rules(&self) -> impl Iterator<Item = DiagnosticRule> + '_ {
         self.levels
             .iter()

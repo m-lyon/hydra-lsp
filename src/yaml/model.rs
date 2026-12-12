@@ -80,8 +80,6 @@ pub struct Parameter {
     pub line: u32,
     pub value_range: Range,
     pub suppressed_rules: HashSet<DiagnosticRule>,
-    /// The OmegaConf MISSING values (`???`) in the value, outside any `_target_` mapping
-    /// in it, which reports its own.
     pub missing_values: Vec<MissingValue>,
 }
 
@@ -91,7 +89,6 @@ pub struct MissingValue {
     /// Where it sits in the value, such as `[1]` or `.k`. Empty for the value itself.
     pub path: String,
     pub range: Range,
-    /// Whether a `# hydrust: ignore[missing-value]` comment on its own line suppresses it.
     pub suppressed: bool,
 }
 

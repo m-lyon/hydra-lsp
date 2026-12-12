@@ -13,9 +13,6 @@ use crate::yaml::HydraObject;
 
 /// Validate a Hydra `_target_` entry. Returns diagnostics and optionally the resolved
 /// DefinitionInfo.
-///
-/// Routes through `resolved_definition`. A MISSING `_target_` (`???`) is not resolved: the
-/// `missing-value` rule reports it.
 pub(super) fn validate_target(
     db: &dyn ty_python_semantic::Db,
     hydra_obj: &HydraObject,
