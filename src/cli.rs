@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process;
 
 use anyhow::Context;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
 use ignore::WalkBuilder;
 use ruff_db::files::{File, FilePath};
@@ -23,10 +23,11 @@ use tracing_subscriber::prelude::*;
 
 use hydrust::{
     ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, InstantiateDefaults, PythonConfig,
-    ResolveError, is_hydra_text, parsed_yaml, render_params, validate_document,
+    ResolveError, RuleLevel, RuleSeverities, is_hydra_text, parsed_yaml, render_params,
+    validate_document,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Tooling for Hydra YAML configuration files
 #[derive(Parser)]
@@ -41,7 +42,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Check Hydra YAML configuration files for diagnostics.
-    Check(CheckCommand),
+    Check(Box<CheckCommand>),
 
     /// Run the language server, speaking LSP over stdin/stdout.
     Server(ServerCommand),
@@ -96,13 +97,32 @@ struct CheckCommand {
     #[arg(long)]
     trace_resolution: bool,
 
-    /// Disable a diagnostic rule (can be repeated)
+    /// Report a rule as an error (can be repeated, or a comma-separated list)
+    #[arg(long, value_name = "RULE", value_delimiter = ',', value_parser = rule_codes())]
+    error: Vec<String>,
+
+    /// Report a rule as a warning (can be repeated, or a comma-separated list)
+    #[arg(long, value_name = "RULE", value_delimiter = ',', value_parser = rule_codes())]
+    warn: Vec<String>,
+
+    /// Report a rule as information (can be repeated, or a comma-separated list)
+    #[arg(long, value_name = "RULE", value_delimiter = ',', value_parser = rule_codes())]
+    info: Vec<String>,
+
+    /// Report a rule as a hint (can be repeated, or a comma-separated list)
+    #[arg(long, value_name = "RULE", value_delimiter = ',', value_parser = rule_codes())]
+    hint: Vec<String>,
+
+    /// Turn a rule off (can be repeated, or a comma-separated list)
+    #[arg(long, value_name = "RULE", value_delimiter = ',', value_parser = rule_codes())]
+    ignore: Vec<String>,
+
+    /// Turn a rule off; the same as `--ignore`
     #[arg(
         long = "disable-rule",
         value_name = "RULE",
-        value_parser = clap::builder::PossibleValuesParser::new(
-            DiagnosticRule::all_codes().iter().copied()
-        ),
+        value_delimiter = ',',
+        value_parser = rule_codes()
     )]
     disable_rules: Vec<String>,
 
@@ -143,6 +163,11 @@ impl fmt::Debug for CheckCommand {
             .field("verbosity", &self.verbosity)
             .field("format", &self.format)
             .field("trace_resolution", &self.trace_resolution)
+            .field("error", &self.error)
+            .field("warn", &self.warn)
+            .field("info", &self.info)
+            .field("hint", &self.hint)
+            .field("ignore", &self.ignore)
             .field("disable_rules", &self.disable_rules)
             .field("convert", &self.convert)
             .field("recursive", &self.recursive)
@@ -221,7 +246,8 @@ impl FileReport {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let args = match &cli.command {
         Command::Check(args) => args,
         Command::Server(server) => {
@@ -256,8 +282,13 @@ fn main() {
     info!("hydrust starting");
     debug!("Arguments: {:?}", args);
 
+    let check_matches = matches
+        .subcommand_matches("check")
+        .expect("parsed as the check subcommand");
+    let rule_levels = rule_levels(check_matches);
+
     // Run the main logic and handle errors
-    match run(args) {
+    match run(args, &rule_levels) {
         Ok(exit_code) => process::exit(exit_code),
         Err(e) => {
             error!("Fatal error: {}", e);
@@ -267,7 +298,7 @@ fn main() {
     }
 }
 
-fn run(args: &CheckCommand) -> anyhow::Result<i32> {
+fn run(args: &CheckCommand, rule_levels: &RuleSeverities) -> anyhow::Result<i32> {
     let targets = collect_targets(&args.paths)?;
     // Resolved before the empty check so that a bad `--workspace` is a usage
     // error regardless of what happens to be on disk.
@@ -298,7 +329,6 @@ fn run(args: &CheckCommand) -> anyhow::Result<i32> {
         info!("Python interpreter: {}", py);
     }
 
-    let disabled_rules = parse_disabled_rules(&args.disable_rules);
     let defaults = InstantiateDefaults {
         convert: args.convert.parse().expect("validated by clap"),
         recursive: args.recursive,
@@ -320,7 +350,7 @@ fn run(args: &CheckCommand) -> anyhow::Result<i32> {
     let mut not_hydra = 0usize;
     let mut vanished = 0usize;
     for target in &targets {
-        match check_target(target, args, &db, python_config, &disabled_rules, defaults) {
+        match check_target(target, args, &db, python_config, rule_levels, defaults) {
             CheckOutcome::Report(report) => reports.push(report),
             CheckOutcome::NotHydra => not_hydra += 1,
             CheckOutcome::Vanished => vanished += 1,
@@ -551,12 +581,41 @@ fn resolve_workspace_root(args: &CheckCommand) -> anyhow::Result<PathBuf> {
     Ok(std::env::current_dir()?.canonicalize()?)
 }
 
-/// Turn the `--disable-rule` codes into rules.
-fn parse_disabled_rules(rules: &[String]) -> HashSet<DiagnosticRule> {
-    rules
-        .iter()
-        .map(|code| DiagnosticRule::from_code(code).expect("validated by clap"))
-        .collect()
+/// Accepts any rule code, and lists them all in the usage error otherwise.
+fn rule_codes() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(DiagnosticRule::all_codes().iter().copied())
+}
+
+/// The level each rule is set to by `--error`, `--warn`, `--info`, `--hint`,
+/// `--ignore` and `--disable-rule`. A rule given more than once takes the level
+/// of the flag that comes last on the command line.
+fn rule_levels(matches: &ArgMatches) -> RuleSeverities {
+    let flags = [
+        ("error", RuleLevel::Error),
+        ("warn", RuleLevel::Warning),
+        ("info", RuleLevel::Information),
+        ("hint", RuleLevel::Hint),
+        ("ignore", RuleLevel::Off),
+        ("disable_rules", RuleLevel::Off),
+    ];
+    let mut assignments = Vec::new();
+    for (id, level) in flags {
+        if let (Some(codes), Some(indices)) =
+            (matches.get_many::<String>(id), matches.indices_of(id))
+        {
+            assignments.extend(indices.zip(codes).map(|(index, code)| (index, code, level)));
+        }
+    }
+    assignments.sort_by_key(|(index, ..)| *index);
+
+    let mut levels = RuleSeverities::default();
+    for (_, code, level) in assignments {
+        levels.set(
+            DiagnosticRule::from_code(code).expect("validated by clap"),
+            level,
+        );
+    }
+    levels
 }
 
 /// What checking a single file produced.
@@ -574,7 +633,7 @@ fn check_target(
     args: &CheckCommand,
     db: &HydraDatabase,
     python_config: PythonConfig,
-    disabled_rules: &HashSet<DiagnosticRule>,
+    rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
 ) -> CheckOutcome {
     let file_path = &target.path;
@@ -627,7 +686,7 @@ fn check_target(
 
     debug!("Parsing and validating YAML content...");
     let input = DocumentInput::new(db, content, 0);
-    let diagnostics = match validate_document(db, input, disabled_rules, defaults, python_config) {
+    let diagnostics = match validate_document(db, input, rule_levels, defaults, python_config) {
         Ok(diagnostics) => diagnostics,
         Err(e) => {
             error!("Failed to parse YAML: {}", e);
