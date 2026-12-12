@@ -221,7 +221,6 @@ mod tests {
             is_overloaded: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
-            file: None,
         };
 
         let formatted = format_function(&sig);
@@ -253,7 +252,6 @@ mod tests {
             is_overloaded: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
-            file: None,
         };
 
         let formatted = format_function(&sig);
@@ -284,7 +282,6 @@ mod tests {
             is_overloaded: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
-            file: None,
         };
 
         let formatted = format_function(&sig);
@@ -340,7 +337,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             }),
             new_signature: None,
             all_bases_resolved: true,
@@ -384,7 +380,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             }),
             new_signature: None,
             all_bases_resolved: true,
@@ -420,7 +415,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             },
             is_classmethod: true,
             is_staticmethod: false,
@@ -450,7 +444,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             },
             is_classmethod: false,
             is_staticmethod: true,

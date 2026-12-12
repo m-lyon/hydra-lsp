@@ -15,9 +15,6 @@ pub struct FunctionSignature {
     /// Every `@overload` declaration, in source order; empty if not overloaded.
     pub overloads: Vec<FunctionSignature>,
     pub range: SourceRange,
-    /// The file the signature was read from, where ty reads its decorators. `None` for a
-    /// signature built by hand.
-    pub file: Option<File>,
 }
 
 /// A zero-based line and UTF-16 column in a source file.
@@ -507,7 +504,6 @@ mod tests {
             is_overloaded: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
-            file: None,
         });
         assert_eq!(def.implicit_param(), None);
     }
@@ -539,7 +535,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             }),
             new_signature: None,
             all_bases_resolved: true,
@@ -567,7 +562,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             }),
             new_signature: None,
             all_bases_resolved: true,
@@ -608,7 +602,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             },
             is_classmethod: false,
             is_staticmethod: false,
@@ -634,7 +627,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             },
             is_classmethod: true,
             is_staticmethod: false,
@@ -660,7 +652,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             },
             is_classmethod: true,
             is_staticmethod: false,
@@ -686,7 +677,6 @@ mod tests {
                 is_overloaded: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
-                file: None,
             },
             is_classmethod: false,
             is_staticmethod: true,

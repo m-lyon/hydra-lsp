@@ -51,7 +51,7 @@ enum ImportInfo {
 
 /// Context for import resolution operations
 pub(super) struct ImportResolver<'db> {
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     environment: ResolverEnvironment<'db>,
 }
 
@@ -71,7 +71,7 @@ struct ImportWalk {
 
 impl<'db> ImportResolver<'db> {
     pub(super) fn new(
-        db: &'db dyn ty_module_resolver::Db,
+        db: &'db dyn ty_python_semantic::Db,
         environment: ResolverEnvironment<'db>,
     ) -> Self {
         Self { db, environment }
@@ -180,7 +180,6 @@ impl<'db> ImportResolver<'db> {
         symbol_name: &str,
     ) -> Option<ImportInfo> {
         let parsed = self.parsed(file);
-        // Collecting the aliases walks the module, so fill them on first need.
         let aliases = OnceCell::new();
         let aliases = || aliases.get_or_init(|| collect_typing_aliases(parsed.suite()));
         for stmt in parsed.suite() {
@@ -226,12 +225,12 @@ impl<'db> ImportResolver<'db> {
 
     /// Check if a class is directly defined in the file
     fn find_class_direct(&self, file: File, class_name: &str) -> Option<ClassInfo> {
-        extract_class_info(self.db, file, class_name, self.python_version())
+        extract_class_info(self.db, file, class_name, self.environment)
     }
 
     /// Check if a function is directly defined in the file
     fn find_function_direct(&self, file: File, function_name: &str) -> Option<FunctionSignature> {
-        extract_function_signature(self.db, file, function_name, self.python_version())
+        extract_function_signature(self.db, file, function_name, self.environment)
     }
 
     /// Resolve a symbol by following import chains.
@@ -552,7 +551,6 @@ fn host_platform_condition(test: &Expr) -> Option<bool> {
     }
 }
 
-/// `typing` and the backport that re-exports its names.
 const TYPING_MODULES: &[&str] = &["typing", "typing_extensions"];
 
 /// The module-level names bound to `typing` and to its `TYPE_CHECKING`.
@@ -696,7 +694,7 @@ mod tests {
     }
 
     fn resolver_for<'db>(
-        db: &'db dyn ty_module_resolver::Db,
+        db: &'db dyn ty_python_semantic::Db,
         roots: &[PathBuf],
     ) -> ImportResolver<'db> {
         ImportResolver::new(db, resolver_environment_for_roots(db, roots))

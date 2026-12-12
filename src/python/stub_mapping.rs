@@ -25,7 +25,7 @@ use super::model::{ResolvedDefinition, SourceDefinition};
 
 use super::modules::SymbolName;
 
-use super::classify::{classify_definition, classify_signature, program};
+use super::classify::program;
 use super::extract::{extract_class_info, extract_method_info, source_range};
 use super::model::{DefinitionInfo, MethodInfo, ResolveError, SourcePosition};
 use super::mro::{ClassKey, class_defining_method};
@@ -39,20 +39,14 @@ pub(crate) fn definition_with_source<'db>(
     environment: ResolverEnvironment<'db>,
 ) -> Result<ResolvedDefinition, ResolveError> {
     let mut definition = extract_definition_info(db, target, environment)?;
-    classify_definition(db, &mut definition, environment);
     if let Some((source, docstring)) = implementation(db, &definition, environment) {
         if let Some(docstring) = docstring {
             match &mut definition.definition_info {
                 // The implementation's own docstring wins over one the stub
                 // class only inherits from a base.
                 DefinitionInfo::Class(class)
-                    if extract_class_info(
-                        db,
-                        definition.file,
-                        &class.name,
-                        environment.python_version(db),
-                    )
-                    .is_some_and(|own| own.docstring.is_none()) =>
+                    if extract_class_info(db, definition.file, &class.name, environment)
+                        .is_some_and(|own| own.docstring.is_none()) =>
                 {
                     class.docstring = Some(docstring);
                 }
@@ -93,8 +87,7 @@ fn inherited_implementation(
     method: &MethodInfo,
     environment: ResolverEnvironment<'_>,
 ) -> Option<Implementation> {
-    let python_version = environment.python_version(db);
-    let class = extract_class_info(db, stub, &method.class_name, python_version)?;
+    let class = extract_class_info(db, stub, &method.class_name, environment)?;
     let (class_source, _) = map_definition_at(db, stub, class.range.start, environment)?;
     let defining = class_defining_method(
         db,
@@ -103,14 +96,13 @@ fn inherited_implementation(
         environment,
     )?;
     let file = defining.file(db);
-    let mut found = extract_method_info(
+    let found = extract_method_info(
         db,
         file,
         defining.class(db).as_str(),
         &method.method_name,
-        python_version,
+        environment,
     )?;
-    classify_signature(db, program(db, environment), &mut found.signature);
     // A base imported from a module with a stub resolves to that stub.
     if file.is_stub(db) {
         return map_definition_at(db, file, found.signature.range.start, environment);
@@ -176,7 +168,7 @@ fn map_definition_at(
 
 /// The byte offset of `position`, a zero-based line and UTF-16 column, in
 /// `file`.
-pub(super) fn text_offset(db: &dyn ruff_db::Db, file: File, position: SourcePosition) -> TextSize {
+fn text_offset(db: &dyn ruff_db::Db, file: File, position: SourcePosition) -> TextSize {
     let location = SourceLocation {
         line: OneIndexed::from_zero_indexed(position.line as usize),
         character_offset: OneIndexed::from_zero_indexed(position.column as usize),

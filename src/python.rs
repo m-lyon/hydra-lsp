@@ -143,21 +143,20 @@ pub(crate) mod test_support {
             is_overloaded: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
-            file: None,
         }
     }
 
-    /// `extract_definition_info` with `roots` as the first-party search roots,
-    /// with its decorators read through ty as `resolved_definition` does.
+    /// `extract_definition_info` with `roots` as the first-party search roots.
     pub(crate) fn extract_definition_info(
         db: &dyn ty_python_semantic::Db,
         target: &str,
         roots: &[PathBuf],
     ) -> Result<super::model::ResolvedDefinition, super::model::ResolveError> {
-        let environment = super::environment::resolver_environment_for_roots(db, roots);
-        let mut definition = super::resolve::extract_definition_info(db, target, environment)?;
-        super::classify::classify_definition(db, &mut definition, environment);
-        Ok(definition)
+        super::resolve::extract_definition_info(
+            db,
+            target,
+            super::environment::resolver_environment_for_roots(db, roots),
+        )
     }
 
     /// A workspace, a site-packages directory and an interpreter's stdlib

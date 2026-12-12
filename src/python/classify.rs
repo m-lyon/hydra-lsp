@@ -8,11 +8,7 @@
 //! builtin. Signatures are still rendered from the source, by `extract`.
 
 use ruff_db::files::File;
-use ruff_db::parsed::{ParsedModuleRef, parsed_module};
-use ruff_db::source::source_text;
-use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{self as ast, Expr, Stmt};
-use ruff_text_size::{Ranged, TextSize};
+use ruff_python_ast::{self as ast, Expr};
 use ty_module_resolver::ResolverEnvironment;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::platform::PythonPlatform;
@@ -23,8 +19,7 @@ use ty_python_semantic::embed::{
 };
 
 use super::extract::extract_function_signature_from_def;
-use super::model::{DefinitionInfo, FunctionSignature, ResolvedDefinition};
-use super::stub_mapping::text_offset;
+use super::model::FunctionSignature;
 
 /// The `Program` hydrust's semantic queries run in for `environment`, the one
 /// `environment::program` builds for the session.
@@ -35,64 +30,29 @@ pub(super) fn program<'db>(
     Program::new(db, PythonPlatform::default(), environment)
 }
 
-/// Read the decorators of every signature in `definition` through ty, picking
-/// the declaration of an `@overload` set that describes the call and setting a
-/// method's kind.
-pub(super) fn classify_definition(
-    db: &dyn ty_python_semantic::Db,
-    definition: &mut ResolvedDefinition,
-    environment: ResolverEnvironment<'_>,
-) {
-    let program = program(db, environment);
-    match &mut definition.definition_info {
-        DefinitionInfo::Function(signature) => {
-            classify_signature(db, program, signature);
-        }
-        DefinitionInfo::Method(method) => {
-            let kind = classify_signature(db, program, &mut method.signature);
-            method.is_classmethod = kind == MethodKind::Class;
-            method.is_staticmethod = kind == MethodKind::Static;
-        }
-        DefinitionInfo::Class(class) => {
-            for signature in [&mut class.init_signature, &mut class.new_signature]
-                .into_iter()
-                .flatten()
-            {
-                classify_signature(db, program, signature);
-            }
-        }
-    }
-}
-
-/// Replace `signature`, which extraction read from the first `def` of its name
-/// in its body, with the declaration that describes the call, and fill in its
-/// overloads. Returns how the function binds as a method.
+/// The signature of the declaration among `declarations`, the `def`s of one
+/// name in one body in source order, that describes the call, with its
+/// overloads, and how the function binds as a method.
 ///
 /// A `.py` overload set is called through its implementation. A stub's has
 /// none, so the first overload stands in and the signature is marked
-/// overloaded. Anything else keeps the first `def`, as for a property and its
-/// setter.
-pub(super) fn classify_signature(
+/// overloaded. Anything else is read from the first `def`, as for a property
+/// and its setter.
+pub(super) fn declared_signature(
     db: &dyn ty_python_semantic::Db,
-    program: Program<'_>,
-    signature: &mut FunctionSignature,
-) -> MethodKind {
-    let Some(file) = signature.file else {
-        return MethodKind::Instance;
-    };
-    let program_file = ProgramFile::new(db, file, program);
-    let parsed = parsed_module(db, program_file.python_file(db)).load(db);
-    let declarations = declarations_at(&parsed, text_offset(db, file, signature.range.start));
-    let (Some(&first), Some(&last)) = (declarations.first(), declarations.last()) else {
-        return MethodKind::Instance;
-    };
+    program_file: ProgramFile<'_>,
+    source: &str,
+    declarations: &[&ast::StmtFunctionDef],
+) -> Option<(FunctionSignature, MethodKind)> {
+    let (&first, &last) = (declarations.first()?, declarations.last()?);
+    let render = |function| extract_function_signature_from_def(function, source);
     // Without decorators there is no overload set and nothing that changes how
     // the function binds, so ty is not needed.
     if declarations
         .iter()
         .all(|function| function.decorator_list.is_empty())
     {
-        return MethodKind::Instance;
+        return Some((render(first), MethodKind::Instance));
     }
 
     let index = semantic_index(db, program_file);
@@ -111,7 +71,7 @@ pub(super) fn classify_signature(
     // ty links each `@overload` to the ones before it, so the last `def`
     // carries the whole set.
     let Some(last_info) = info(last) else {
-        return MethodKind::Instance;
+        return Some((render(first), MethodKind::Instance));
     };
     let overloads: Vec<_> = last_info
         .overloads
@@ -127,19 +87,17 @@ pub(super) fn classify_signature(
         },
     };
 
-    let source = source_text(db, file);
-    let render = |function| extract_function_signature_from_def(function, source.as_str(), file);
-    let mut classified = render(chosen);
-    classified.is_overloaded = is_overloaded;
-    classified.overloads = overloads.into_iter().map(render).collect();
-    *signature = classified;
+    let mut signature = render(chosen);
+    signature.is_overloaded = is_overloaded;
+    signature.overloads = overloads.into_iter().map(render).collect();
 
-    match kind {
+    let kind = match kind {
         Some(MethodKind::Instance) | None => {
             abc_method_kind(&chosen.decorator_list).unwrap_or(MethodKind::Instance)
         }
         Some(kind) => kind,
-    }
+    };
+    Some((signature, kind))
 }
 
 /// The kind `abc.abstractclassmethod` or `abc.abstractstaticmethod` gives a
@@ -165,42 +123,6 @@ fn abc_method_kind(decorators: &[ast::Decorator]) -> Option<MethodKind> {
             _ => None,
         }
     })
-}
-
-/// The `def` statements in the body that holds the `def` starting at `start`,
-/// with the same name as it, in source order.
-fn declarations_at(parsed: &ParsedModuleRef, start: TextSize) -> Vec<&ast::StmtFunctionDef> {
-    struct Finder<'a> {
-        start: TextSize,
-        found: Vec<&'a ast::StmtFunctionDef>,
-    }
-
-    impl<'a> Visitor<'a> for Finder<'a> {
-        fn visit_body(&mut self, body: &'a [Stmt]) {
-            if !self.found.is_empty() {
-                return;
-            }
-            let functions = body.iter().filter_map(Stmt::as_function_def_stmt);
-            if let Some(name) = functions
-                .clone()
-                .find(|function| function.start() == self.start)
-                .map(|function| &function.name)
-            {
-                self.found = functions
-                    .filter(|function| function.name.id == name.id)
-                    .collect();
-                return;
-            }
-            visitor::walk_body(self, body);
-        }
-    }
-
-    let mut finder = Finder {
-        start,
-        found: Vec::new(),
-    };
-    finder.visit_body(parsed.suite());
-    finder.found
 }
 
 /// Whether `file` defines `name` at module scope at runtime: as a class,
@@ -232,7 +154,7 @@ mod tests {
     use super::*;
 
     use crate::python::environment::resolver_environment_for_roots;
-    use crate::python::model::MethodInfo;
+    use crate::python::model::{DefinitionInfo, MethodInfo};
     use crate::python::test_support::{
         extract_definition_info, get_simple_test_dir, system_file, test_db,
     };

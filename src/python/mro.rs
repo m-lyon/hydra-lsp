@@ -105,7 +105,7 @@ pub(super) fn fill<T: Clone>(slot: &mut Option<T>, from: Option<&T>) {
 /// The key of each base class in `base_classes` that the MRO walks visit, or
 /// `None` for a base that did not resolve.
 fn parent_keys<'db, 'a>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     file: File,
     base_classes: &'a [String],
     environment: ResolverEnvironment<'db>,
@@ -184,15 +184,14 @@ impl Eq for ClassAttributeLookup {}
 /// returning empty docs rather than panicking.
 #[salsa::tracked(returns(clone), lru = 512, cycle_result = inherited_class_members_cycle)]
 pub(super) fn inherited_class_members<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     class_key: ClassKey<'db>,
     environment: ResolverEnvironment<'db>,
 ) -> InheritedClassMembers {
     let file = class_key.file(db);
     let class_name = class_key.class(db).as_str();
-    let python_version = environment.python_version(db);
 
-    let class_info = match extract_class_info(db, file, class_name, python_version) {
+    let class_info = match extract_class_info(db, file, class_name, environment) {
         Some(class_info) => class_info,
         None => {
             return match ImportResolver::new(db, environment).resolve_symbol(file, class_name) {
@@ -237,7 +236,7 @@ pub(super) fn inherited_class_members<'db>(
 }
 
 fn inherited_class_members_cycle(
-    _db: &dyn ty_module_resolver::Db,
+    _db: &dyn ty_python_semantic::Db,
     _id: salsa::Id,
     _class_key: ClassKey,
     _environment: ResolverEnvironment,
@@ -253,7 +252,7 @@ fn inherited_class_members_cycle(
 /// `cycle_result` handles circular inheritance gracefully.
 #[salsa::tracked(returns(clone), lru = 512, cycle_result = class_parent_attribute_cycle)]
 pub(super) fn class_parent_attribute<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     class_key: ClassKey<'db>,
     attribute_key: SymbolName<'db>,
     environment: ResolverEnvironment<'db>,
@@ -273,7 +272,7 @@ pub(super) fn class_parent_attribute<'db>(
         ClassAttribute::Absent => {}
     }
 
-    let Some(class_info) = extract_class_info(db, file, class_name, python_version) else {
+    let Some(class_info) = extract_class_info(db, file, class_name, environment) else {
         return ClassAttributeLookup::not_found();
     };
 
@@ -288,7 +287,7 @@ pub(super) fn class_parent_attribute<'db>(
 }
 
 fn class_parent_attribute_cycle(
-    _db: &dyn ty_module_resolver::Db,
+    _db: &dyn ty_python_semantic::Db,
     _id: salsa::Id,
     _class_key: ClassKey,
     _attribute_key: SymbolName,
@@ -301,26 +300,25 @@ fn class_parent_attribute_cycle(
 /// itself, or the first class in its MRO that does.
 #[salsa::tracked(returns(copy), lru = 512, cycle_result = class_defining_method_cycle)]
 pub(super) fn class_defining_method<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     class_key: ClassKey<'db>,
     method_key: SymbolName<'db>,
     environment: ResolverEnvironment<'db>,
 ) -> Option<ClassKey<'db>> {
     let file = class_key.file(db);
     let class_name = class_key.class(db).as_str();
-    let python_version = environment.python_version(db);
 
-    if extract_method_info(db, file, class_name, method_key.value(db), python_version).is_some() {
+    if extract_method_info(db, file, class_name, method_key.value(db), environment).is_some() {
         return Some(class_key);
     }
-    let class_info = extract_class_info(db, file, class_name, python_version)?;
+    let class_info = extract_class_info(db, file, class_name, environment)?;
     parent_keys(db, file, &class_info.base_classes, environment)
         .flatten()
         .find_map(|parent_key| class_defining_method(db, parent_key, method_key, environment))
 }
 
 fn class_defining_method_cycle<'db>(
-    _db: &'db dyn ty_module_resolver::Db,
+    _db: &'db dyn ty_python_semantic::Db,
     _id: salsa::Id,
     _class_key: ClassKey<'db>,
     _method_key: SymbolName<'db>,
@@ -335,7 +333,7 @@ fn class_defining_method_cycle<'db>(
 /// - Simple names: `ParentClass` - looks up in the current file's imports
 /// - Qualified names: `module.ClassName` - resolves the module path
 pub(super) fn resolve_base_class<'db>(
-    db: &'db dyn ty_module_resolver::Db,
+    db: &'db dyn ty_python_semantic::Db,
     current_file: File,
     base_class_expr: &str,
     environment: ResolverEnvironment<'db>,
@@ -360,13 +358,7 @@ pub(super) fn resolve_base_class<'db>(
     }
 
     // Check if the class is defined in the same file
-    extract_class_info(
-        db,
-        current_file,
-        base_class_expr,
-        environment.python_version(db),
-    )
-    .map(|_| ResolvedSymbol {
+    extract_class_info(db, current_file, base_class_expr, environment).map(|_| ResolvedSymbol {
         file: current_file,
         name: base_class_expr.to_string(),
     })
