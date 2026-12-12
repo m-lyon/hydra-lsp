@@ -10,7 +10,7 @@ use ruff_db::PythonFile;
 use ruff_db::files::File;
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_db::source::{SourceText, source_text};
-use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
+use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt};
 use ruff_source_file::{LineIndex, PositionEncoding};
 use ruff_text_size::TextRange;
 use ty_module_resolver::ResolverEnvironment;
@@ -183,12 +183,12 @@ pub(super) fn extract_class_attribute(
         // A nested class is later looked up by its bare name, so resolve it
         // only when that name picks out one class in the file.
         if nested_class {
-            let mut counter = ClassNameCounter {
-                name: attribute_name,
-                count: 0,
-            };
-            counter.visit_body(module.definitions.parsed().suite());
-            if counter.count > 1 {
+            let mut count = 0;
+            module.definitions.find_in_scopes(|scope| {
+                count += module.definitions.classes(scope, attribute_name).len();
+                None::<()>
+            });
+            if count > 1 {
                 return Some(None);
             }
         }
@@ -232,23 +232,6 @@ fn class_attribute_value(
             }
             _ => None,
         })
-}
-
-/// Counts the classes named `name` anywhere in a module.
-struct ClassNameCounter<'s> {
-    name: &'s str,
-    count: usize,
-}
-
-impl<'a> Visitor<'a> for ClassNameCounter<'_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if let Stmt::ClassDef(class_def) = stmt
-            && class_def.name.as_str() == self.name
-        {
-            self.count += 1;
-        }
-        ast::visitor::walk_stmt(self, stmt);
-    }
 }
 
 /// What `stmt` assigns to the bare name `name`, if it is an assignment to it:

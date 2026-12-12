@@ -12,6 +12,7 @@ use ruff_db::files::File;
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
 use ruff_python_ast::{self as ast, Stmt};
+use ruff_text_size::Ranged;
 use ty_module_resolver::ResolverEnvironment;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::scope::{NodeWithScopeRef, ScopeId};
@@ -99,6 +100,28 @@ impl<'db> FileDefinitions<'db> {
         })
     }
 
+    /// The reachable imports at module level that bind `name` at runtime, in
+    /// source order: not those in an `if TYPE_CHECKING:` block.
+    pub(super) fn runtime_imports(&self, name: &str) -> Vec<Import<'_>> {
+        self.definitions(self.module_scope(), name)
+            .into_iter()
+            .filter(|definition| {
+                !self.index.is_in_type_checking_block(
+                    definition.file_scope(self.db),
+                    definition.full_range(self.db, &self.parsed).range(),
+                )
+            })
+            .filter_map(|definition| match definition.kind(self.db) {
+                DefinitionKind::Import(import) => Some(Import::Module(import.alias(&self.parsed))),
+                DefinitionKind::ImportFrom(import) => Some(Import::From(
+                    import.import(&self.parsed),
+                    import.alias(&self.parsed),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The reachable `from ... import *` statements at module level that bind
     /// `name`, in source order. ty binds a name to a star import only when the
     /// imported module exports it.
@@ -116,8 +139,8 @@ impl<'db> FileDefinitions<'db> {
     /// the class and function bodies nested in it, depth-first in source
     /// order. A body whose `class` or `def` cannot be reached for the
     /// program's version and platform is skipped.
-    pub(super) fn find_in_scopes<'s, T>(
-        &'s self,
+    pub(super) fn find_in_scopes<T>(
+        &self,
         mut find: impl FnMut(ScopeId<'db>) -> Option<T>,
     ) -> Option<T> {
         self.search(self.module_scope(), self.parsed.suite(), &mut find)
@@ -163,6 +186,14 @@ impl<'db> FileDefinitions<'db> {
         }
         None
     }
+}
+
+/// An import statement's alias that binds a name.
+pub(super) enum Import<'a> {
+    /// `import module` or `import module as name`.
+    Module(&'a ast::Alias),
+    /// `from module import name`, possibly with an `as` name.
+    From(&'a ast::StmtImportFrom, &'a ast::Alias),
 }
 
 /// The `class` and `def` statements directly in a body, including those under
@@ -349,6 +380,105 @@ class Model:
                     _ => panic!("{class}.{attribute} should be found on {version}"),
                 }
             }
+        }
+    }
+
+    /// A compatibility shim imports a name on newer versions and defines it on
+    /// older ones.
+    #[test]
+    fn test_import_in_a_version_branch_is_followed() {
+        let dir = TempDir::new().expect("tempdir");
+        write_file(
+            &dir.path().join("compat.py"),
+            "import sys\n\
+             if sys.version_info >= (3, 12):\n    from real import helper\n\
+             else:\n    def helper(old): ...\n",
+        );
+        write_file(&dir.path().join("real.py"), "def helper(new): ...\n");
+        let roots = [dir.path().to_path_buf()];
+        for (version, expected) in [(PythonVersion::PY311, "old"), (PythonVersion::PY312, "new")] {
+            match resolve("compat.helper", &roots, version) {
+                DefinitionInfo::Function(signature) => {
+                    assert_eq!(parameter_names(&signature), [expected], "{version}");
+                }
+                other => panic!("expected a function, got {other:?}"),
+            }
+        }
+    }
+
+    /// In a stub, `from x import Y` does not re-export `Y`, so ty binds no name
+    /// to a star import of it. Hydra imports the module, where it exists.
+    #[test]
+    fn test_star_import_of_a_stub_import_is_followed() {
+        let dir = TempDir::new().expect("tempdir");
+        write_file(
+            &dir.path().join("spkg/__init__.pyi"),
+            "from .impl import *\n",
+        );
+        write_file(
+            &dir.path().join("spkg/impl.pyi"),
+            "from spkg._core import Thing\n",
+        );
+        write_file(&dir.path().join("spkg/_core.pyi"), "class Thing: ...\n");
+        assert!(matches!(
+            resolve(
+                "spkg.Thing",
+                &[dir.path().to_path_buf()],
+                PythonVersion::PY313
+            ),
+            DefinitionInfo::Class(_)
+        ));
+    }
+
+    const NESTED: &str = "\
+import sys
+
+class Outer:
+    if sys.version_info >= (3, 12):
+        class Inner:
+            def method(self, new): ...
+    else:
+        class Inner:
+            def method(self, old): ...
+
+class Model:
+    def method(self, nested): ...
+
+def method(top): ...
+";
+
+    /// Of a nested class declared in both branches, only the one for the
+    /// version applies, so the bare name is not ambiguous.
+    #[test]
+    fn test_nested_class_in_a_version_branch() {
+        let dir = TempDir::new().expect("tempdir");
+        write_file(&dir.path().join("nested.py"), NESTED);
+        match resolve(
+            "nested.Outer.Inner.method",
+            &[dir.path().to_path_buf()],
+            PythonVersion::PY311,
+        ) {
+            DefinitionInfo::Method(method) => {
+                assert_eq!(parameter_names(&method.signature), ["self", "old"]);
+            }
+            other => panic!("expected a method, got {other:?}"),
+        }
+    }
+
+    /// A module-level definition wins over a method of the same name.
+    #[test]
+    fn test_module_level_definition_wins_over_a_nested_one() {
+        let dir = TempDir::new().expect("tempdir");
+        write_file(&dir.path().join("nested.py"), NESTED);
+        match resolve(
+            "nested.method",
+            &[dir.path().to_path_buf()],
+            PythonVersion::PY313,
+        ) {
+            DefinitionInfo::Function(signature) => {
+                assert_eq!(parameter_names(&signature), ["top"]);
+            }
+            other => panic!("expected a function, got {other:?}"),
         }
     }
 }

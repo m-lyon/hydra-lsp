@@ -3,7 +3,7 @@ use super::extract::{
 };
 use super::model::{ClassInfo, FunctionSignature};
 use super::modules::{find_module_file, resolve_module_by_name};
-use super::reachable::FileDefinitions;
+use super::reachable::{FileDefinitions, Import};
 use ruff_db::files::File;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
@@ -158,9 +158,29 @@ impl<'db> ImportResolver<'db> {
         dunder_all_finder.names
     }
 
-    /// Extract import information for a specific symbol from a module
+    /// The import through which `file` binds `symbol_name` at runtime. An
+    /// import under a branch ruled out for the program's version or platform
+    /// is skipped, so a compatibility shim follows the branch that applies.
     fn find_import_for_symbol(&self, file: File, symbol_name: &str) -> Option<ImportInfo> {
-        find_import(self.parsed(file).suite(), symbol_name)
+        let definitions = FileDefinitions::new(self.db, file, self.environment);
+        let import = definitions
+            .runtime_imports(symbol_name)
+            .into_iter()
+            .next()?;
+        Some(match import {
+            Import::From(import_from, alias) => ImportInfo::FromImport {
+                module: from_module(import_from),
+                name: alias.name.to_string(),
+                level: import_from.level,
+            },
+            // `import a.b` binds `a`, to the top-level module.
+            Import::Module(alias) => ImportInfo::Import {
+                module: match alias.asname {
+                    Some(_) => alias.name.to_string(),
+                    None => symbol_name.to_string(),
+                },
+            },
+        })
     }
 
     /// Whether a module defines `__getattr__` at module level (PEP 562).
@@ -216,16 +236,31 @@ impl<'db> ImportResolver<'db> {
         None
     }
 
-    /// The star imports through which `file` binds `symbol_name`, as
-    /// `(module, level)` pairs. A star import under a branch ruled out for the
-    /// program's version or platform is skipped, as `os/path.pyi` picks
-    /// `ntpath` or `posixpath` by `sys.platform`.
+    /// The star imports through which `file` may bind `symbol_name`, as
+    /// `(module, level)` pairs: those ty binds it to, which skips a branch
+    /// ruled out for the program's version or platform, as `os/path.pyi` picks
+    /// `ntpath` or `posixpath` by `sys.platform`; then every unconditional one
+    /// at module level, since ty follows a stub's stricter re-export rules.
     fn find_star_imports(&self, file: File, symbol_name: &str) -> Vec<(String, u32)> {
-        FileDefinitions::new(self.db, file, self.environment)
+        let definitions = FileDefinitions::new(self.db, file, self.environment);
+        let unconditional = definitions
+            .parsed()
+            .suite()
+            .iter()
+            .filter_map(Stmt::as_import_from_stmt)
+            .filter(|import| import.names.iter().any(|alias| alias.name.as_str() == "*"));
+        let mut star_imports: Vec<(String, u32)> = Vec::new();
+        for import in definitions
             .star_imports(symbol_name)
             .into_iter()
-            .map(|import| (from_module(import), import.level))
-            .collect()
+            .chain(unconditional)
+        {
+            let star_import = (from_module(import), import.level);
+            if !star_imports.contains(&star_import) {
+                star_imports.push(star_import);
+            }
+        }
+        star_imports
     }
 
     /// Check if a class is directly defined in the file
@@ -798,16 +833,13 @@ mod tests {
     }
 
     /// The fallback only looks at the direct body of a module-level `if`
-    /// whose test is `TYPE_CHECKING`. An import guarded by an unrelated
-    /// condition, or nested inside a function or class, must not be mistaken
-    /// for a package export even when `__all__` and `__getattr__` line up.
+    /// whose test is `TYPE_CHECKING`. An import nested inside a function or
+    /// class must not be mistaken for a package export even when `__all__` and
+    /// `__getattr__` line up.
     #[test]
     fn test_type_checking_fallback_ignores_non_module_level_imports() {
         let (_temp, root) = lazy_export_fixture(
             "from importlib import import_module\n\
-             \n\
-             if some_runtime_flag:\n    \
-                 from ._implementation import ExportedClass\n\
              \n\
              def _lazy():\n    \
                  from ._implementation import ExportedClass\n\

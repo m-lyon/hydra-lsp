@@ -30,9 +30,9 @@ pub(super) fn program<'db>(
     Program::new(db, PythonPlatform::default(), environment)
 }
 
-/// The signature of the declaration among `declarations`, the `def`s of one
-/// name in one body in source order, that describes the call, with its
-/// overloads, and how the function binds as a method.
+/// The signature of the declaration among `declarations`, the reachable
+/// `def`s of one name in one scope in source order, that describes the call,
+/// with its overloads, and how the function binds as a method.
 ///
 /// A `.py` overload set is called through its implementation. A stub's has
 /// none, so the first overload stands in and the signature is marked
