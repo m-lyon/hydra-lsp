@@ -30,7 +30,8 @@ pub enum Resolution {
     Found(ConfigFile),
     /// A root has a directory for the group, and no root has the file.
     MissingOption,
-    /// No root has a directory for the group. The config can come from `ConfigStore`.
+    /// No root has a directory for the group, or the config is at the root. The config can
+    /// come from `ConfigStore`.
     UnknownGroup,
     /// The config is in the `hydra` group.
     Opaque,
@@ -86,7 +87,7 @@ pub fn resolve_default(
                 Resolution::Opaque
             } else if let Some(file) = search_path.find_config(db, open, &config_path) {
                 Resolution::Found(file)
-            } else if search_path.has_group(db, &group_path) {
+            } else if !group_path.is_empty() && search_path.has_group(db, &group_path) {
                 Resolution::MissingOption
             } else {
                 Resolution::UnknownGroup
@@ -133,13 +134,9 @@ impl UnresolvedDefault {
             group_path,
             ..
         } = self;
-        if group_path.is_empty() {
-            format!("Could not find the config `{config_path}` on the config search path")
-        } else {
-            format!(
-                "Could not find the config `{config_path}`: the config group `{group_path}` has no such option"
-            )
-        }
+        format!(
+            "Could not find the config `{config_path}`: the config group `{group_path}` has no such option"
+        )
     }
 }
 
@@ -147,8 +144,8 @@ impl UnresolvedDefault {
 /// `parent_group`.
 ///
 /// An entry is reported only when a root has a directory for its group and no root has
-/// the file. It is not reported when no root has the group, because the config can come
-/// from `ConfigStore`; when it is in the `hydra` group; when it is `optional`; or when a
+/// the file. It is not reported when no root has the group, or when the config is at the
+/// root, because the config can come from `ConfigStore`; when it is in the `hydra` group; when it is `optional`; or when a
 /// root of the search path has no known directory, because the file can be there.
 pub fn unresolved_defaults(
     db: &dyn ruff_db::Db,
@@ -454,7 +451,6 @@ mod tests {
                 ("db/oracle".to_string(), range(1, 8, 14)),
                 ("db/sqlite".to_string(), range(2, 16, 22)),
                 ("server/nginx".to_string(), range(3, 21, 26)),
-                ("missing_base".to_string(), range(4, 4, 16)),
                 ("db/typo".to_string(), range(5, 4, 12)),
             ]
         );
@@ -464,10 +460,6 @@ mod tests {
         assert_eq!(
             found[0].message(),
             "Could not find the config `db/oracle`: the config group `db` has no such option"
-        );
-        assert_eq!(
-            found[3].message(),
-            "Could not find the config `missing_base` on the config search path"
         );
         assert_eq!(UnresolvedDefault::CODE, "unresolved-default");
     }
