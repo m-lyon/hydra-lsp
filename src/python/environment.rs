@@ -103,11 +103,17 @@ pub(crate) fn resolver_environment(
 /// parses files under the same `PythonFile` keys as hydrust does.
 #[salsa::tracked(returns(copy))]
 pub(crate) fn program(db: &dyn ty_python_core::Db, config: PythonConfig) -> Program<'_> {
-    Program::new(
-        db,
-        PythonPlatform::default(),
-        resolver_environment(db, config),
-    )
+    program_for_environment(db, resolver_environment(db, config))
+}
+
+/// The `Program` hydrust's semantic queries run in for `environment`. For the
+/// session's environment it is the one [`program`] builds, so both share
+/// parses and semantic indexes. Not tracked: `Program::new` is itself interned.
+pub(super) fn program_for_environment<'db>(
+    db: &'db dyn ty_python_core::Db,
+    environment: ResolverEnvironment<'db>,
+) -> Program<'db> {
+    Program::new(db, PythonPlatform::default(), environment)
 }
 
 pub(crate) fn python_version_with_source(

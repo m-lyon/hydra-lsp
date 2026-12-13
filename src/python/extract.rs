@@ -6,18 +6,18 @@ use super::model::{
     ClassAttributeInfo, ClassInfo, FunctionSignature, MethodInfo, ParameterInfo, ParameterKind,
     SourcePosition, SourceRange,
 };
-use ruff_db::PythonFile;
 use ruff_db::files::File;
-use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_db::source::{SourceText, source_text};
-use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
+use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_source_file::{LineIndex, PositionEncoding};
 use ruff_text_size::TextRange;
 use ty_module_resolver::ResolverEnvironment;
-use ty_python_core::ProgramFile;
+use ty_python_core::definition::DefinitionKind;
+use ty_python_core::scope::ScopeId;
 use ty_python_semantic::embed::MethodKind;
 
-use super::classify::{declared_signature, program};
+use super::classify::declared_signature;
+use super::reachable::FileDefinitions;
 
 /// Read a Python source file through ruff_db's salsa-tracked `source_text`.
 ///
@@ -34,59 +34,61 @@ pub(super) fn read_source(db: &dyn ruff_db::Db, file: File) -> Option<SourceText
     source.read_error().is_none().then_some(source)
 }
 
-/// The file an extractor reads, with what ty needs to read its decorators.
+/// The file an extractor reads: its source, and its definitions as ty sees
+/// them.
 struct Module<'m> {
     db: &'m dyn ty_python_semantic::Db,
-    program_file: ProgramFile<'m>,
+    definitions: FileDefinitions<'m>,
     source: &'m str,
 }
 
 impl Module<'_> {
-    /// The signature of `name` declared in `body`, and how it binds as a method.
+    /// The signature of `name` declared in `scope`, and how it binds as a
+    /// method.
     fn declared_signature(
         &self,
-        body: &[Stmt],
+        scope: ScopeId<'_>,
         name: &str,
     ) -> Option<(FunctionSignature, MethodKind)> {
-        let declarations: Vec<_> = body
-            .iter()
-            .filter_map(Stmt::as_function_def_stmt)
-            .filter(|function| function.name.as_str() == name)
-            .collect();
-        declared_signature(self.db, self.program_file, self.source, &declarations)
+        declared_signature(
+            self.db,
+            self.definitions.program_file(),
+            self.source,
+            &self.definitions.functions(scope, name),
+        )
+    }
+
+    /// The first class named `name` for which `find` gives a result, searching
+    /// the module's body, then nested bodies if the module does not bind
+    /// `name`.
+    fn find_class<T>(
+        &self,
+        name: &str,
+        mut find: impl FnMut(&ast::StmtClassDef) -> Option<T>,
+    ) -> Option<T> {
+        self.definitions.find_for_name(name, |scope| {
+            self.definitions
+                .classes(scope, name)
+                .into_iter()
+                .find_map(&mut find)
+        })
     }
 }
 
-/// Run `find` over the parsed `file`, through the salsa-tracked reads. The
-/// parse is the one ty's semantic index is built from.
+/// Run `find` over `file`, through the salsa-tracked reads.
 fn find_in_module<T>(
     db: &dyn ty_python_semantic::Db,
     file: File,
     environment: ResolverEnvironment<'_>,
-    find: impl FnOnce(&[Stmt], &Module) -> Option<T>,
+    find: impl FnOnce(&Module) -> Option<T>,
 ) -> Option<T> {
     let source = read_source(db, file)?;
-    let program_file = ProgramFile::new(db, file, program(db, environment));
-    let parsed = parsed_module(db, program_file.python_file(db)).load(db);
     let module = Module {
         db,
-        program_file,
+        definitions: FileDefinitions::new(db, file, environment),
         source: source.as_str(),
     };
-    find(parsed.suite(), &module)
-}
-
-/// Parse a Python source file through ruff_db's salsa-tracked `parsed_module`.
-///
-/// Returns the salsa-cached `ParsedModuleRef` (LRU 200). Callers that also need
-/// the raw source text should call `read_source` separately — both are cache hits
-/// for the same revision.
-pub(super) fn parsed_python_module(
-    db: &dyn ruff_db::Db,
-    file: File,
-    python_version: PythonVersion,
-) -> ParsedModuleRef {
-    parsed_module(db, PythonFile::new(db, file, python_version)).load(db)
+    find(&module)
 }
 
 /// Extract function signature from source code via salsa-cached parsing.
@@ -96,14 +98,12 @@ pub(super) fn extract_function_signature(
     function_name: &str,
     environment: ResolverEnvironment<'_>,
 ) -> Option<FunctionSignature> {
-    find_in_module(db, file, environment, |suite, module| {
-        let mut visitor = FunctionExtractor {
-            target_name: function_name,
-            result: None,
-            module,
-        };
-        visitor.visit_body(suite);
-        visitor.result
+    find_in_module(db, file, environment, |module| {
+        module.definitions.find_for_name(function_name, |scope| {
+            module
+                .declared_signature(scope, function_name)
+                .map(|(signature, _)| signature)
+        })
     })
 }
 
@@ -114,14 +114,10 @@ pub(super) fn extract_class_info(
     class_name: &str,
     environment: ResolverEnvironment<'_>,
 ) -> Option<ClassInfo> {
-    find_in_module(db, file, environment, |suite, module| {
-        let mut visitor = ClassExtractor {
-            target_name: class_name,
-            result: None,
-            module,
-        };
-        visitor.visit_body(suite);
-        visitor.result
+    find_in_module(db, file, environment, |module| {
+        module.find_class(class_name, |class_def| {
+            Some(extract_class_info_from_def(class_def, module))
+        })
     })
 }
 
@@ -133,15 +129,18 @@ pub(super) fn extract_method_info(
     method_name: &str,
     environment: ResolverEnvironment<'_>,
 ) -> Option<MethodInfo> {
-    find_in_module(db, file, environment, |suite, module| {
-        let mut visitor = MethodExtractor {
-            class_name,
-            method_name,
-            result: None,
-            module,
-        };
-        visitor.visit_body(suite);
-        visitor.result
+    find_in_module(db, file, environment, |module| {
+        module.find_class(class_name, |class_def| {
+            let scope = module.definitions.class_scope(class_def);
+            let (signature, kind) = module.declared_signature(scope, method_name)?;
+            Some(MethodInfo {
+                class_name: class_name.to_string(),
+                method_name: method_name.to_string(),
+                signature,
+                is_classmethod: kind == MethodKind::Class,
+                is_staticmethod: kind == MethodKind::Static,
+            })
+        })
     })
 }
 
@@ -157,60 +156,79 @@ pub(super) enum ClassAttribute {
 
 /// Extract class attribute from source code via salsa-cached parsing.
 pub(super) fn extract_class_attribute(
-    db: &dyn ruff_db::Db,
+    db: &dyn ty_python_semantic::Db,
     file: File,
     class_name: &str,
     attribute_name: &str,
-    python_version: PythonVersion,
+    environment: ResolverEnvironment<'_>,
 ) -> ClassAttribute {
-    let parsed = parsed_python_module(db, file, python_version);
-
-    let mut visitor = ClassAttributeExtractor {
-        class_name: class_name.to_string(),
-        attribute_name: attribute_name.to_string(),
-        result: None,
-        nested_class: false,
+    let found = |value| {
+        ClassAttribute::Found(ClassAttributeInfo {
+            name: attribute_name.to_string(),
+            value,
+        })
     };
-
-    visitor.visit_body(parsed.suite());
-    // A nested class is later looked up by its bare name, so resolve it only
-    // when that name picks out one class in the file.
-    if visitor.nested_class {
-        let mut counter = ClassNameCounter {
-            name: attribute_name,
-            count: 0,
-        };
-        counter.visit_body(parsed.suite());
-        if counter.count > 1 {
-            return ClassAttribute::Unresolvable;
-        }
-    }
-    visitor
-        .result
-        .map_or(ClassAttribute::Absent, ClassAttribute::Found)
+    find_in_module(db, file, environment, |module| {
+        let value = module.find_class(class_name, |class_def| {
+            class_attribute_value(module, class_def, attribute_name)
+        })?;
+        Some(match value {
+            AttributeValue::Assigned(value) => found(value),
+            // A nested class is later looked up by its bare name, so resolve
+            // it only when that name picks out one class in the file.
+            AttributeValue::NestedClass if module.definitions.count_classes(attribute_name) > 1 => {
+                ClassAttribute::Unresolvable
+            }
+            AttributeValue::NestedClass => found(attribute_name.to_string()),
+        })
+    })
+    .unwrap_or(ClassAttribute::Absent)
 }
 
-/// Counts the classes named `name` anywhere in a module.
-struct ClassNameCounter<'s> {
-    name: &'s str,
-    count: usize,
+/// What a class body gives one of its attributes.
+enum AttributeValue {
+    /// `name = SomeClass` or `name: Type = SomeClass`: the value's source.
+    Assigned(String),
+    /// A nested `class name:`, whose value is its own name.
+    NestedClass,
 }
 
-impl<'a> Visitor<'a> for ClassNameCounter<'_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if let Stmt::ClassDef(class_def) = stmt
-            && class_def.name.as_str() == self.name
-        {
-            self.count += 1;
-        }
-        ast::visitor::walk_stmt(self, stmt);
-    }
+/// The value `class_def` gives its attribute `name`.
+fn class_attribute_value(
+    module: &Module,
+    class_def: &ast::StmtClassDef,
+    name: &str,
+) -> Option<AttributeValue> {
+    let definitions = &module.definitions;
+    let parsed = definitions.parsed();
+    let is_name = |target: &Expr| is_bare_name(target, name);
+    definitions
+        .definitions(definitions.class_scope(class_def), name)
+        .into_iter()
+        .find_map(|definition| match definition.kind(module.db) {
+            DefinitionKind::Class(_) => Some(AttributeValue::NestedClass),
+            DefinitionKind::Assignment(assignment)
+                if assignment.unpack().is_none() && is_name(assignment.target(parsed)) =>
+            {
+                Some(AttributeValue::Assigned(expr_to_string(
+                    assignment.value(parsed),
+                )))
+            }
+            DefinitionKind::AnnotatedAssignment(assignment)
+                if is_name(assignment.target(parsed)) =>
+            {
+                Some(AttributeValue::Assigned(expr_to_string(
+                    assignment.value(parsed)?,
+                )))
+            }
+            _ => None,
+        })
 }
 
 /// What `stmt` assigns to the bare name `name`, if it is an assignment to it:
 /// `Some(None)` for an annotation with no value, such as `name: int`.
 pub(super) fn assigned_value<'a>(stmt: &'a Stmt, name: &str) -> Option<Option<&'a Expr>> {
-    let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
+    let is_name = |target: &Expr| is_bare_name(target, name);
     match stmt {
         Stmt::Assign(assign) if assign.targets.iter().any(is_name) => Some(Some(&assign.value)),
         Stmt::AnnAssign(ann_assign) if is_name(&ann_assign.target) => {
@@ -220,149 +238,9 @@ pub(super) fn assigned_value<'a>(stmt: &'a Stmt, name: &str) -> Option<Option<&'
     }
 }
 
-/// Visitor to extract function signatures from AST
-struct FunctionExtractor<'s, 'm> {
-    target_name: &'s str,
-    result: Option<FunctionSignature>,
-    module: &'s Module<'m>,
-}
-
-impl<'a> Visitor<'a> for FunctionExtractor<'_, '_> {
-    /// Matching is done per *body* rather than per statement so that the
-    /// sibling declarations are in scope: which `def` of an `@overload` set is
-    /// called is only discernible through the enclosing body.
-    fn visit_body(&mut self, body: &'a [Stmt]) {
-        if self.result.is_some() {
-            return; // Already found
-        }
-        if body.iter().any(|stmt| {
-            matches!(stmt, Stmt::FunctionDef(func_def) if func_def.name.as_str() == self.target_name)
-        }) {
-            self.result = self
-                .module
-                .declared_signature(body, self.target_name)
-                .map(|(signature, _)| signature);
-            return;
-        }
-        for stmt in body {
-            if self.result.is_some() {
-                return; // Already found
-            }
-            self.visit_stmt(stmt);
-        }
-    }
-
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if self.result.is_some() {
-            return; // Already found
-        }
-
-        // Matching happens in `visit_body`; this only descends.
-        ast::visitor::walk_stmt(self, stmt);
-    }
-}
-
-/// Visitor to extract class information from AST
-struct ClassExtractor<'s, 'm> {
-    target_name: &'s str,
-    result: Option<ClassInfo>,
-    module: &'s Module<'m>,
-}
-
-impl<'a> Visitor<'a> for ClassExtractor<'_, '_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if self.result.is_some() {
-            return; // Already found
-        }
-
-        if let Stmt::ClassDef(class_def) = stmt
-            && class_def.name.as_str() == self.target_name
-        {
-            self.result = Some(extract_class_info_from_def(class_def, self.module));
-            return;
-        }
-
-        // Continue walking
-        ast::visitor::walk_stmt(self, stmt);
-    }
-}
-
-/// Visitor to extract a specific method from a class
-struct MethodExtractor<'s, 'm> {
-    class_name: &'s str,
-    method_name: &'s str,
-    result: Option<MethodInfo>,
-    module: &'s Module<'m>,
-}
-
-/// Visitor to extract class attribute assignments from a class definition
-struct ClassAttributeExtractor {
-    class_name: String,
-    attribute_name: String,
-    result: Option<ClassAttributeInfo>,
-    nested_class: bool,
-}
-
-impl<'a> Visitor<'a> for ClassAttributeExtractor {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if self.result.is_some() {
-            return; // Already found
-        }
-
-        if let Stmt::ClassDef(class_def) = stmt
-            && class_def.name.as_str() == self.class_name
-        {
-            // `attr = SomeClass` or `attr: Type = SomeClass` in the class body,
-            // or a nested `class attr:`, whose value is its own name.
-            for class_stmt in &class_def.body {
-                let value = match class_stmt {
-                    Stmt::ClassDef(nested) if nested.name.as_str() == self.attribute_name => {
-                        self.nested_class = true;
-                        self.attribute_name.clone()
-                    }
-                    _ => match assigned_value(class_stmt, &self.attribute_name) {
-                        Some(Some(value)) => expr_to_string(value),
-                        _ => continue,
-                    },
-                };
-                self.result = Some(ClassAttributeInfo {
-                    name: self.attribute_name.clone(),
-                    value,
-                });
-                return;
-            }
-        }
-
-        // Continue walking to find nested classes
-        ast::visitor::walk_stmt(self, stmt);
-    }
-}
-
-impl<'a> Visitor<'a> for MethodExtractor<'_, '_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if self.result.is_some() {
-            return; // Already found
-        }
-
-        if let Stmt::ClassDef(class_def) = stmt
-            && class_def.name.as_str() == self.class_name
-            && let Some((signature, kind)) = self
-                .module
-                .declared_signature(&class_def.body, self.method_name)
-        {
-            self.result = Some(MethodInfo {
-                class_name: self.class_name.to_string(),
-                method_name: self.method_name.to_string(),
-                signature,
-                is_classmethod: kind == MethodKind::Class,
-                is_staticmethod: kind == MethodKind::Static,
-            });
-            return;
-        }
-
-        // Continue walking to find nested classes
-        ast::visitor::walk_stmt(self, stmt);
-    }
+/// Whether `expr` is the bare name `name`.
+fn is_bare_name(expr: &Expr, name: &str) -> bool {
+    matches!(expr, Expr::Name(n) if n.id.as_str() == name)
 }
 
 /// Convert a TextRange to line/column positions.
@@ -413,9 +291,10 @@ fn extract_class_info_from_def(class_def: &ast::StmtClassDef, module: &Module) -
     // Extract base classes
     let base_classes: Vec<String> = class_def.bases().iter().map(expr_to_string).collect();
 
+    let scope = module.definitions.class_scope(class_def);
     let signature = |name| {
         module
-            .declared_signature(&class_def.body, name)
+            .declared_signature(scope, name)
             .map(|(signature, _)| signature)
     };
     let init_signature = signature("__init__");

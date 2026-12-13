@@ -578,8 +578,9 @@ b:
     );
 
     let hover = hover_for("builtin_hex_hover.yaml", content, 2).await;
+    // The parameter's name depends on the Python version, so match its type.
     assert!(
-        hover.contains("number"),
+        hover.contains("SupportsIndex, /) -> str") && !hover.contains("self"),
         "hover should show the module-level hex signature, got: {hover}"
     );
 }

@@ -11,28 +11,18 @@ use ruff_db::files::File;
 use ruff_python_ast::{self as ast, Expr};
 use ty_module_resolver::ResolverEnvironment;
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_core::platform::PythonPlatform;
-use ty_python_core::{Program, ProgramFile, global_scope, semantic_index};
+use ty_python_core::{ProgramFile, semantic_index};
 use ty_python_semantic::embed::{
     FunctionInfo, MethodKind, declared_function, function_info, may_exist_at_runtime,
-    reachable_definitions,
 };
 
 use super::extract::extract_function_signature_from_def;
 use super::model::FunctionSignature;
+use super::reachable::FileDefinitions;
 
-/// The `Program` hydrust's semantic queries run in for `environment`, the one
-/// `environment::program` builds for the session.
-pub(super) fn program<'db>(
-    db: &'db dyn ty_python_semantic::Db,
-    environment: ResolverEnvironment<'db>,
-) -> Program<'db> {
-    Program::new(db, PythonPlatform::default(), environment)
-}
-
-/// The signature of the declaration among `declarations`, the `def`s of one
-/// name in one body in source order, that describes the call, with its
-/// overloads, and how the function binds as a method.
+/// The signature of the declaration among `declarations`, the reachable
+/// `def`s of one name in one scope in source order, that describes the call,
+/// with its overloads, and how the function binds as a method.
 ///
 /// A `.py` overload set is called through its implementation. A stub's has
 /// none, so the first overload stands in and the signature is marked
@@ -135,8 +125,9 @@ pub(super) fn module_defines_top_level(
     name: &str,
     environment: ResolverEnvironment<'_>,
 ) -> bool {
-    let scope = global_scope(db, ProgramFile::new(db, file, program(db, environment)));
-    reachable_definitions(db, scope, name)
+    let definitions = FileDefinitions::new(db, file, environment);
+    definitions
+        .definitions(definitions.module_scope(), name)
         .into_iter()
         .any(|definition| {
             matches!(

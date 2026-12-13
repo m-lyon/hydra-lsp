@@ -19,6 +19,8 @@
 - Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.
 - Fix: `staticmethod`, `classmethod`, `overload` and `type_check_only` are now recognised however they are bound, such as `import builtins as b`, `from typing import overload as ov`, `sm = staticmethod` or an import from a module that re-exports them.
 - Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
+- Fix: Definitions under `if sys.version_info` and `if sys.platform` branches now resolve, and imports under them are followed, according to the environment's Python version and the host platform.
+- Fix: A method or nested class no longer stands in for a name that the module binds itself, such as through `from x import Name`. Before, `pkg.Name` could resolve to a method `Name` in some class of `pkg`.
 
 ## [0.8.0]
 
