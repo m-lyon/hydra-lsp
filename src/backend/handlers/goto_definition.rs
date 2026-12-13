@@ -70,9 +70,6 @@ fn segment_location(
         return Some((module_file, vec![SourceRange::default()]));
     }
 
-    // A definition always lives in a module, so a single segment cannot be
-    // one. Resolve failures are not logged: the prefix is a guess, and the
-    // full-target lookup reports real problems.
     if !prefix.contains('.') {
         return None;
     }

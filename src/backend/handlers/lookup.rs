@@ -23,10 +23,7 @@ use crate::yaml::ParsedContent;
 use crate::yaml::document::{self, DocumentInput};
 
 impl HydraLspBackend {
-    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot
-    /// taken now. `job` gets the parsed document; a document that did not parse
-    /// gives `None`. A resolve error that `job` returns is logged, after
-    /// `failure_context` if given, and gives `None`.
+    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
     pub(super) async fn cursor_lookup<T: Send + 'static>(
         &self,
         params: &TextDocumentPositionParams,
@@ -66,10 +63,9 @@ impl HydraLspBackend {
         }
     }
 
-    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot
-    /// taken now. `Ok(None)` when `feature` is off, the document is not a Hydra
-    /// file, or the job panicked. An edit that cancels the job gives
-    /// `ContentModified`, so the client asks again.
+    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
+    ///
+    /// An edit that cancels the job gives `ContentModified`, so the client asks again.
     pub(super) async fn cursor_job<T: Send + 'static>(
         &self,
         params: &TextDocumentPositionParams,

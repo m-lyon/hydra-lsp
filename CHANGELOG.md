@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Hover, signature help, go to definition and completion now run fully off the protocol thread, as one job on one snapshot. An edit while one of them is in flight now gives `ContentModified`, so the client asks again, instead of an empty answer and a "lookup superseded" warning.
+- Hover, signature help, go to definition and completion now run fully off the protocol thread.
 - Added the `missing-value` diagnostic.
 - Fix: a file that holds only comments, such as a lone `# @hydra` line, no longer makes the YAML parser panic.
 - Each rule's severity is now configurable: the `rules` setting maps a rule code to `error`, `warning`, `information`, `hint` or `off`, and takes precedence over `disabledRules` for the codes it names.

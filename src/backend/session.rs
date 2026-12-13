@@ -163,10 +163,6 @@ impl HydraLspBackend {
     /// A snapshot for a request on `input`, or `None` when the document is
     /// not a Hydra file or the session is not built yet. `context` names the
     /// request in the no-session warning.
-    ///
-    /// `is_hydra_file` is cached, because `did_open` and `did_change` compute
-    /// it, so the check costs no YAML parse and a non-Hydra file costs no pool
-    /// job. The check and the snapshot share one lock.
     pub(super) fn hydra_snapshot(
         &self,
         input: DocumentInput,
