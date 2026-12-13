@@ -4,11 +4,7 @@
 //! Stubs declare much of their API under `if sys.version_info` and
 //! `if sys.platform` branches. ty evaluates those conditions, so a scope's
 //! definitions are read through its reachability analysis rather than off the
-//! AST: a method declared under `if sys.version_info >= (3, 12):` is found on
-//! 3.12 and not on 3.10. A definition under a condition ty cannot decide is
-//! kept. ty treats `TYPE_CHECKING` as true, so a definition reachable only
-//! when it is false, such as one in the `else:` of `if TYPE_CHECKING:`, is
-//! not found.
+//! AST.
 
 use ruff_db::files::File;
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
@@ -28,8 +24,6 @@ pub(super) struct FileDefinitions<'db> {
     db: &'db dyn ty_python_semantic::Db,
     program_file: ProgramFile<'db>,
     index: &'db SemanticIndex<'db>,
-    /// The parse ty's semantic index is built from, so its definitions point
-    /// into it.
     parsed: ParsedModuleRef,
 }
 

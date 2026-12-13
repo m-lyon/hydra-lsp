@@ -160,10 +160,7 @@ impl<'db> ImportResolver<'db> {
     }
 
     /// The imports through which `file` binds `symbol_name` at runtime, in
-    /// source order. An import under a branch ruled out for the program's
-    /// version or platform is skipped, so a compatibility shim follows the
-    /// branch that applies. ty does not see an aliased `TYPE_CHECKING` guard
-    /// such as `if TC:`, so imports under one are dropped here.
+    /// source order.
     fn find_imports_for_symbol(&self, file: File, symbol_name: &str) -> Vec<ImportInfo> {
         let definitions = FileDefinitions::new(self.db, file, self.environment);
         let imports = definitions.runtime_imports(symbol_name);
@@ -222,10 +219,7 @@ impl<'db> ImportResolver<'db> {
     }
 
     /// The star imports through which `file` may bind `symbol_name`, as
-    /// `(module, level)` pairs: those ty binds it to, which skips a branch
-    /// ruled out for the program's version or platform, as `os/path.pyi` picks
-    /// `ntpath` or `posixpath` by `sys.platform`; then every unconditional one
-    /// at module level, since ty follows a stub's stricter re-export rules.
+    /// `(module, level)` pairs.
     fn find_star_imports(&self, file: File, symbol_name: &str) -> Vec<(String, u32)> {
         let definitions = FileDefinitions::new(self.db, file, self.environment);
         let unconditional = definitions
@@ -306,7 +300,6 @@ impl<'db> ImportResolver<'db> {
         starting_file: File,
         symbol_name: &str,
     ) -> Option<(File, Option<String>)> {
-        // First, check if the symbol is directly defined in this file
         if self.find_class_direct(starting_file, symbol_name).is_some()
             || self
                 .find_function_direct(starting_file, symbol_name)
@@ -315,9 +308,6 @@ impl<'db> ImportResolver<'db> {
             return Some((starting_file, Some(symbol_name.to_string())));
         }
 
-        // Look for an explicit import of this symbol
-        // An import that cannot be followed, such as an optional dependency
-        // under `try:`, gives way to the next one, then to the fallbacks below.
         for import_info in self.find_imports_for_symbol(starting_file, symbol_name) {
             if let Some(result) = self.follow_import(walk, starting_file, &import_info) {
                 return Some(result);
@@ -396,16 +386,10 @@ fn type_checking_blocks(suite: &[Stmt]) -> Vec<&ast::StmtIf> {
         .iter()
         .filter_map(Stmt::as_if_stmt)
         .filter(|if_stmt| match if_stmt.test.as_ref() {
-            // The bare name form is deliberately loose and accepts any name
-            // spelled `TYPE_CHECKING`, without checking where it came from,
-            // since that spelling carries typing semantics by convention.
             Expr::Name(name) => {
                 name.id.as_str() == "TYPE_CHECKING"
                     || aliases().type_checking.contains(name.id.as_str())
             }
-            // The base must be a name the module bound to `typing`, so an
-            // unrelated `settings.TYPE_CHECKING` flag is not mistaken for
-            // `typing.TYPE_CHECKING`.
             Expr::Attribute(attr) => {
                 attr.attr.as_str() == "TYPE_CHECKING"
                     && matches!(
