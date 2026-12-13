@@ -81,7 +81,6 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
         ));
     }
 
-    // A text of comments only has no document.
     let Some(document) = docs.first() else {
         return Ok(ParsedContent::default());
     };
