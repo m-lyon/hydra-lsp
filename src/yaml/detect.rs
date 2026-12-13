@@ -1,10 +1,49 @@
-//! Whether a text is a Hydra config, from a `# @hydra` comment or a `_target_` key.
+//! Whether a text is a Hydra config, from a `# @hydra` comment, a `_target_` key or a
+//! top-level `defaults` list.
 
+use super::defaults::DEFAULTS_KEY;
 use super::keywords::TARGET_KEY;
 
 /// Check if a YAML file is a Hydra configuration file
 pub fn is_hydra_text(content: &str) -> bool {
-    has_hydra_comment(content) || has_target_keyword(content)
+    has_hydra_comment(content) || has_target_keyword(content) || has_defaults_list(content)
+}
+
+/// Whether `content` has a top-level `defaults` key that holds a list.
+///
+/// Other tools use a top-level `defaults` mapping, as GitHub Actions workflows do, so the
+/// key alone is not enough.
+fn has_defaults_list(content: &str) -> bool {
+    let mut lines = content.lines();
+    while let Some(line) = lines.next() {
+        let Some(value) = defaults_key_value(line) else {
+            continue;
+        };
+        let value = value.trim();
+        if value.starts_with('[') {
+            return true;
+        }
+        if !value.is_empty() && !value.starts_with('#') {
+            return false;
+        }
+        return lines
+            .by_ref()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .is_some_and(|line| line == "-" || line.starts_with("- "));
+    }
+    false
+}
+
+/// The text after the colon of an unindented `defaults:` key on `line`.
+fn defaults_key_value(line: &str) -> Option<&str> {
+    let after_key = ["", "\"", "'"].into_iter().find_map(|quote| {
+        line.strip_prefix(quote)?
+            .strip_prefix(DEFAULTS_KEY)?
+            .strip_prefix(quote)
+    })?;
+    let value = after_key.trim_start().strip_prefix(':')?;
+    (value.is_empty() || value.starts_with(char::is_whitespace)).then_some(value)
 }
 
 /// Check for Hydra comment markers (# @hydra, # @package, # hydra:)
@@ -251,6 +290,38 @@ mod tests {
 
         let yaml = "# - _target_: another.Class";
         assert!(!is_hydra_text(yaml));
+    }
+
+    #[test]
+    fn test_is_hydra_file_with_defaults_list() {
+        for content in [
+            "defaults:\n  - base\n  - db: mysql\n",
+            "defaults:\n- base\n",
+            "defaults: [base, {db: mysql}]\n",
+            "defaults: []\n",
+            "defaults:  # composed from\n\n  # the base\n  - base\n",
+            "name: app\n\"defaults\":\n  - base\n",
+            "'defaults' :\n  -\n    db: mysql\n",
+        ] {
+            assert!(is_hydra_text(content), "{content:?}");
+        }
+    }
+
+    #[test]
+    fn test_defaults_key_that_is_not_a_top_level_list() {
+        for content in [
+            // A GitHub Actions workflow.
+            "name: CI\ndefaults:\n  run:\n    shell: bash\n",
+            "defaults: none\n",
+            "defaults:\n",
+            "job:\n  defaults:\n    - base\n",
+            "my_defaults:\n  - base\n",
+            "defaults_extra:\n  - base\n",
+            "# defaults:\n#   - base\nkey: 1\n",
+            "defaults:x\n  - base\n",
+        ] {
+            assert!(!is_hydra_text(content), "{content:?}");
+        }
     }
 
     #[test]

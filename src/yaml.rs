@@ -3,17 +3,24 @@
 
 mod comments;
 mod completion;
+mod defaults;
 mod detect;
 pub(crate) mod document;
 mod keywords;
 mod load;
 mod lookup;
 mod model;
+mod package;
 mod parse;
 mod position;
 mod scalar;
+mod tree;
 
 pub use completion::{CompletionContext, completion_context_from_text};
+pub use defaults::{
+    ConfigDefault, DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList,
+    GroupDefault, RangedText, normalize_config_path,
+};
 pub use detect::is_hydra_text;
 pub use keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, RECURSIVE_KEY,
@@ -24,11 +31,11 @@ pub use model::{
     ArgKind, ConfigValue, HydraObject, HydraParameter, InstantiateDirectives, Parameter,
     ParsedContent, YamlParseError, YamlValue,
 };
+pub use package::{PackageHeader, PackageSegment, package_segments};
 pub use parse::parse;
 pub(crate) use position::{target_segments, utf16_len};
-#[cfg(test)]
-pub(crate) use scalar::Scalar;
-pub use scalar::{ConfigScalar, MISSING};
+pub use scalar::{ConfigScalar, MISSING, Scalar};
+pub use tree::{ConfigEntry, ConfigNode, NodeKind};
 
 /// Helpers shared by the yaml tests.
 #[cfg(test)]
