@@ -6,7 +6,9 @@
 //! definitions are read through its reachability analysis rather than off the
 //! AST: a method declared under `if sys.version_info >= (3, 12):` is found on
 //! 3.12 and not on 3.10. A definition under a condition ty cannot decide is
-//! kept.
+//! kept. ty treats `TYPE_CHECKING` as true, so a definition reachable only
+//! when it is false, such as one in the `else:` of `if TYPE_CHECKING:`, is
+//! not found.
 
 use ruff_db::files::File;
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
