@@ -81,11 +81,15 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
         ));
     }
 
+    let Some(document) = docs.first() else {
+        return Ok(ParsedContent::default());
+    };
+
     let lines: Vec<&str> = content.lines().collect();
 
     let mut hydra_objects = Vec::new();
     extract_hydra_objects(
-        &docs[0],
+        document,
         &lines,
         &scalars,
         InstantiateOptions::default(),
@@ -2354,5 +2358,11 @@ a:
                 object.target.value
             );
         }
+    }
+
+    #[test]
+    fn test_parse_comment_only_file() {
+        let parsed = parse("# @hydra\n").expect("a comment-only file parses");
+        assert!(parsed.hydra_objects.is_empty());
     }
 }
