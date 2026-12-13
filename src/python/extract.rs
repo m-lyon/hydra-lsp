@@ -6,11 +6,9 @@ use super::model::{
     ClassAttributeInfo, ClassInfo, FunctionSignature, MethodInfo, ParameterInfo, ParameterKind,
     SourcePosition, SourceRange,
 };
-use ruff_db::PythonFile;
 use ruff_db::files::File;
-use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_db::source::{SourceText, source_text};
-use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt};
+use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_source_file::{LineIndex, PositionEncoding};
 use ruff_text_size::TextRange;
 use ty_module_resolver::ResolverEnvironment;
@@ -61,13 +59,14 @@ impl Module<'_> {
     }
 
     /// The first class named `name` for which `find` gives a result, searching
-    /// the module's body first, then nested bodies.
+    /// the module's body, then nested bodies if the module does not bind
+    /// `name`.
     fn find_class<T>(
         &self,
         name: &str,
         mut find: impl FnMut(&ast::StmtClassDef) -> Option<T>,
     ) -> Option<T> {
-        self.definitions.find_in_scopes(|scope| {
+        self.definitions.find_for_name(name, |scope| {
             self.definitions
                 .classes(scope, name)
                 .into_iter()
@@ -92,19 +91,6 @@ fn find_in_module<T>(
     find(&module)
 }
 
-/// Parse a Python source file through ruff_db's salsa-tracked `parsed_module`.
-///
-/// Returns the salsa-cached `ParsedModuleRef` (LRU 200). Callers that also need
-/// the raw source text should call `read_source` separately — both are cache hits
-/// for the same revision.
-pub(super) fn parsed_python_module(
-    db: &dyn ruff_db::Db,
-    file: File,
-    python_version: PythonVersion,
-) -> ParsedModuleRef {
-    parsed_module(db, PythonFile::new(db, file, python_version)).load(db)
-}
-
 /// Extract function signature from source code via salsa-cached parsing.
 pub(super) fn extract_function_signature(
     db: &dyn ty_python_semantic::Db,
@@ -113,7 +99,7 @@ pub(super) fn extract_function_signature(
     environment: ResolverEnvironment<'_>,
 ) -> Option<FunctionSignature> {
     find_in_module(db, file, environment, |module| {
-        module.definitions.find_in_scopes(|scope| {
+        module.definitions.find_for_name(function_name, |scope| {
             module
                 .declared_signature(scope, function_name)
                 .map(|(signature, _)| signature)
@@ -176,59 +162,64 @@ pub(super) fn extract_class_attribute(
     attribute_name: &str,
     environment: ResolverEnvironment<'_>,
 ) -> ClassAttribute {
-    let found = find_in_module(db, file, environment, |module| {
-        let (value, nested_class) = module.find_class(class_name, |class_def| {
-            class_attribute_value(module, class_def, attribute_name)
-        })?;
-        // A nested class is later looked up by its bare name, so resolve it
-        // only when that name picks out one class in the file.
-        if nested_class {
-            let mut count = 0;
-            module.definitions.find_in_scopes(|scope| {
-                count += module.definitions.classes(scope, attribute_name).len();
-                None::<()>
-            });
-            if count > 1 {
-                return Some(None);
-            }
-        }
-        Some(Some(value))
-    });
-    match found {
-        None => ClassAttribute::Absent,
-        Some(None) => ClassAttribute::Unresolvable,
-        Some(Some(value)) => ClassAttribute::Found(ClassAttributeInfo {
+    let found = |value| {
+        ClassAttribute::Found(ClassAttributeInfo {
             name: attribute_name.to_string(),
             value,
-        }),
-    }
+        })
+    };
+    find_in_module(db, file, environment, |module| {
+        let value = module.find_class(class_name, |class_def| {
+            class_attribute_value(module, class_def, attribute_name)
+        })?;
+        Some(match value {
+            AttributeValue::Assigned(value) => found(value),
+            // A nested class is later looked up by its bare name, so resolve
+            // it only when that name picks out one class in the file.
+            AttributeValue::NestedClass if module.definitions.count_classes(attribute_name) > 1 => {
+                ClassAttribute::Unresolvable
+            }
+            AttributeValue::NestedClass => found(attribute_name.to_string()),
+        })
+    })
+    .unwrap_or(ClassAttribute::Absent)
 }
 
-/// The value `class_def` gives its attribute `name`, from `name = SomeClass`
-/// or `name: Type = SomeClass` in its body, or a nested `class name:`, whose
-/// value is its own name. The flag says whether it is a nested class.
+/// What a class body gives one of its attributes.
+enum AttributeValue {
+    /// `name = SomeClass` or `name: Type = SomeClass`: the value's source.
+    Assigned(String),
+    /// A nested `class name:`, whose value is its own name.
+    NestedClass,
+}
+
+/// The value `class_def` gives its attribute `name`.
 fn class_attribute_value(
     module: &Module,
     class_def: &ast::StmtClassDef,
     name: &str,
-) -> Option<(String, bool)> {
+) -> Option<AttributeValue> {
     let definitions = &module.definitions;
     let parsed = definitions.parsed();
-    let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
+    let is_name = |target: &Expr| is_bare_name(target, name);
     definitions
         .definitions(definitions.class_scope(class_def), name)
         .into_iter()
         .find_map(|definition| match definition.kind(module.db) {
-            DefinitionKind::Class(_) => Some((name.to_string(), true)),
+            DefinitionKind::Class(_) => Some(AttributeValue::NestedClass),
             DefinitionKind::Assignment(assignment)
                 if assignment.unpack().is_none() && is_name(assignment.target(parsed)) =>
             {
-                Some((expr_to_string(assignment.value(parsed)), false))
+                Some(AttributeValue::Assigned(expr_to_string(
+                    assignment.value(parsed),
+                )))
             }
             DefinitionKind::AnnotatedAssignment(assignment)
                 if is_name(assignment.target(parsed)) =>
             {
-                Some((expr_to_string(assignment.value(parsed)?), false))
+                Some(AttributeValue::Assigned(expr_to_string(
+                    assignment.value(parsed)?,
+                )))
             }
             _ => None,
         })
@@ -237,7 +228,7 @@ fn class_attribute_value(
 /// What `stmt` assigns to the bare name `name`, if it is an assignment to it:
 /// `Some(None)` for an annotation with no value, such as `name: int`.
 pub(super) fn assigned_value<'a>(stmt: &'a Stmt, name: &str) -> Option<Option<&'a Expr>> {
-    let is_name = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
+    let is_name = |target: &Expr| is_bare_name(target, name);
     match stmt {
         Stmt::Assign(assign) if assign.targets.iter().any(is_name) => Some(Some(&assign.value)),
         Stmt::AnnAssign(ann_assign) if is_name(&ann_assign.target) => {
@@ -245,6 +236,11 @@ pub(super) fn assigned_value<'a>(stmt: &'a Stmt, name: &str) -> Option<Option<&'
         }
         _ => None,
     }
+}
+
+/// Whether `expr` is the bare name `name`.
+fn is_bare_name(expr: &Expr, name: &str) -> bool {
+    matches!(expr, Expr::Name(n) if n.id.as_str() == name)
 }
 
 /// Convert a TextRange to line/column positions.

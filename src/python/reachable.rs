@@ -6,6 +6,8 @@
 //! definitions are read through its reachability analysis rather than off the
 //! AST.
 
+use std::ops::ControlFlow;
+
 use ruff_db::files::File;
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
@@ -17,7 +19,18 @@ use ty_python_core::scope::{NodeWithScopeRef, ScopeId};
 use ty_python_core::{ProgramFile, SemanticIndex, global_scope, semantic_index};
 use ty_python_semantic::embed::reachable_definitions;
 
-use super::classify::program;
+use super::environment::program_for_environment;
+
+/// `file` parsed under the `PythonFile` key that ty's semantic index for
+/// `environment` reads, so the two share one parse.
+pub(super) fn parsed_file(
+    db: &dyn ty_python_semantic::Db,
+    file: File,
+    environment: ResolverEnvironment<'_>,
+) -> ParsedModuleRef {
+    let program_file = ProgramFile::new(db, file, program_for_environment(db, environment));
+    parsed_module(db, program_file.python_file(db)).load(db)
+}
 
 /// A parsed file, with ty's semantic index of it.
 pub(super) struct FileDefinitions<'db> {
@@ -33,7 +46,7 @@ impl<'db> FileDefinitions<'db> {
         file: File,
         environment: ResolverEnvironment<'db>,
     ) -> Self {
-        let program_file = ProgramFile::new(db, file, program(db, environment));
+        let program_file = ProgramFile::new(db, file, program_for_environment(db, environment));
         Self {
             db,
             program_file,
@@ -96,8 +109,29 @@ impl<'db> FileDefinitions<'db> {
         })
     }
 
+    /// Whether the module scope may bind `name` at all: by a definition, an
+    /// assignment or an import.
+    pub(super) fn binds(&self, name: &str) -> bool {
+        !self.definitions(self.module_scope(), name).is_empty()
+    }
+
+    /// Whether a `def` or `class` statement at module level may define
+    /// `name`.
+    pub(super) fn defines_class_or_function(&self, name: &str) -> bool {
+        self.definitions(self.module_scope(), name)
+            .iter()
+            .any(|definition| {
+                matches!(
+                    definition.kind(self.db),
+                    DefinitionKind::Function(_) | DefinitionKind::Class(_)
+                )
+            })
+    }
+
     /// The reachable imports at module level that bind `name` at runtime, in
-    /// source order: not those in an `if TYPE_CHECKING:` block.
+    /// source order: not those in an `if TYPE_CHECKING:` block. ty does not
+    /// see a guard spelled through an alias, such as `if TC:` after
+    /// `from typing import TYPE_CHECKING as TC`, so callers filter those.
     pub(super) fn runtime_imports(&self, name: &str) -> Vec<Import<'_>> {
         self.definitions(self.module_scope(), name)
             .into_iter()
@@ -131,26 +165,57 @@ impl<'db> FileDefinitions<'db> {
         )
     }
 
+    /// The first result of `find` over the scopes that may define `name`.
+    /// When the module scope binds `name`, that is the only scope searched,
+    /// so a method or nested class of the same name does not stand in for
+    /// it. Otherwise the search goes on into nested bodies, as
+    /// [`Self::find_in_scopes`] does.
+    pub(super) fn find_for_name<T>(
+        &self,
+        name: &str,
+        mut find: impl FnMut(ScopeId<'db>) -> Option<T>,
+    ) -> Option<T> {
+        if self.binds(name) {
+            find(self.module_scope())
+        } else {
+            self.find_in_scopes(find)
+        }
+    }
+
+    /// The number of reachable `class` statements named `name` in all the
+    /// file's scopes.
+    pub(super) fn count_classes(&self, name: &str) -> usize {
+        let mut count = 0;
+        let _: ControlFlow<()> =
+            self.search(self.module_scope(), self.parsed.suite(), &mut |scope| {
+                count += self.classes(scope, name).len();
+                ControlFlow::Continue(())
+            });
+        count
+    }
+
     /// The first result of `find` over the file's scopes: the module's, then
     /// the class and function bodies nested in it, depth-first in source
     /// order. A body whose `class` or `def` cannot be reached for the
     /// program's version and platform is skipped.
-    pub(super) fn find_in_scopes<T>(
-        &self,
-        mut find: impl FnMut(ScopeId<'db>) -> Option<T>,
-    ) -> Option<T> {
-        self.search(self.module_scope(), self.parsed.suite(), &mut find)
+    fn find_in_scopes<T>(&self, mut find: impl FnMut(ScopeId<'db>) -> Option<T>) -> Option<T> {
+        match self.search(self.module_scope(), self.parsed.suite(), &mut |scope| {
+            find(scope).map_or(ControlFlow::Continue(()), ControlFlow::Break)
+        }) {
+            ControlFlow::Break(found) => Some(found),
+            ControlFlow::Continue(()) => None,
+        }
     }
 
+    /// Visit `scope`, then the reachable scopes nested in `body`, in the
+    /// order [`Self::find_in_scopes`] describes, until `visit` breaks.
     fn search<'s, T>(
         &'s self,
         scope: ScopeId<'db>,
         body: &'s [Stmt],
-        find: &mut impl FnMut(ScopeId<'db>) -> Option<T>,
-    ) -> Option<T> {
-        if let Some(found) = find(scope) {
-            return Some(found);
-        }
+        visit: &mut impl FnMut(ScopeId<'db>) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
+        visit(scope)?;
         let mut nested = NestedScopes::default();
         nested.visit_body(body);
         for stmt in nested.0 {
@@ -176,11 +241,9 @@ impl<'db> FileDefinitions<'db> {
                 .index
                 .node_scope(node)
                 .to_scope_id(self.db, self.program_file);
-            if let Some(found) = self.search(nested_scope, body, find) {
-                return Some(found);
-            }
+            self.search(nested_scope, body, visit)?;
         }
-        None
+        ControlFlow::Continue(())
     }
 }
 
@@ -217,7 +280,9 @@ mod tests {
     use crate::python::extract::{ClassAttribute, extract_class_attribute};
     use crate::python::model::{DefinitionInfo, FunctionSignature};
     use crate::python::resolve::extract_definition_info;
-    use crate::python::test_support::{system_file, system_path, test_db, write_file};
+    use crate::python::test_support::{
+        expect_class, expect_function, expect_method, system_file, system_path, test_db, write_file,
+    };
 
     /// What `target` resolves to on `version`, with `roots` as the first-party
     /// search roots.
@@ -247,10 +312,8 @@ mod tests {
     /// in `Path`'s body.
     #[test]
     fn test_method_follows_the_python_version() {
-        let exists = |version| match resolve("pathlib.Path.exists", &[], version) {
-            DefinitionInfo::Method(method) => method.signature,
-            other => panic!("expected a method, got {other:?}"),
-        };
+        let exists =
+            |version| expect_method(resolve("pathlib.Path.exists", &[], version)).signature;
         assert_eq!(parameter_names(&exists(PythonVersion::PY310)), ["self"]);
         assert_eq!(
             parameter_names(&exists(PythonVersion::PY313)),
@@ -262,11 +325,10 @@ mod tests {
     /// `process_group`.
     #[test]
     fn test_constructor_overloads_under_a_version_branch() {
-        let init = |version| match resolve("subprocess.Popen", &[], version) {
-            DefinitionInfo::Class(class) => {
-                class.init_signature.expect("Popen should have an __init__")
-            }
-            other => panic!("expected a class, got {other:?}"),
+        let init = |version| {
+            expect_class(resolve("subprocess.Popen", &[], version))
+                .init_signature
+                .expect("Popen should have an __init__")
         };
         for (version, has_process_group) in
             [(PythonVersion::PY310, false), (PythonVersion::PY313, true)]
@@ -322,22 +384,14 @@ class Model:
         let (_dir, root) = branches();
         let roots = [root];
         for (version, expected) in [(PythonVersion::PY311, "old"), (PythonVersion::PY312, "new")] {
-            match resolve("branches.f", &roots, version) {
-                DefinitionInfo::Function(signature) => {
-                    assert_eq!(parameter_names(&signature), [expected], "{version}");
-                }
-                other => panic!("expected a function, got {other:?}"),
-            }
-            match resolve("branches.Model.method", &roots, version) {
-                DefinitionInfo::Method(method) => {
-                    assert_eq!(
-                        parameter_names(&method.signature),
-                        ["self", expected],
-                        "{version}"
-                    );
-                }
-                other => panic!("expected a method, got {other:?}"),
-            }
+            let function = expect_function(resolve("branches.f", &roots, version));
+            assert_eq!(parameter_names(&function), [expected], "{version}");
+            let method = expect_method(resolve("branches.Model.method", &roots, version));
+            assert_eq!(
+                parameter_names(&method.signature),
+                ["self", expected],
+                "{version}"
+            );
         }
     }
 
@@ -346,12 +400,8 @@ class Model:
     #[test]
     fn test_definition_under_an_undecided_condition_is_found() {
         let (_dir, root) = branches();
-        match resolve("branches.g", &[root], PythonVersion::PY313) {
-            DefinitionInfo::Function(signature) => {
-                assert_eq!(parameter_names(&signature), ["flagged"]);
-            }
-            other => panic!("expected a function, got {other:?}"),
-        }
+        let function = expect_function(resolve("branches.g", &[root], PythonVersion::PY313));
+        assert_eq!(parameter_names(&function), ["flagged"]);
     }
 
     #[test]
@@ -393,12 +443,8 @@ class Model:
         write_file(&dir.path().join("real.py"), "def helper(new): ...\n");
         let roots = [dir.path().to_path_buf()];
         for (version, expected) in [(PythonVersion::PY311, "old"), (PythonVersion::PY312, "new")] {
-            match resolve("compat.helper", &roots, version) {
-                DefinitionInfo::Function(signature) => {
-                    assert_eq!(parameter_names(&signature), [expected], "{version}");
-                }
-                other => panic!("expected a function, got {other:?}"),
-            }
+            let function = expect_function(resolve("compat.helper", &roots, version));
+            assert_eq!(parameter_names(&function), [expected], "{version}");
         }
     }
 
@@ -416,13 +462,10 @@ class Model:
             "from spkg._core import Thing\n",
         );
         write_file(&dir.path().join("spkg/_core.pyi"), "class Thing: ...\n");
-        assert!(matches!(
-            resolve(
-                "spkg.Thing",
-                &[dir.path().to_path_buf()],
-                PythonVersion::PY313
-            ),
-            DefinitionInfo::Class(_)
+        expect_class(resolve(
+            "spkg.Thing",
+            &[dir.path().to_path_buf()],
+            PythonVersion::PY313,
         ));
     }
 
@@ -449,16 +492,12 @@ def method(top): ...
     fn test_nested_class_in_a_version_branch() {
         let dir = TempDir::new().expect("tempdir");
         write_file(&dir.path().join("nested.py"), NESTED);
-        match resolve(
+        let method = expect_method(resolve(
             "nested.Outer.Inner.method",
             &[dir.path().to_path_buf()],
             PythonVersion::PY311,
-        ) {
-            DefinitionInfo::Method(method) => {
-                assert_eq!(parameter_names(&method.signature), ["self", "old"]);
-            }
-            other => panic!("expected a method, got {other:?}"),
-        }
+        ));
+        assert_eq!(parameter_names(&method.signature), ["self", "old"]);
     }
 
     /// A module-level definition wins over a method of the same name.
@@ -466,15 +505,34 @@ def method(top): ...
     fn test_module_level_definition_wins_over_a_nested_one() {
         let dir = TempDir::new().expect("tempdir");
         write_file(&dir.path().join("nested.py"), NESTED);
-        match resolve(
+        let function = expect_function(resolve(
             "nested.method",
             &[dir.path().to_path_buf()],
             PythonVersion::PY313,
-        ) {
-            DefinitionInfo::Function(signature) => {
-                assert_eq!(parameter_names(&signature), ["top"]);
-            }
-            other => panic!("expected a function, got {other:?}"),
-        }
+        ));
+        assert_eq!(parameter_names(&function), ["top"]);
+    }
+
+    /// A name the module binds, by an import or as a class, is not looked up
+    /// in nested bodies, so a method of the same name does not stand in for
+    /// it.
+    #[test]
+    fn test_module_level_binding_hides_nested_definitions() {
+        let dir = TempDir::new().expect("tempdir");
+        write_file(
+            &dir.path().join("shim.py"),
+            "from real import helper\n\
+             \n\
+             class Thing: ...\n\
+             \n\
+             class Holder:\n    \
+                 def helper(self): ...\n    \
+                 def Thing(self): ...\n",
+        );
+        write_file(&dir.path().join("real.py"), "def helper(real): ...\n");
+        let roots = [dir.path().to_path_buf()];
+        let function = expect_function(resolve("shim.helper", &roots, PythonVersion::PY313));
+        assert_eq!(parameter_names(&function), ["real"]);
+        expect_class(resolve("shim.Thing", &roots, PythonVersion::PY313));
     }
 }

@@ -1,13 +1,10 @@
-use super::extract::{
-    assigned_value, extract_class_info, extract_function_signature, parsed_python_module,
-};
-use super::model::{ClassInfo, FunctionSignature};
+use super::extract::assigned_value;
 use super::modules::{find_module_file, resolve_module_by_name};
-use super::reachable::{FileDefinitions, Import};
+use super::reachable::{FileDefinitions, Import, parsed_file};
 use ruff_db::files::File;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
+use ruff_python_ast::{self as ast, Expr, Stmt, visitor::Visitor};
 use ruff_text_size::Ranged;
 use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
@@ -51,6 +48,17 @@ enum ImportInfo {
     Import { module: String },
 }
 
+impl ImportInfo {
+    /// The import of `alias` from `import_from`.
+    fn from_alias(import_from: &ast::StmtImportFrom, alias: &ast::Alias) -> Self {
+        ImportInfo::FromImport {
+            module: from_module(import_from),
+            name: alias.name.to_string(),
+            level: import_from.level,
+        }
+    }
+}
+
 /// Context for import resolution operations
 pub(super) struct ImportResolver<'db> {
     db: &'db dyn ty_python_semantic::Db,
@@ -79,12 +87,12 @@ impl<'db> ImportResolver<'db> {
         Self { db, environment }
     }
 
-    fn python_version(&self) -> PythonVersion {
-        self.environment.python_version(self.db)
+    fn parsed(&self, file: File) -> ParsedModuleRef {
+        parsed_file(self.db, file, self.environment)
     }
 
-    fn parsed(&self, file: File) -> ParsedModuleRef {
-        parsed_python_module(self.db, file, self.python_version())
+    fn definitions(&self, file: File) -> FileDefinitions<'db> {
+        FileDefinitions::new(self.db, file, self.environment)
     }
 
     /// Resolve an absolute module name to its file, through the memoised
@@ -151,22 +159,20 @@ impl<'db> ImportResolver<'db> {
         }
     }
 
-    /// Extract __all__ from a module
-    fn extract_dunder_all(&self, file: File) -> Option<FxHashSet<String>> {
-        let parsed = self.parsed(file);
-        let mut dunder_all_finder = DunderAllFinder::default();
-        dunder_all_finder.visit_body(parsed.suite());
-        dunder_all_finder.names
-    }
-
-    /// The imports through which `file` binds `symbol_name` at runtime, in
-    /// source order.
-    fn find_imports_for_symbol(&self, file: File, symbol_name: &str) -> Vec<ImportInfo> {
-        let definitions = FileDefinitions::new(self.db, file, self.environment);
+    /// The imports through which the file of `definitions` binds
+    /// `symbol_name` at runtime, in source order.
+    fn find_imports_for_symbol(
+        definitions: &FileDefinitions<'_>,
+        symbol_name: &str,
+    ) -> Vec<ImportInfo> {
         let imports = definitions.runtime_imports(symbol_name);
         if imports.is_empty() {
             return Vec::new();
         }
+        // ty's check in `runtime_imports` misses a guard spelled through an
+        // alias, such as `if TC:`, so filter those here as well.
+        // `test_aliased_type_checking_import_is_not_a_runtime_import` fails
+        // without this.
         let guards = type_checking_blocks(definitions.parsed().suite());
         imports
             .into_iter()
@@ -179,11 +185,7 @@ impl<'db> ImportResolver<'db> {
                     .any(|guard| guard.range().contains_range(range))
             })
             .map(|import| match import {
-                Import::From(import_from, alias) => ImportInfo::FromImport {
-                    module: from_module(import_from),
-                    name: alias.name.to_string(),
-                    level: import_from.level,
-                },
+                Import::From(import_from, alias) => ImportInfo::from_alias(import_from, alias),
                 // `import a.b` binds `a`, to the top-level module.
                 Import::Module(alias) => ImportInfo::Import {
                     module: match alias.asname {
@@ -199,8 +201,8 @@ impl<'db> ImportResolver<'db> {
     /// Packages use this to lazily resolve attributes that were not bound at
     /// import time, which is how a name can be a valid runtime export
     /// without being assigned anywhere in the module body.
-    fn has_module_level_getattr(&self, file: File) -> bool {
-        self.parsed(file).suite().iter().any(|stmt| {
+    fn has_module_level_getattr(definitions: &FileDefinitions<'_>) -> bool {
+        definitions.parsed().suite().iter().any(|stmt| {
             matches!(stmt, Stmt::FunctionDef(func_def) if func_def.name.as_str() == "__getattr__")
         })
     }
@@ -208,20 +210,20 @@ impl<'db> ImportResolver<'db> {
     /// Find an import for `symbol_name` declared inside a module-level
     /// `if TYPE_CHECKING:` (or `if typing.TYPE_CHECKING:`) block.
     fn find_type_checking_import_for_symbol(
-        &self,
-        file: File,
+        definitions: &FileDefinitions<'_>,
         symbol_name: &str,
     ) -> Option<ImportInfo> {
-        let parsed = self.parsed(file);
-        type_checking_blocks(parsed.suite())
+        type_checking_blocks(definitions.parsed().suite())
             .into_iter()
             .find_map(|if_stmt| find_import(&if_stmt.body, symbol_name))
     }
 
-    /// The star imports through which `file` may bind `symbol_name`, as
-    /// `(module, level)` pairs.
-    fn find_star_imports(&self, file: File, symbol_name: &str) -> Vec<(String, u32)> {
-        let definitions = FileDefinitions::new(self.db, file, self.environment);
+    /// The star imports through which the file of `definitions` may bind
+    /// `symbol_name`, as `(module, level)` pairs.
+    fn find_star_imports(
+        definitions: &FileDefinitions<'_>,
+        symbol_name: &str,
+    ) -> Vec<(String, u32)> {
         let unconditional = definitions
             .parsed()
             .suite()
@@ -240,16 +242,6 @@ impl<'db> ImportResolver<'db> {
             }
         }
         star_imports
-    }
-
-    /// Check if a class is directly defined in the file
-    fn find_class_direct(&self, file: File, class_name: &str) -> Option<ClassInfo> {
-        extract_class_info(self.db, file, class_name, self.environment)
-    }
-
-    /// Check if a function is directly defined in the file
-    fn find_function_direct(&self, file: File, function_name: &str) -> Option<FunctionSignature> {
-        extract_function_signature(self.db, file, function_name, self.environment)
     }
 
     /// Resolve a symbol by following import chains.
@@ -292,23 +284,22 @@ impl<'db> ImportResolver<'db> {
         result
     }
 
-    /// Look for `symbol_name` in `starting_file`: defined there, imported
-    /// explicitly, exported lazily, or re-exported through a star import.
+    /// Look for `symbol_name` in `starting_file`: defined there at module
+    /// level, imported explicitly, exported lazily, or re-exported through a
+    /// star import. A method or nested class of the same name does not count,
+    /// since it does not bind the name at module level.
     fn resolve_in_file(
         &self,
         walk: &mut ImportWalk,
         starting_file: File,
         symbol_name: &str,
     ) -> Option<(File, Option<String>)> {
-        if self.find_class_direct(starting_file, symbol_name).is_some()
-            || self
-                .find_function_direct(starting_file, symbol_name)
-                .is_some()
-        {
+        let definitions = self.definitions(starting_file);
+        if definitions.defines_class_or_function(symbol_name) {
             return Some((starting_file, Some(symbol_name.to_string())));
         }
 
-        for import_info in self.find_imports_for_symbol(starting_file, symbol_name) {
+        for import_info in Self::find_imports_for_symbol(&definitions, symbol_name) {
             if let Some(result) = self.follow_import(walk, starting_file, &import_info) {
                 return Some(result);
             }
@@ -319,18 +310,18 @@ impl<'db> ImportResolver<'db> {
         // Require the name to also be listed in `__all__` before following that import,
         // so a type-only import that the module does not actually re-export at runtime
         // still reports unresolved instead of silently matching.
-        if self.has_module_level_getattr(starting_file)
-            && let Some(dunder_all) = self.extract_dunder_all(starting_file)
+        if Self::has_module_level_getattr(&definitions)
+            && let Some(dunder_all) = dunder_all(definitions.parsed().suite())
             && dunder_all.contains(symbol_name)
             && let Some(import_info) =
-                self.find_type_checking_import_for_symbol(starting_file, symbol_name)
+                Self::find_type_checking_import_for_symbol(&definitions, symbol_name)
             && let Some(result) = self.follow_import(walk, starting_file, &import_info)
         {
             return Some(result);
         }
 
         // Check star imports to see if the symbol is re-exported from another module
-        for (module, level) in self.find_star_imports(starting_file, symbol_name) {
+        for (module, level) in Self::find_star_imports(&definitions, symbol_name) {
             let Some(module_file) = self.module_file(starting_file, &module, level) else {
                 continue;
             };
@@ -338,7 +329,7 @@ impl<'db> ImportResolver<'db> {
             // Check if this symbol is exported from the star-imported module.
             // If __all__ is defined, check if symbol is in it;
             // if not defined, check if symbol doesn't start with _
-            let is_exported = match self.extract_dunder_all(module_file) {
+            let is_exported = match dunder_all(self.parsed(module_file).suite()) {
                 Some(all_names) => all_names.contains(symbol_name),
                 None => !symbol_name.starts_with('_'),
             };
@@ -400,6 +391,13 @@ fn type_checking_blocks(suite: &[Stmt]) -> Vec<&ast::StmtIf> {
             _ => false,
         })
         .collect()
+}
+
+/// The names a module lists in `__all__`, if it assigns one.
+fn dunder_all(suite: &[Stmt]) -> Option<FxHashSet<String>> {
+    let mut dunder_all_finder = DunderAllFinder::default();
+    dunder_all_finder.visit_body(suite);
+    dunder_all_finder.names
 }
 
 /// Visitor to find __all__ definition
@@ -469,11 +467,7 @@ impl<'a> Visitor<'a> for ImportFinder<'_> {
                     .iter()
                     .find(|alias| local_name(alias) == self.target_symbol)
                 {
-                    self.result = Some(ImportInfo::FromImport {
-                        module: from_module(import_from),
-                        name: alias.name.to_string(),
-                        level: import_from.level,
-                    });
+                    self.result = Some(ImportInfo::from_alias(import_from, alias));
                 }
             }
             Stmt::Import(import) => {
@@ -999,6 +993,30 @@ mod tests {
         assert!(file_path.ends_with("_implementation.py"));
     }
 
+    /// Only a module-level `def` or `class` defines a name in the file. A
+    /// method or nested class of the same name must not hide the import that
+    /// binds it at module level.
+    #[test]
+    fn test_nested_definition_does_not_hide_a_module_level_import() {
+        for nested in [
+            "class Holder:\n    def ExportedClass(self): ...\n",
+            "class Holder:\n    class ExportedClass: ...\n",
+            "def helper():\n    def ExportedClass(): ...\n",
+        ] {
+            let (_temp, root) = lazy_export_fixture(
+                &format!("from ._implementation import ExportedClass\n\n{nested}"),
+                "ExportedClass",
+            );
+            let (file_path, symbol_name) = resolve_lazy_export(&root, "ExportedClass")
+                .unwrap_or_else(|| panic!("the import should resolve with {nested:?}"));
+            assert!(
+                file_path.ends_with("_implementation.py"),
+                "with {nested:?}, got {file_path:?}"
+            );
+            assert_eq!(symbol_name, "ExportedClass");
+        }
+    }
+
     /// An import under an aliased `TYPE_CHECKING` guard is type-only, so it is
     /// not followed without `__getattr__` and `__all__`.
     #[test]
@@ -1235,7 +1253,7 @@ mod tests {
     fn package_init_has_lazy_import(root: &Path) -> bool {
         let db = test_db();
         let init_file = system_file(&db, &root.join("example_pkg").join("__init__.py"));
-        let parsed = parsed_python_module(&db, init_file, PythonVersion::latest_ty());
+        let parsed = parsed_file(&db, init_file, resolver_environment_for_roots(&db, &[]));
         parsed.suite().iter().any(|stmt| match stmt {
             Stmt::Import(import) => import.is_lazy,
             Stmt::ImportFrom(import_from) => import_from.is_lazy,

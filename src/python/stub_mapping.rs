@@ -25,7 +25,7 @@ use super::model::{ResolvedDefinition, SourceDefinition};
 
 use super::modules::SymbolName;
 
-use super::classify::program;
+use super::environment::program_for_environment;
 use super::extract::{extract_class_info, extract_method_info, source_range};
 use super::model::{DefinitionInfo, MethodInfo, ResolveError, SourcePosition};
 use super::mro::{ClassKey, class_defining_method};
@@ -128,7 +128,7 @@ fn map_definition_at(
 
     // The same program `environment::program` builds for the session, so this
     // shares its parses and semantic indexes.
-    let program_file = ProgramFile::new(db, stub, program(db, environment));
+    let program_file = ProgramFile::new(db, stub, program_for_environment(db, environment));
     let parsed = parsed_module(db, program_file.python_file(db)).load(db);
     let start = text_offset(db, stub, start);
     let stub_definition = match definition_statement_at(&parsed, start)? {

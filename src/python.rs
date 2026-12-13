@@ -27,7 +27,8 @@ pub(crate) mod test_support {
 
     use super::environment::resolver_environment_from_parts;
     use super::model::{
-        DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind, SourceRange,
+        ClassInfo, DefinitionInfo, FunctionSignature, MethodInfo, ParameterInfo, ParameterKind,
+        SourceRange,
     };
     use super::modules::resolve_module_by_name;
     use super::stub_mapping::definition_with_source;
@@ -44,6 +45,30 @@ pub(crate) mod test_support {
     /// The `tests/workspace/simple` fixture directory.
     pub(crate) fn get_simple_test_dir() -> PathBuf {
         fixture_dir("simple")
+    }
+
+    /// The function `info` describes. Panics on anything else.
+    pub(crate) fn expect_function(info: DefinitionInfo) -> FunctionSignature {
+        match info {
+            DefinitionInfo::Function(signature) => signature,
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
+
+    /// The method `info` describes. Panics on anything else.
+    pub(crate) fn expect_method(info: DefinitionInfo) -> MethodInfo {
+        match info {
+            DefinitionInfo::Method(method) => method,
+            other => panic!("expected a method, got {other:?}"),
+        }
+    }
+
+    /// The class `info` describes. Panics on anything else.
+    pub(crate) fn expect_class(info: DefinitionInfo) -> ClassInfo {
+        match info {
+            DefinitionInfo::Class(class) => class,
+            other => panic!("expected a class, got {other:?}"),
+        }
     }
 
     /// Write `contents` to `path`, creating the parent directories first.
