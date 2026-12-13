@@ -1,11 +1,14 @@
-//! What a request is about: the Hydra object under the cursor, and the Python
-//! lookups for it, run on the latency pool against a session snapshot.
+//! Requests about the cursor position: hover, signature help, go to definition
+//! and completion. Each runs as one job on the latency pool, against one
+//! session snapshot, from the YAML parse to the Python lookup.
 
 use std::time::Instant;
 
 use ruff_db::system::SystemPathBuf;
+use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::{MessageType, Position, TextDocumentPositionParams};
 
+use super::content_modified_error;
 use crate::backend::HydraLspBackend;
 use crate::backend::capabilities::FeatureToggles;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
@@ -14,125 +17,100 @@ use crate::database::HydraDatabase;
 use crate::ide::goto_definition::path_to_open;
 use crate::python::definition::{TargetString, resolved_definition};
 use crate::python::environment::PythonConfig;
-use crate::python::model::{DefinitionInfo, ResolveError, ResolvedDefinition};
+use crate::python::model::{ResolveError, ResolvedDefinition};
 use crate::python::modules::module_file_for_config;
 use crate::yaml::ParsedContent;
-use crate::yaml::document::ParsedYaml;
+use crate::yaml::document::{self, DocumentInput};
 
 impl HydraLspBackend {
-    /// The Hydra document at the cursor, for a request gated on `feature`.
-    /// `None` when `feature` is off or the document is not a Hydra file.
-    /// `context` names the request in the session log.
-    pub(super) fn cursor(
+    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
+    pub(super) async fn cursor_lookup<T: Send + 'static>(
         &self,
         params: &TextDocumentPositionParams,
         feature: fn(&FeatureToggles) -> bool,
-        context: &'static str,
-    ) -> Option<Cursor> {
-        if !feature(&self.settings.read().features) {
-            return None;
-        }
-        let parsed = self.cached_parsed_yaml(&params.text_document.uri, context)?;
-        Some(Cursor {
-            parsed,
-            position: params.position,
-        })
-    }
-
-    /// The `DefinitionInfo` for `target_value`, for hover and signature help.
-    /// `None` after a failed lookup, which `log_lookup_failure` reports.
-    pub(super) async fn lookup_definition_info(
-        &self,
-        target_value: String,
-        context: Option<&str>,
-    ) -> Option<DefinitionInfo> {
-        self.spawn_definition_lookup(target_value, |_, def| def.definition_info.clone())
-            .await
-            .inspect_err(|err| self.log_lookup_failure(err, context))
-            .ok()
-    }
-
-    /// Resolve `target_value` on the latency pool, and return what `project`
-    /// takes from the definition while the snapshot is still available. The
-    /// lookup holds no locks, so it does not block the async runtime.
-    pub(super) async fn spawn_definition_lookup<T: Send + 'static>(
-        &self,
-        target_value: String,
-        project: impl FnOnce(&HydraDatabase, &ResolvedDefinition) -> T + Send + 'static,
-    ) -> std::result::Result<T, LookupError> {
-        self.spawn_lookup("definition", move |db, python_config| {
-            let start = Instant::now();
-            let target = TargetString::new(db, target_value);
-            let cached = resolved_definition(db, python_config, target);
-            let result = cached
-                .get()
-                .map(|definition| project(db, definition))
-                .map_err(|err| LookupError::Resolve(err.clone()));
-            tracing::debug!(
-                elapsed_us = start.elapsed().as_micros() as u64,
-                target = target.value(db),
-                ok = result.is_ok(),
-                "definition lookup"
-            );
-            result
-        })
-        .await
-    }
-
-    /// The file to open for the module named `module`, resolved on the latency
-    /// pool. `Ok(None)` means no such module.
-    pub(super) async fn spawn_module_lookup(
-        &self,
-        module: String,
-    ) -> std::result::Result<Option<SystemPathBuf>, LookupError> {
-        self.spawn_lookup("module", move |db, python_config| {
-            let start = Instant::now();
-            let file = module_file_for_config(db, python_config, &module);
-            tracing::debug!(
-                elapsed_us = start.elapsed().as_micros() as u64,
-                module,
-                found = file.is_some(),
-                "module lookup"
-            );
-            Ok(file.and_then(|file| path_to_open(db, file)))
-        })
-        .await
-    }
-
-    /// Run `lookup` on the latency pool against a session snapshot. `kind`
-    /// names the lookup in the panic log.
-    async fn spawn_lookup<T: Send + 'static>(
-        &self,
-        kind: &'static str,
-        lookup: impl FnOnce(&HydraDatabase, PythonConfig) -> std::result::Result<T, LookupError>
+        request: &'static str,
+        failure_context: Option<&'static str>,
+        job: impl FnOnce(
+            &HydraDatabase,
+            PythonConfig,
+            &ParsedContent,
+            Position,
+        ) -> std::result::Result<Option<T>, ResolveError>
         + Send
         + 'static,
-    ) -> std::result::Result<T, LookupError> {
-        let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
-            return Err(LookupError::NotInitialized);
+    ) -> Result<Option<T>> {
+        let outcome = self
+            .cursor_job(
+                params,
+                feature,
+                request,
+                move |db, python_config, cursor| {
+                    let parsed = document::parsed_yaml(db, cursor.input);
+                    let Ok(content) = parsed.result() else {
+                        return Ok(None);
+                    };
+                    job(db, python_config, content, cursor.position)
+                },
+            )
+            .await?;
+        match outcome {
+            Some(Err(err)) => {
+                self.log_resolve_failure(&err, failure_context);
+                Ok(None)
+            }
+            Some(Ok(answer)) => Ok(answer),
+            None => Ok(None),
+        }
+    }
+
+    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
+    ///
+    /// An edit that cancels the job gives `ContentModified`, so the client asks again.
+    pub(super) async fn cursor_job<T: Send + 'static>(
+        &self,
+        params: &TextDocumentPositionParams,
+        feature: fn(&FeatureToggles) -> bool,
+        request: &'static str,
+        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Send + 'static,
+    ) -> Result<Option<T>> {
+        if !feature(&self.settings.read().features) {
+            return Ok(None);
+        }
+        let Some(input) = self.document_input(&params.text_document.uri) else {
+            return Ok(None);
+        };
+        let Some(SessionSnapshot { db, python_config }) = self.hydra_snapshot(input, request)
+        else {
+            return Ok(None);
+        };
+        let cursor = Cursor {
+            input,
+            position: params.position,
         };
 
-        let received =
-            spawn_on_pool(&self.latency_pool, db, move |db| lookup(db, python_config)).await;
-        // A dropped sender (e.g. pool shutdown) counts as cancellation: the
-        // request is stale.
+        let received = spawn_on_pool(&self.latency_pool, db, move |db| {
+            job(db, python_config, cursor)
+        })
+        .await;
+        // A dropped sender (the pool is not built, or has shut down) counts as
+        // cancellation: the request is stale.
         match PoolOutcome::from_received(received) {
-            PoolOutcome::Completed(result) => result,
-            PoolOutcome::Cancelled => Err(LookupError::Superseded),
+            PoolOutcome::Completed(answer) => Ok(Some(answer)),
+            PoolOutcome::Cancelled => Err(content_modified_error()),
             PoolOutcome::Panicked(msg) => {
-                tracing::error!(%msg, kind, "lookup panicked");
-                Err(LookupError::Panicked(msg))
+                tracing::error!(%msg, request, "cursor request panicked");
+                self.outbox
+                    .log(MessageType::WARNING, format!("{request} panicked: {msg}"));
+                Ok(None)
             }
         }
     }
 
-    /// Log a failed `spawn_definition_lookup` for hover, signature help or
-    /// go-to-definition, which then return no result.
-    pub(super) fn log_lookup_failure(&self, err: &LookupError, context: Option<&str>) {
+    /// Log a target that did not resolve for hover, signature help or go to
+    /// definition, which then return no result.
+    fn log_resolve_failure(&self, err: &ResolveError, context: Option<&str>) {
         match (err, context) {
-            (LookupError::Resolve(ResolveError::InvalidFormat(_)), _) => {
-                self.outbox.log(MessageType::ERROR, err)
-            }
+            (ResolveError::InvalidFormat(_), _) => self.outbox.log(MessageType::ERROR, err),
             (_, Some(context)) => self
                 .outbox
                 .log(MessageType::WARNING, format!("{context}: {err}")),
@@ -142,41 +120,47 @@ impl HydraLspBackend {
 }
 
 /// A Hydra document and a cursor position in it.
+#[derive(Clone, Copy)]
 pub(super) struct Cursor {
-    parsed: ParsedYaml,
-    position: Position,
+    pub(super) input: DocumentInput,
+    pub(super) position: Position,
 }
 
-impl Cursor {
-    /// What `find` takes from the document at the cursor. `None` when the
-    /// document did not parse or `find` finds nothing.
-    pub(super) fn find<'a, T>(
-        &'a self,
-        find: impl FnOnce(&'a ParsedContent, Position) -> Option<T>,
-    ) -> Option<T> {
-        find(self.parsed.result().ok()?, self.position)
-    }
+/// Resolve `target_value`, and return what `project` takes from the
+/// definition.
+pub(super) fn definition<T>(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    target_value: &str,
+    project: impl FnOnce(&ResolvedDefinition) -> T,
+) -> std::result::Result<T, ResolveError> {
+    let start = Instant::now();
+    let target = TargetString::new(db, target_value.to_owned());
+    let cached = resolved_definition(db, python_config, target);
+    let result = cached.get().map(project).map_err(Clone::clone);
+    tracing::debug!(
+        elapsed_us = start.elapsed().as_micros() as u64,
+        target = target_value,
+        ok = result.is_ok(),
+        "definition lookup"
+    );
+    result
 }
 
-/// Why `spawn_definition_lookup` returned no definition.
-#[derive(Debug)]
-pub(super) enum LookupError {
-    /// The target itself did not resolve.
-    Resolve(ResolveError),
-    /// `initialize` has not built the session yet.
-    NotInitialized,
-    /// A newer edit cancelled the lookup.
-    Superseded,
-    Panicked(String),
-}
-
-impl std::fmt::Display for LookupError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Resolve(err) => err.fmt(f),
-            Self::NotInitialized => f.write_str("session not initialized"),
-            Self::Superseded => f.write_str("lookup superseded by a newer edit"),
-            Self::Panicked(msg) => write!(f, "lookup panicked: {msg}"),
-        }
-    }
+/// The file to open for the module named `module`, or `None` when there is no
+/// such module.
+pub(super) fn module_file(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    module: &str,
+) -> Option<SystemPathBuf> {
+    let start = Instant::now();
+    let file = module_file_for_config(db, python_config, module);
+    tracing::debug!(
+        elapsed_us = start.elapsed().as_micros() as u64,
+        module,
+        found = file.is_some(),
+        "module lookup"
+    );
+    file.and_then(|file| path_to_open(db, file))
 }

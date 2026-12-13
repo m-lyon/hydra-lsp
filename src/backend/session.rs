@@ -9,7 +9,7 @@ use tower_lsp::lsp_types::Url;
 use super::HydraLspBackend;
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
-use crate::yaml::document::{self, DocumentInput, ParsedYaml};
+use crate::yaml::document::{self, DocumentInput};
 
 /// Initialized analysis state owned by `HydraLspBackend`.
 ///
@@ -160,31 +160,20 @@ impl HydraLspBackend {
         .unwrap_or_default()
     }
 
-    /// Look up the cached `parsed_yaml` result for a URI, but only if the
-    /// document is a Hydra file.
-    ///
-    /// Checks the cheap `is_hydra_file` salsa query first; if the document
-    /// is not a Hydra file we skip the YAML parse entirely. Returns `None` when:
-    /// - The URI has no `DocumentInput` (notification not yet seen).
-    /// - The session is not initialized.
-    /// - The document is not a Hydra file.
-    ///
-    /// On the warm path for a Hydra file, both salsa calls are O(1) cache
-    /// hits. Used by every per-keystroke handler so a hover/etc. on an
-    /// already-parsed document does no YAML re-parsing.
-    pub(super) fn cached_parsed_yaml(
+    /// A snapshot for a request on `input`, or `None` when the document is
+    /// not a Hydra file or the session is not built yet. `context` names the
+    /// request in the no-session warning.
+    pub(super) fn hydra_snapshot(
         &self,
-        uri: &Url,
+        input: DocumentInput,
         context: &'static str,
-    ) -> Option<ParsedYaml> {
-        let input = self.document_input(uri)?;
+    ) -> Option<SessionSnapshot> {
         self.with_session(context, |s| {
             let db = s.db.lock();
-            if document::is_hydra_file(&*db, input) {
-                Some(document::parsed_yaml(&*db, input))
-            } else {
-                None
-            }
+            document::is_hydra_file(&*db, input).then(|| SessionSnapshot {
+                db: db.clone(),
+                python_config: s.python_config,
+            })
         })
         .flatten()
     }

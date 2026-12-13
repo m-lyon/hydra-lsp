@@ -2,9 +2,11 @@ use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::{GotoDefinitionParams, GotoDefinitionResponse, MessageType, Url};
 
-use super::lookup::LookupError;
+use super::lookup::{definition, module_file};
 use crate::backend::HydraLspBackend;
+use crate::database::HydraDatabase;
 use crate::ide::goto_definition::{definition_location, definition_response};
+use crate::python::environment::PythonConfig;
 use crate::python::model::SourceRange;
 
 impl HydraLspBackend {
@@ -12,56 +14,37 @@ impl HydraLspBackend {
         &self,
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
-        let Some(cursor) = self.cursor(
-            &params.text_document_position_params,
-            |f| f.goto_definition,
-            "goto_definition",
-        ) else {
+        let location = self
+            .cursor_lookup(
+                &params.text_document_position_params,
+                |f| f.goto_definition,
+                "goto_definition",
+                None,
+                |db, python_config, content, position| {
+                    let Some(object) = content
+                        .target_at_position(position)
+                        .filter(|object| !object.has_missing_target())
+                    else {
+                        return Ok(None);
+                    };
+                    if let Some(prefix) = object.target_prefix_at(position.character)
+                        && let Some(location) = segment_location(db, python_config, prefix)
+                    {
+                        return Ok(Some(location));
+                    }
+                    let (file_path, ranges) =
+                        definition(db, python_config, &object.target.value, |def| {
+                            definition_location(db, def, Some(object))
+                        })?;
+                    if file_path.is_none() {
+                        tracing::debug!("goto_definition: the definition has no file to open");
+                    }
+                    Ok(file_path.map(|path| (path, ranges)))
+                },
+            )
+            .await?;
+        let Some((file_path, ranges)) = location else {
             return Ok(None);
-        };
-        let Some((target_info, segment_prefix)) = cursor.find(|content, position| {
-            let object = content
-                .target_at_position(position)
-                .filter(|object| !object.has_missing_target())?;
-            let prefix = object
-                .target_prefix_at(position.character)
-                .map(str::to_owned);
-            Some((object, prefix))
-        }) else {
-            return Ok(None);
-        };
-
-        let segment_location = match segment_prefix {
-            Some(prefix) => match self.segment_location(prefix).await {
-                Ok(location) => location,
-                Err(e) => {
-                    self.log_lookup_failure(&e, None);
-                    return Ok(None);
-                }
-            },
-            None => None,
-        };
-
-        let (file_path, ranges) = if let Some(location) = segment_location {
-            location
-        } else {
-            let narrow_against = target_info.clone();
-            let extract_result = self
-                .spawn_definition_lookup(target_info.target.value.clone(), move |db, def| {
-                    definition_location(db, def, Some(&narrow_against))
-                })
-                .await;
-            match extract_result {
-                Ok((Some(file_path), ranges)) => (file_path, ranges),
-                Ok((None, _)) => {
-                    tracing::debug!("goto_definition: the definition has no file to open");
-                    return Ok(None);
-                }
-                Err(e) => {
-                    self.log_lookup_failure(&e, None);
-                    return Ok(None);
-                }
-            }
         };
 
         let Ok(target_uri) = Url::from_file_path(file_path.as_std_path()) else {
@@ -73,35 +56,28 @@ impl HydraLspBackend {
         };
         Ok(Some(definition_response(&target_uri, ranges)))
     }
+}
 
-    /// The module, or else the definition, that `prefix` (a `_target_` cut
-    /// before its last segment) names. `Ok(None)` falls back to the full
-    /// target; an error means the request should give up.
-    async fn segment_location(
-        &self,
-        prefix: String,
-    ) -> std::result::Result<Option<(SystemPathBuf, Vec<SourceRange>)>, LookupError> {
-        if let Some(module_file) = self.spawn_module_lookup(prefix.clone()).await? {
-            tracing::debug!(path = %module_file, "goto_definition: resolved module segment");
-            return Ok(Some((module_file, vec![SourceRange::default()])));
-        }
-
-        // A definition always lives in a module, so a single segment cannot be
-        // one. Resolve failures are not logged: the prefix is a guess, and the
-        // full-target lookup reports real problems.
-        if !prefix.contains('.') {
-            return Ok(None);
-        }
-        let location = self
-            .spawn_definition_lookup(prefix, |db, def| definition_location(db, def, None))
-            .await;
-        match location {
-            Ok((Some(file), ranges)) => {
-                tracing::debug!(path = %file, "goto_definition: resolved definition segment");
-                Ok(Some((file, ranges)))
-            }
-            Ok((None, _)) | Err(LookupError::Resolve(_)) => Ok(None),
-            Err(err) => Err(err),
-        }
+/// The module, or else the definition, that `prefix` (a `_target_` cut before
+/// its last segment) names. `None` falls back to the full target.
+fn segment_location(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    prefix: &str,
+) -> Option<(SystemPathBuf, Vec<SourceRange>)> {
+    if let Some(module_file) = module_file(db, python_config, prefix) {
+        tracing::debug!(path = %module_file, "goto_definition: resolved module segment");
+        return Some((module_file, vec![SourceRange::default()]));
     }
+
+    if !prefix.contains('.') {
+        return None;
+    }
+    let (file, ranges) = definition(db, python_config, prefix, |def| {
+        definition_location(db, def, None)
+    })
+    .ok()?;
+    let file = file?;
+    tracing::debug!(path = %file, "goto_definition: resolved definition segment");
+    Some((file, ranges))
 }
