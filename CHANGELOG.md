@@ -17,7 +17,6 @@
 - Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.
 - Fix: `staticmethod`, `classmethod`, `overload` and `type_check_only` are now recognised however they are bound, such as `import builtins as b`, `from typing import overload as ov`, `sm = staticmethod` or an import from a module that re-exports them.
 - Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
-- Fix: In an editor that relies on pushed diagnostics, computing a document's diagnostics after an edit no longer blocks hover, completion and other requests. The first argument type checks for a target could hold them up for over a second.
 
 ## [0.8.0]
 

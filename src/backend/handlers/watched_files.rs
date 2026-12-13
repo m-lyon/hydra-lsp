@@ -137,7 +137,6 @@ impl HydraLspBackend {
                     .collect()
             })
             .unwrap_or_default();
-        // Concurrently, so the refresh can fill the worker pool.
         futures::future::join_all(
             hydra_uris
                 .iter()

@@ -210,8 +210,7 @@ impl HydraLspBackend {
 /// hands off one job at a time to one pool, so the number of pool jobs running
 /// at once is capped by the number of handlers tower-lsp will run at once. The
 /// push refresh after a watched file changes is the exception, and only for the
-/// worker pool. That is what
-/// [`MAX_NUM_THREADS`] clamps the setting to.
+/// worker pool. That is what [`MAX_NUM_THREADS`] clamps the setting to.
 ///
 /// The *shape* of the default is fixed rather than derived from the core count,
 /// because neither pool's useful width scales with cores:
@@ -361,9 +360,9 @@ const DEFAULT_NUM_THREADS: usize = DEFAULT_POOL_THREADS + RUNTIME_THREADS;
 /// does real work hands one job at a time to a rayon pool and awaits it, so
 /// in-flight pool jobs do not exceed in-flight handlers. The one exception is
 /// the push refresh after a watched file changes, which hands the worker pool a
-/// job per open document. tower-lsp's own
-/// default is 4, which is below the 5 pool threads [`pool_sizes`] hands out by
-/// default — leaving it there would make part of that sizing unreachable.
+/// job per open document. tower-lsp's own default is 4, which is below the 5 pool
+/// threads [`pool_sizes`] hands out by default — leaving it there would make part
+/// of that sizing unreachable.
 ///
 /// Eight covers the five default pool threads plus a couple of notification
 /// handlers (`did_change`, `did_open`, `did_save`) running alongside them. It is

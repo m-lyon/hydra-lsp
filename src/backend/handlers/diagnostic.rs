@@ -101,10 +101,6 @@ impl HydraLspBackend {
         }
     }
 
-    /// Clear any diagnostics previously published for `uri`.
-    ///
-    /// Starts a new push round first, so a push still in flight for `uri` cannot
-    /// publish over the clear.
     fn clear_diagnostics(&self, uri: &Url) {
         self.start_push_round(uri);
         self.outbox
@@ -161,16 +157,11 @@ impl HydraLspBackend {
 
     /// Publish diagnostics for a document (push fallback for non-pull clients).
     ///
-    /// Computes on the worker pool, as pull does. Publishes only while its push
-    /// round is the latest, and retries a cancelled round that still is,
-    /// because a push client cannot re-request it.
+    /// Computes on the worker pool. Publishes only while its push round is the latest,
+    /// and retries a cancelled round.
     async fn publish_diagnostics_for_document(&self, uri: &Url) {
-        // Start the round before the first await: callers have just written the
-        // input, and a later edit must find this round already started.
         let round = self.start_push_round(uri);
 
-        // Callers (`did_open`, `did_change`) always create the input first, so a
-        // missing entry is a programmer error rather than a runtime concern.
         let Some(input) = self.document_input(uri) else {
             debug_assert!(
                 false,
@@ -181,7 +172,6 @@ impl HydraLspBackend {
             tracing::warn!(%uri, "no DocumentInput for diagnostics; skipping");
             return;
         };
-        // An unbuilt pool resolves every job as cancelled, which would retry forever.
         if self.worker_pool.get().is_none() {
             return;
         }
@@ -236,9 +226,6 @@ impl HydraLspBackend {
 }
 
 /// The LSP `ServerCancelled` error for a superseded pull-diagnostic round.
-///
-/// `retrigger_request: true` asks the client to re-pull, which replaces any
-/// server-side retry loop with demand-driven retry.
 fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
     tower_lsp::jsonrpc::Error {
         code: tower_lsp::jsonrpc::ErrorCode::ServerError(-32802), // LSP ServerCancelled

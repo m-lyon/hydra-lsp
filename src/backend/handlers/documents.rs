@@ -20,7 +20,6 @@ impl HydraLspBackend {
         let uri = params.text_document.uri;
         let version = params.text_document.version;
 
-        // Full sync: take the first change which is the entire document
         let Some(change) = params.content_changes.into_iter().next() else {
             return;
         };
