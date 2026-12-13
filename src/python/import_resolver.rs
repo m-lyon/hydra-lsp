@@ -8,8 +8,8 @@ use ruff_db::files::File;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
-use rustc_hash::FxHashSet;
 use ruff_text_size::Ranged;
+use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
 use std::path::{Component, Path};
 use ty_module_resolver::{
@@ -177,7 +177,9 @@ impl<'db> ImportResolver<'db> {
                 let range = match import {
                     Import::From(_, alias) | Import::Module(alias) => alias.range(),
                 };
-                !guards.iter().any(|guard| guard.range().contains_range(range))
+                !guards
+                    .iter()
+                    .any(|guard| guard.range().contains_range(range))
             })
             .map(|import| match import {
                 Import::From(import_from, alias) => ImportInfo::FromImport {
