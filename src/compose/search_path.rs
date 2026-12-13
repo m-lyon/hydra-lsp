@@ -1,13 +1,13 @@
 //! The config search path: the ordered roots Hydra looks for configs in, and the lookup of
 //! a config or a config group in them.
 
-use ruff_db::files::{File, FileError, system_path_to_file};
+use ruff_db::files::{FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
+use super::source::{ConfigDocument, OpenDocuments};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 use crate::yaml::ConfigNode;
-use crate::yaml::document::{DocumentInput, ParsedYaml, parsed_yaml, parsed_yaml_file};
 
 const CONFIG_EXTENSION: &str = ".yaml";
 
@@ -163,43 +163,6 @@ pub struct ConfigFile {
     pub document: ConfigDocument,
 }
 
-/// The text of a config: an open editor buffer, or a file on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigDocument {
-    Open(DocumentInput),
-    Disk(File),
-}
-
-impl ConfigDocument {
-    pub fn parsed(self, db: &dyn ruff_db::Db) -> ParsedYaml {
-        match self {
-            Self::Open(input) => parsed_yaml(db, input),
-            Self::Disk(file) => parsed_yaml_file(db, file),
-        }
-    }
-}
-
-/// The documents that are open in the editor, by path. An open document is read in place of
-/// the file on disk.
-pub trait OpenDocuments {
-    fn open_document(&self, path: &SystemPath) -> Option<DocumentInput>;
-}
-
-/// No document is open: every config is read from disk.
-pub struct NoOpenDocuments;
-
-impl OpenDocuments for NoOpenDocuments {
-    fn open_document(&self, _path: &SystemPath) -> Option<DocumentInput> {
-        None
-    }
-}
-
-impl<F: Fn(&SystemPath) -> Option<DocumentInput>> OpenDocuments for F {
-    fn open_document(&self, path: &SystemPath) -> Option<DocumentInput> {
-        self(path)
-    }
-}
-
 impl ResolvedSearchPath {
     /// A search path of directories, which must be absolute.
     pub fn from_directories(directories: impl IntoIterator<Item = SystemPathBuf>) -> Self {
@@ -290,52 +253,14 @@ impl ResolvedSearchPath {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use std::path::Path;
-
-    use ruff_db::system::SystemPathBuf;
-
-    use super::ResolvedSearchPath;
-    use crate::python::test_support::{canonicalize, system_path, write_file};
-
-    /// A temporary directory to write config roots in.
-    pub(crate) struct Fixture {
-        _tmp: tempfile::TempDir,
-        pub(crate) root: std::path::PathBuf,
-    }
-
-    impl Fixture {
-        pub(crate) fn new() -> Self {
-            let tmp = tempfile::TempDir::new().expect("tempdir");
-            let root = canonicalize(tmp.path());
-            Self { _tmp: tmp, root }
-        }
-
-        /// Write `contents` at `path`, relative to the fixture.
-        pub(crate) fn write(&self, path: &str, contents: &str) -> SystemPathBuf {
-            let path = self.root.join(Path::new(path));
-            write_file(&path, contents);
-            system_path(&path)
-        }
-
-        pub(crate) fn path(&self, path: &str) -> SystemPathBuf {
-            system_path(&self.root.join(Path::new(path)))
-        }
-
-        /// A search path of the directories `roots`, relative to the fixture.
-        pub(crate) fn search_path(&self, roots: &[&str]) -> ResolvedSearchPath {
-            ResolvedSearchPath::from_directories(roots.iter().map(|root| self.path(root)))
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use ruff_db::files::File;
 
-    use super::test_support::Fixture;
     use super::*;
+    use crate::compose::source::NoOpenDocuments;
+    use crate::compose::test_support::Fixture;
     use crate::python::test_support::test_db;
+    use crate::yaml::document::DocumentInput;
     use crate::yaml::parse;
 
     fn tree(content: &str) -> ConfigNode {
