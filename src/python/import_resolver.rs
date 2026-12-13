@@ -9,6 +9,7 @@ use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{self as ast, Expr, PythonVersion, Stmt, visitor::Visitor};
 use rustc_hash::FxHashSet;
+use ruff_text_size::Ranged;
 use std::cell::OnceCell;
 use std::path::{Component, Path};
 use ty_module_resolver::{
@@ -158,29 +159,41 @@ impl<'db> ImportResolver<'db> {
         dunder_all_finder.names
     }
 
-    /// The import through which `file` binds `symbol_name` at runtime. An
-    /// import under a branch ruled out for the program's version or platform
-    /// is skipped, so a compatibility shim follows the branch that applies.
-    fn find_import_for_symbol(&self, file: File, symbol_name: &str) -> Option<ImportInfo> {
+    /// The imports through which `file` binds `symbol_name` at runtime, in
+    /// source order. An import under a branch ruled out for the program's
+    /// version or platform is skipped, so a compatibility shim follows the
+    /// branch that applies. ty does not see an aliased `TYPE_CHECKING` guard
+    /// such as `if TC:`, so imports under one are dropped here.
+    fn find_imports_for_symbol(&self, file: File, symbol_name: &str) -> Vec<ImportInfo> {
         let definitions = FileDefinitions::new(self.db, file, self.environment);
-        let import = definitions
-            .runtime_imports(symbol_name)
+        let imports = definitions.runtime_imports(symbol_name);
+        if imports.is_empty() {
+            return Vec::new();
+        }
+        let guards = type_checking_blocks(definitions.parsed().suite());
+        imports
             .into_iter()
-            .next()?;
-        Some(match import {
-            Import::From(import_from, alias) => ImportInfo::FromImport {
-                module: from_module(import_from),
-                name: alias.name.to_string(),
-                level: import_from.level,
-            },
-            // `import a.b` binds `a`, to the top-level module.
-            Import::Module(alias) => ImportInfo::Import {
-                module: match alias.asname {
-                    Some(_) => alias.name.to_string(),
-                    None => symbol_name.to_string(),
+            .filter(|import| {
+                let range = match import {
+                    Import::From(_, alias) | Import::Module(alias) => alias.range(),
+                };
+                !guards.iter().any(|guard| guard.range().contains_range(range))
+            })
+            .map(|import| match import {
+                Import::From(import_from, alias) => ImportInfo::FromImport {
+                    module: from_module(import_from),
+                    name: alias.name.to_string(),
+                    level: import_from.level,
                 },
-            },
-        })
+                // `import a.b` binds `a`, to the top-level module.
+                Import::Module(alias) => ImportInfo::Import {
+                    module: match alias.asname {
+                        Some(_) => alias.name.to_string(),
+                        None => symbol_name.to_string(),
+                    },
+                },
+            })
+            .collect()
     }
 
     /// Whether a module defines `__getattr__` at module level (PEP 562).
@@ -201,39 +214,9 @@ impl<'db> ImportResolver<'db> {
         symbol_name: &str,
     ) -> Option<ImportInfo> {
         let parsed = self.parsed(file);
-        let aliases = OnceCell::new();
-        let aliases = || aliases.get_or_init(|| collect_typing_aliases(parsed.suite()));
-        for stmt in parsed.suite() {
-            let Stmt::If(if_stmt) = stmt else { continue };
-            let is_guard = match if_stmt.test.as_ref() {
-                // The bare name form is deliberately loose and accepts any
-                // name spelled `TYPE_CHECKING`, without checking where it came
-                // from, since that spelling carries typing semantics by
-                // convention.
-                Expr::Name(name) => {
-                    name.id.as_str() == "TYPE_CHECKING"
-                        || aliases().type_checking.contains(name.id.as_str())
-                }
-                // The base must be a name the module bound to `typing`, so an
-                // unrelated `settings.TYPE_CHECKING` flag is not mistaken for
-                // `typing.TYPE_CHECKING`.
-                Expr::Attribute(attr) => {
-                    attr.attr.as_str() == "TYPE_CHECKING"
-                        && matches!(
-                            attr.value.as_ref(),
-                            Expr::Name(base) if aliases().modules.contains(base.id.as_str())
-                        )
-                }
-                _ => false,
-            };
-            if !is_guard {
-                continue;
-            }
-            if let Some(import) = find_import(&if_stmt.body, symbol_name) {
-                return Some(import);
-            }
-        }
-        None
+        type_checking_blocks(parsed.suite())
+            .into_iter()
+            .find_map(|if_stmt| find_import(&if_stmt.body, symbol_name))
     }
 
     /// The star imports through which `file` may bind `symbol_name`, as
@@ -331,8 +314,12 @@ impl<'db> ImportResolver<'db> {
         }
 
         // Look for an explicit import of this symbol
-        if let Some(ref import_info) = self.find_import_for_symbol(starting_file, symbol_name) {
-            return self.follow_import(walk, starting_file, import_info);
+        // An import that cannot be followed, such as an optional dependency
+        // under `try:`, gives way to the next one, then to the fallbacks below.
+        for import_info in self.find_imports_for_symbol(starting_file, symbol_name) {
+            if let Some(result) = self.follow_import(walk, starting_file, &import_info) {
+                return Some(result);
+            }
         }
 
         // Lazy-export fallback: a package can expose a name through a statically
@@ -396,6 +383,37 @@ impl<'db> ImportResolver<'db> {
             }
         }
     }
+}
+
+/// The module-level `if TYPE_CHECKING:` (or `if typing.TYPE_CHECKING:`)
+/// statements in `suite`.
+fn type_checking_blocks(suite: &[Stmt]) -> Vec<&ast::StmtIf> {
+    let aliases = OnceCell::new();
+    let aliases = || aliases.get_or_init(|| collect_typing_aliases(suite));
+    suite
+        .iter()
+        .filter_map(Stmt::as_if_stmt)
+        .filter(|if_stmt| match if_stmt.test.as_ref() {
+            // The bare name form is deliberately loose and accepts any name
+            // spelled `TYPE_CHECKING`, without checking where it came from,
+            // since that spelling carries typing semantics by convention.
+            Expr::Name(name) => {
+                name.id.as_str() == "TYPE_CHECKING"
+                    || aliases().type_checking.contains(name.id.as_str())
+            }
+            // The base must be a name the module bound to `typing`, so an
+            // unrelated `settings.TYPE_CHECKING` flag is not mistaken for
+            // `typing.TYPE_CHECKING`.
+            Expr::Attribute(attr) => {
+                attr.attr.as_str() == "TYPE_CHECKING"
+                    && matches!(
+                        attr.value.as_ref(),
+                        Expr::Name(base) if aliases().modules.contains(base.id.as_str())
+                    )
+            }
+            _ => false,
+        })
+        .collect()
 }
 
 /// Visitor to find __all__ definition
@@ -980,6 +998,31 @@ mod tests {
 
         assert!(file_path.ends_with("_implementation.py"));
         assert_eq!(symbol_name, "ExportedClass");
+    }
+
+    /// An import that cannot be followed gives way to a later one.
+    #[test]
+    fn test_unfollowable_import_falls_through_to_the_next_one() {
+        let (_temp, root) = lazy_export_fixture(
+            "try:\n    from ._speedups import ExportedClass\n\
+             except ImportError:\n    from ._implementation import ExportedClass\n",
+            "ExportedClass",
+        );
+        let (file_path, _) = resolve_lazy_export(&root, "ExportedClass")
+            .expect("the fallback import should resolve");
+        assert!(file_path.ends_with("_implementation.py"));
+    }
+
+    /// An import under an aliased `TYPE_CHECKING` guard is type-only, so it is
+    /// not followed without `__getattr__` and `__all__`.
+    #[test]
+    fn test_aliased_type_checking_import_is_not_a_runtime_import() {
+        let (_temp, root) = lazy_export_fixture(
+            "from typing import TYPE_CHECKING as TC\n\
+             if TC:\n    from ._implementation import ExportedClass\n",
+            "ExportedClass",
+        );
+        assert!(resolve_lazy_export(&root, "ExportedClass").is_none());
     }
 
     /// Write `pkg/__init__.py` as `init`, with `win.py` and `posix.py` each
