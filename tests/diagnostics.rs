@@ -3,6 +3,7 @@ mod common;
 use std::fs;
 use std::time::Duration;
 
+use tower_lsp::jsonrpc;
 use tower_lsp::lsp_types::notification::DidChangeWatchedFiles;
 use tower_lsp::lsp_types::*;
 
@@ -1556,6 +1557,59 @@ async fn test_invalid_argument_types() {
             "8:13-18 invalid-argument-type: Invalid value for 'optimizer' of 'train': expected 'Literal[\"adam\", \"sgd\"]', found 'Literal[\"adamw\"]'",
             "13:4-31 invalid-argument-type: Invalid value for 'factory' of 'build': expected '() -> Encoder', found 'partial[(*, x: float = 1) -> Point]'",
         ]
+    );
+}
+
+/// Push diagnostics run on the worker pool, so a hover sent while the first
+/// argument type checks for a cold target are still running is answered before
+/// those diagnostics are published.
+#[tokio::test]
+async fn test_push_diagnostics_do_not_block_hover() {
+    let mut ctx = TestContext::new(TestWorkspace::Types);
+    ctx.initialize().await;
+    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    ctx.open_document("config.yaml", content).await;
+
+    let hover_id = ctx.request_id;
+    ctx.request_id += 1;
+    let hover = jsonrpc::Request::build(<request::HoverRequest as request::Request>::METHOD)
+        .id(hover_id)
+        .params(
+            serde_json::to_value(HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: ctx.doc_uri("config.yaml"),
+                    },
+                    position: Position::new(2, 14),
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+            })
+            .unwrap(),
+        )
+        .finish();
+    ctx.send(&hover).await;
+
+    let is_publish = |m: &serde_json::Value| m["method"] == "textDocument/publishDiagnostics";
+    let seen = ctx
+        .recv_until(|m| m["id"] == hover_id || is_publish(m))
+        .await;
+    let last = seen.last().unwrap();
+    assert!(
+        !is_publish(last),
+        "diagnostics were published before the hover was answered"
+    );
+    assert!(
+        !last["result"].is_null(),
+        "expected a hover result, got: {last}"
+    );
+
+    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    assert!(
+        dp.diagnostics
+            .iter()
+            .any(|d| extract_code(d) == "invalid-argument-type"),
+        "got: {:?}",
+        dp.diagnostics
     );
 }
 

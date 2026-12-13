@@ -6,7 +6,7 @@ Read this before changing any thread count, the concurrency level, or where a re
 
 ## The shape
 
-Three layers, often confused with each other. They are separate limits and only the third is about threads.
+Three layers, often confused with each other, plus the outbox. The layers are separate limits, and only the third is about threads.
 
 ```text
   stdin ──> tower-lsp decodes, builds a handler future per message
@@ -49,20 +49,23 @@ Total OS threads at rest: 1 runtime + up to 5 rayon + however many tokio's block
 
 So extra tokio worker threads have nothing to run. `#[tokio::main]` (one worker per core) and `worker_threads(2)` were both tried, and both only added threads that sat idle. The outbox does not change that: it is parked on an empty channel almost all the time.
 
-**The consequence that matters.** Handlers are concurrent but not parallel. Anything that blocks without awaiting — above all taking `Session::db`, a `parking_lot::Mutex` — stalls stdin, stdout, and all other in-flight requests
-until it returns. Tokio cannot steal past a blocked `parking_lot` lock, and here there is no other thread to steal to anyway. This is why work belongs on the pools.
+**The consequence that matters.** Handlers are concurrent but not parallel. Anything that blocks without awaiting — above all taking `Session::db`, a `parking_lot::Mutex` — stalls stdin, stdout, and all other in-flight requests until it returns. Tokio cannot steal past a blocked `parking_lot` lock, and here there is no other thread to steal to anyway. This is why work belongs on the pools.
 
-The outbox shares that fate — it cannot run while the thread is blocked either, so messages queued during a long `compute_diagnostics` go out in a burst afterwards. What it buys is that *sending* is not part of the stall: handing a message over is a channel push that returns immediately, where awaiting `Client` directly would add the client's read speed to the time the lock is held.
+The outbox shares that fate — it cannot run while the thread is blocked either, so messages queued during a long stretch under the lock go out in a burst afterwards. What it buys is that *sending* is not part of the stall: handing a message over is a channel push that returns immediately, where awaiting `Client` directly would add the client's read speed to the time the lock is held.
 
 ## Why the concurrency level is set explicitly
 
-tower-lsp defaults `concurrency_level` to 4. Every handler that does real work hands exactly one job to one pool, so:
+tower-lsp defaults `concurrency_level` to 4. Every handler that does real work hands one job at a time to one pool, so:
 
 > in-flight pool jobs ≤ in-flight handlers
+
+The one exception is the push refresh after a watched Python file changes, which hands one job per open Hydra document to the worker pool at once. It breaks the bound, but in the harmless direction: one handler can fill the worker pool.
 
 At the default of 4, with 5 pool threads, part of the pool sizing is unreachable and `numThreads` above 4 does nothing at all: the queue that fills under load is tower-lsp's admission gate, not rayon's.
 
 8 covers the 5 default pool threads plus a couple of notification handlers (`did_change`, `did_open`, `did_save`) alongside them. It is not a thread count; these are futures on the one runtime thread, so raising it costs memory for pending futures and nothing else.
+
+For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published, so they count against it like any request that waits on a pool. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
 
 Note it limits handlers *started*, not messages *read*. tower-lsp builds each handler future as it decodes and queues it 100 deep, so stdin keeps draining well past 8.
 
@@ -70,27 +73,26 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 
 | Handler | Where the work happens |
 | --- | --- |
-| `hover` | `spawn_definition_lookup` → **latency pool** |
-| `signature_help` | `spawn_definition_lookup` → **latency pool** |
-| `goto_definition` | `spawn_definition_lookup` → **latency pool** |
+| `hover` | `cursor_lookup` → snapshot → **latency pool** |
+| `signature_help` | `cursor_lookup` → snapshot → **latency pool** |
+| `goto_definition` | `cursor_lookup` → snapshot → **latency pool** |
+| `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `diagnostic` (pull) | snapshot → **worker pool** |
-| `completion` | **inline**, but mostly stubbed — see gaps |
-| `did_change` | **inline**: input update, then `is_hydra_file` under the lock |
-| `publish_diagnostics_if_needed` | **inline** via `compute_diagnostics` — deliberate, see below |
+| `did_open`, `did_change` | **inline**: input update, then `is_hydra_file` under the lock; then push diagnostics, if the client uses push |
+| push diagnostics (`publish_diagnostics_if_needed`) | snapshot → **worker pool**, in rounds — see below |
 
-`spawn_definition_lookup` is the only latency-pool call site besides semantic tokens. Pull `diagnostic` is the only worker-pool call site.
+`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
-## Three structural facts worth internalising
+## Structural facts worth internalising
 
 **The db mutex is the real serializer.** `Session::db` is a single `parking_lot::Mutex`. Pools give you parallelism only for the stretch of a job that is not holding it. Adding threads does not help work that is queued on the lock.
 
 **The pools isolate threads, not work.** Both pools reach `python::definition::resolved_definition`. When two requests want the same key, salsa blocks one until the other finishes, regardless of which pool they came from. Separating the pools stops a diagnostics burst from occupying every thread and leaving a hover waiting; it does not stop them contending on shared queries.
 
-**Salsa cancellation is coarse.** A write bumps the revision and in-flight queries unwind with `salsa::Cancelled`. `spawn_on_pool` catches that and reports `PoolOutcome::Cancelled`; handlers turn it into
-`ContentModified` (or `ServerCancelled` with `retrigger_request` for pull diagnostics) so the client re-asks. During fast typing the pools are therefore bursty — a lot of started-and-abandoned work.
+**Salsa cancellation is coarse.** A write bumps the revision and in-flight queries unwind with `salsa::Cancelled`. `spawn_on_pool` catches that and reports `PoolOutcome::Cancelled`; handlers turn it into `ContentModified` (or `ServerCancelled` with `retrigger_request` for pull diagnostics) so the client re-asks. During fast typing the pools are therefore bursty — a lot of started-and-abandoned work.
 
 **A dropped request cancels its own job.** On `$/cancelRequest` tower-lsp drops the handler future, and with it the `PoolJob` that `spawn_on_pool` returned. Dropping the job cancels the salsa `CancellationToken` of the snapshot the job queries through, so the job unwinds at its next cancellation check instead of holding a pool thread to the end. The job runs inside a single `attach`, because salsa clears the token each time the outermost attached scope exits, and a cancel that lands inside one top-level query call would otherwise be cleared before the next call checks. That reaches only the one snapshot, and needs no revision bump. It adds to revision cancellation rather than replacing it: a write still has to unwind every handle before it can take the database.
 
@@ -135,7 +137,7 @@ Two things this is not:
 
 The reserved CPU is for the runtime thread. It is idle almost all the time, but it is the thread that reads stdin, and if analysis occupies every core it is what gets preempted — the symptom being the editor waiting on a request the server has not read yet. The case that prompted this: a two-CPU CI box ran five analysis threads on two cores with the reader competing against all five.
 
-Floors win over the cap. One CPU leaves a budget of zero, but rayon reads `num_threads(0)` as "one per core", so `split_pool_total` still returns `(1, 1)`. On a one-CPU machine the pools are oversubscribed by design.
+Floors win over the cap. One CPU leaves a budget of zero, but `split_pool_total` still returns `(1, 1)`, because rayon reads `num_threads(0)` as "one per core". On a one-CPU machine the pools are oversubscribed by design.
 
 Reduction is logged: `cpu_limited_default_note` appends the nominal default, the CPU count, and a pointer to `numThreads` — otherwise a quietly halved pool is indistinguishable from a slow server.
 
@@ -154,7 +156,19 @@ The principle: a clamp should reject numbers that are *meaningless*, not numbers
 
 `clamp_num_threads` maps `0` to `None`, and `pool_sizes` matches `Some(0)` as well, so the sentinel is honoured by the sizing functions rather than by their one caller.
 
-Worth stating explicitly because getting it wrong is silent and affects everybody. The VS Code extension sends `0` whenever the user has not set the option (`hydra-lsp-vscode/src/common/settings.ts`), and `package.json` documents `0` as "let the server decide". An earlier version clamped it to `1` instead, which hit the `0..=2 => (1, 1)` floor in `split_pool_total` — so **every default VS Code session ran a 1 + 1 split.**
+Worth stating explicitly because getting it wrong is silent and affects everybody. The VS Code extension sends `0` whenever the user has not set the option (`src/common/settings.ts` in [hydrust-vscode](https://github.com/m-lyon/hydrust-vscode)), and `package.json` documents `0` as "let the server decide". An earlier version clamped it to `1` instead, which hit the `0..=2 => (1, 1)` floor in `split_pool_total` — so **every default VS Code session ran a 1 + 1 split.**
+
+### Cursor requests run as one job on the latency pool
+
+Hover, signature help, go to definition and completion each run as one job: `cursor_job` in `src/backend/handlers/lookup.rs` takes a snapshot and hands the job the document input and the position. The job runs `parsed_yaml`, finds the object under the cursor, and resolves the Python, all on that one snapshot. Go to definition also tries its module and definition prefixes in the same job.
+
+Two things stay on the runtime thread, because both are cheap: the feature toggle, and `is_hydra_file`, which `did_open` and `did_change` have already cached. `hydra_snapshot` checks it under the same lock that takes the snapshot, so a request on a YAML file that is not a Hydra file costs no pool job.
+
+The handlers used to parse and find the object under `db.lock()` on the runtime thread, and only send the Python lookup to the pool. The parse is cached, but signature help and completion fire on the same keystroke as the edit, so they were often the first caller after it. Once a cursor request needs the composed config, finding the object reads and parses other files from disk, which must not block the runtime thread. One snapshot for the whole request also means the cursor position and the Python lookup always see the same text.
+
+An edit that cancels the job gives `ContentModified`, so the client asks again, as semantic tokens does.
+
+Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it will resolve Python once it completes targets and parameters. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
 
 ### `semantic_tokens_full` uses snapshot + pool
 
@@ -166,16 +180,22 @@ The query also reads `target_shape` for each `_target_`, so a target that is not
 
 A request superseded mid-flight returns `ContentModified` rather than `Ok(None)`, because `Ok(None)` would blank the client's highlighting until some later edit happened to produce a clean round.
 
-### `compute_diagnostics` deliberately stays inline
+### Push diagnostics run on the worker pool, in rounds
 
-`compute_diagnostics` holds `db.lock()` across the whole `validate_document` run. That is intentional: with no interleaved `set_text`, the revision cannot move underneath it, so it never observes `salsa::Cancelled`. Moving it to the worker pool would make it cancellable, and the push path has no client-side retrigger to recover with.
+For a client without pull diagnostics, `did_open` and `did_change` publish the document's diagnostics themselves. `publish_diagnostics_for_document` computes them on a snapshot on the worker pool, as pull does, and the handler awaits the job before publishing.
 
-**Do not "fix" this without solving the cancellation story first.** It is the one place that knowingly blocks the runtime thread.
+They used to be computed inline, holding `db.lock()` across the whole run so no write could cancel them. That blocked every other request for as long as the run took, and once argument type checks were added, the first run for a target infers the types of its Python modules: about 0.6 s in a release build with torch installed and about 3.5 s in a debug build, with hover, completion and semantic tokens all waiting behind it.
+
+Moving the run to a pool makes it cancellable, and unlike pull, push has no client-side retrigger to recover with. Two rules handle that:
+
+- **Only the latest round publishes.** `push_rounds` on the backend holds, for each document, the number of the latest push round started for it. Each push starts a new round before its first `.await`, and a clear starts one too. A job publishes only if its round is still the latest when it finishes, so a result computed against an older revision never lands over a newer one, or over a clear. The check and the publish run together on the runtime thread, so no edit can come between them.
+- **A cancelled round that is still the latest retries.** A write cancels every snapshot, not just those for the document it touched, so an edit to one document cancels the push for another. If the round is still the latest, nothing else will publish for that document, so it takes a fresh snapshot and runs again. If a newer round has started, it is dropped, because that round will publish.
+
+A retry normally needs a write first, so it cannot spin. The exception is a panic in a query another thread was computing, which salsa reports to the waiting job as a cancellation. That retry computes the query itself and gets the panic, so it ends after a round or two.
 
 ### Handlers never await the client
 
-Every message out — `window/logMessage`, `publishDiagnostics`, `registerCapability`, `workspace/diagnostic/refresh` — goes onto the outbox queue (`src/backend/outbox.rs`) and is awaited by its drain task instead. There is
-deliberately no `Client` field on `HydraLspBackend`, so a handler cannot go around it.
+Every message out — `window/logMessage`, `publishDiagnostics`, `registerCapability`, `workspace/diagnostic/refresh` — goes onto the outbox queue (`src/backend/outbox.rs`) and is awaited by its drain task instead. There is deliberately no `Client` field on `HydraLspBackend`, so a handler cannot go around it.
 
 This is not a tidiness rule, it is a liveness one. `tower_lsp::Server::serve` aborts the stream feeding stdout the moment stdin reaches end of file, and an aborted stream is never polled again. Its server-to-client queue holds one message, so the *second* notification a handler sends waits for space nobody will free; an outgoing request is worse, because no reply can arrive once the stdin reader has stopped. Either way the handler never finishes, `serve()` never returns, and the process stays alive doing nothing.
 
@@ -204,23 +224,15 @@ The default split must be reachable (enough handler slots to start every pool th
 
 Not enforced but true: raising `numThreads` requires raising `MAX_CONCURRENT_REQUESTS` to match, or the extra threads are unreachable. `MAX_POOL_THREADS` is derived from it so this mostly takes care of itself.
 
-Client-side, `package.json` lists the settable values as an `enum` on `hydrust.numThreads` so the settings UI rejects out-of-range values rather than letting the server silently clamp. **If `MIN_NUM_THREADS` or `MAX_NUM_THREADS` changes, that list, its `enumDescriptions`, and the setting description have to change with it**, along with the evidence string in `hydra-lsp-vscode/src/common/compatTable.ts`.
+Client-side, `package.json` lists the settable values as an `enum` on `hydrust.numThreads` so the settings UI rejects out-of-range values rather than letting the server silently clamp. **If `MIN_NUM_THREADS` or `MAX_NUM_THREADS` changes, that list, its `enumDescriptions`, and the setting description have to change with it**, along with the evidence string in `src/common/compatTable.ts` in [hydrust-vscode](https://github.com/m-lyon/hydrust-vscode).
 
 ## Known gaps
 
-Each of these is a real limitation that is left in place on purpose. Change one only with the reason it exists in hand.
+Limitations left in place on purpose. Change one only with the reason it exists in hand.
 
-**The push path cannot fill the worker pool.** After watched Python files change, `did_change_watched_files` ends in a sequential `for` loop of `publish_diagnostics_if_needed(&uri)`. One document at a time, on the runtime
-thread, via the inline `compute_diagnostics`. If the third worker thread looks idle in profiling, this is why — the pool is only reached from *pull* diagnostics. Fixing it properly means solving the `compute_diagnostics` cancellation question above.
+**Ordering is safe, but only by accident of placement.** `buffer_unordered` polls futures for the first time in arrival order, and `did_change` calls `get_or_create_input` synchronously before its first `.await`. So the salsa input is updated before any later-arriving handler is first polled, and a hover arriving after an edit cannot be answered against the pre-edit revision. Completion order is unordered; the *input update* is not. If anything is ever inserted before that call, or an `.await` added ahead of it, that property is lost silently.
 
-The loop ends each iteration with an explicit `tokio::task::yield_now().await`. Publishing awaits nothing now that it goes through the outbox, so without that the whole refresh runs before stdin is read again. Do not delete it as redundant — nothing else in the loop body yields.
-
-**`completion` runs inline.** Currently fine, because it is mostly stubbed: `TargetValue` and `ParameterKey` return `Ok(None)` with TODOs, and `ParameterValue` returns static lists for `_partial_` / `_recursive_` / `_convert_`. It is cheap partly because `DocumentInput::text` is `#[returns(ref)]`, so reading it is a borrow rather than a full clone. **When completion is actually implemented it must move to the snapshot + pool pattern** — the in-code TODOs say so, and this is the note backing them.
-
-**Ordering is safe, but only by accident of placement.** `buffer_unordered` polls futures for the first time in arrival order, and `did_change` calls `get_or_create_input` synchronously before its first `.await`. So the salsa
-input is updated before any later-arriving handler is first polled, and a hover arriving after an edit cannot be answered against the pre-edit revision. Completion order is unordered; the *input update* is not. If anything is ever inserted before that call, or an `.await` added ahead of it, that property is lost silently.
-
-Routing the client through the outbox makes this sturdier by accident: `did_change` has no `.await` at all before the input update, since the log message and the publish are both plain calls. That is less to trip over, but it is still an accident of placement, so the warning still stands.
+Routing the client through the outbox makes this sturdier by accident: `did_change` has no `.await` before the input update, since the log message is a plain call; its only `.await` is the push diagnostics job, which comes after. That is less to trip over, but it is still an accident of placement, so the warning still stands.
 
 ## Where this lives in the code
 
@@ -229,12 +241,12 @@ In `hydra-lsp`:
 - `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
 - `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_input`; the `document_inputs` lock order is documented on the field in `src/backend.rs`.
-- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `spawn_definition_lookup` in `lookup.rs`.
-- `src/backend/handlers/diagnostic.rs` — the pull handler, `compute_diagnostics` and the publish helpers. The report building is in `src/ide/diagnostics/report.rs`.
+- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `cursor_lookup` in `lookup.rs`.
+- `src/backend/handlers/diagnostic.rs` — the pull handler, and the push path: `publish_diagnostics_for_document` and its rounds. The report building is in `src/ide/diagnostics/report.rs`.
 - `src/backend/outbox.rs` — the outbound queue and its drain task.
 - `tests/server_cli.rs` — `EXIT_TIMEOUT`, the guard against the outbox hang coming back.
 
-In `hydrust-vscode`:
+In [hydrust-vscode](https://github.com/m-lyon/hydrust-vscode):
 
 - `package.json` — `hydrust.numThreads`: the `enum` of settable values (`0`, `3..=11`) and its `enumDescriptions`.
 - `src/common/settings.ts` — where the `0` sentinel is sent from.

@@ -101,8 +101,8 @@ impl HydraLspBackend {
         }
     }
 
-    /// Clear any diagnostics previously published for `uri`.
     fn clear_diagnostics(&self, uri: &Url) {
+        self.start_push_round(uri);
         self.outbox
             .publish_diagnostics(uri.clone(), Vec::new(), None);
     }
@@ -122,18 +122,18 @@ impl HydraLspBackend {
     ///
     /// Pull clients fetch diagnostics via `textDocument/diagnostic`; pushing to
     /// them would be redundant, so this is a no-op for them.
-    pub(super) fn publish_diagnostics_if_needed(&self, uri: &Url) {
+    pub(super) async fn publish_diagnostics_if_needed(&self, uri: &Url) {
         if self.negotiated().pull_diagnostics {
             return;
         }
-        self.publish_diagnostics_for_document(uri);
+        self.publish_diagnostics_for_document(uri).await;
     }
 
     /// After a document is opened or edited: publish its diagnostics if it is a
     /// Hydra file, or clear any previously published if it is not. Both only for
     /// a push client, and only while diagnostics are enabled. `context` names
     /// the caller in the no-session warning.
-    pub(super) fn refresh_after_edit(
+    pub(super) async fn refresh_after_edit(
         &self,
         uri: &Url,
         input: DocumentInput,
@@ -148,7 +148,7 @@ impl HydraLspBackend {
             .unwrap_or(false);
         if self.settings.read().features.diagnostics {
             if is_hydra {
-                self.publish_diagnostics_if_needed(uri);
+                self.publish_diagnostics_if_needed(uri).await;
             } else {
                 self.clear_diagnostics_if_needed(uri);
             }
@@ -157,12 +157,11 @@ impl HydraLspBackend {
 
     /// Publish diagnostics for a document (push fallback for non-pull clients).
     ///
-    /// Computes synchronously under the db lock and publishes the result.
-    /// Because the compute can't be cancelled, there is no retry loop: a single
-    /// pass always reflects the newest revision.
-    fn publish_diagnostics_for_document(&self, uri: &Url) {
-        // Callers (`did_open`, `did_change`) always create the input first, so a
-        // missing entry is a programmer error rather than a runtime concern.
+    /// Computes on the worker pool. Publishes only while its push round is the latest,
+    /// and retries a cancelled round.
+    async fn publish_diagnostics_for_document(&self, uri: &Url) {
+        let round = self.start_push_round(uri);
+
         let Some(input) = self.document_input(uri) else {
             debug_assert!(
                 false,
@@ -173,30 +172,60 @@ impl HydraLspBackend {
             tracing::warn!(%uri, "no DocumentInput for diagnostics; skipping");
             return;
         };
-
-        let (rule_levels, defaults) = {
-            let settings = self.settings.read();
-            (settings.rule_levels.clone(), settings.instantiate_defaults)
-        };
-        let diagnostics = self.with_session("compute_diagnostics", |s| {
-            // Hold the lock across the whole compute: with no interleaved
-            // `set_text`, the revision can't move under us, so `parsed_yaml`
-            // and `validate_document` never observe a `salsa::Cancelled`.
-            let db = s.db.lock();
-            document_diagnostics(&db, input, &rule_levels, defaults, s.python_config)
-        });
-
-        if let Some(diagnostics) = diagnostics {
-            self.outbox
-                .publish_diagnostics(uri.clone(), diagnostics, None);
+        if self.worker_pool.get().is_none() {
+            return;
         }
+
+        loop {
+            let (rule_levels, defaults) = {
+                let settings = self.settings.read();
+                (settings.rule_levels.clone(), settings.instantiate_defaults)
+            };
+            let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
+                return;
+            };
+            let outcome = spawn_on_pool(&self.worker_pool, db, move |db| {
+                if !document::is_hydra_file(db, input) {
+                    return Vec::new();
+                }
+                document_diagnostics(db, input, &rule_levels, defaults, python_config)
+            })
+            .await;
+
+            if !self.is_latest_push_round(uri, round) {
+                return;
+            }
+            match classify_diag_outcome(outcome) {
+                DiagAction::Publish(diagnostics) => {
+                    self.outbox
+                        .publish_diagnostics(uri.clone(), diagnostics, None);
+                    return;
+                }
+                DiagAction::Skip => continue,
+                DiagAction::LogPanic(msg) => {
+                    tracing::error!(%msg, "validate_document task panicked (push)");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Start a new push round for `uri`, superseding any still in flight, and
+    /// return its number.
+    fn start_push_round(&self, uri: &Url) -> u64 {
+        let mut round = self.push_rounds.entry(uri.clone()).or_insert(0);
+        *round += 1;
+        *round
+    }
+
+    fn is_latest_push_round(&self, uri: &Url, round: u64) -> bool {
+        self.push_rounds
+            .get(uri)
+            .is_some_and(|latest| *latest == round)
     }
 }
 
 /// The LSP `ServerCancelled` error for a superseded pull-diagnostic round.
-///
-/// `retrigger_request: true` asks the client to re-pull, which replaces any
-/// server-side retry loop with demand-driven retry.
 fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
     tower_lsp::jsonrpc::Error {
         code: tower_lsp::jsonrpc::ErrorCode::ServerError(-32802), // LSP ServerCancelled

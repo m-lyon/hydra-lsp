@@ -137,13 +137,12 @@ impl HydraLspBackend {
                     .collect()
             })
             .unwrap_or_default();
-        for uri in hydra_uris {
-            self.publish_diagnostics_if_needed(&uri);
-            // Nothing in the loop body awaits any more, and `compute_diagnostics`
-            // holds the db lock on the runtime thread, so without this the whole
-            // refresh runs before stdin is read again.
-            tokio::task::yield_now().await;
-        }
+        futures::future::join_all(
+            hydra_uris
+                .iter()
+                .map(|uri| self.publish_diagnostics_if_needed(uri)),
+        )
+        .await;
     }
 }
 

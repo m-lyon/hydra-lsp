@@ -61,6 +61,9 @@ pub struct HydraLspBackend {
     /// Per-URI overhead is therefore O(slot header), independent of file
     /// size. Per-query LRUs (`lru = 512`) bound cached computation memory.
     document_inputs: DashMap<Url, DocumentInput>,
+    /// The latest push-diagnostics round started for each document; only that
+    /// round may publish. See `docs/threading-model.md`.
+    push_rounds: DashMap<Url, u64>,
     /// Rayon pool for requests on the interactive path: hover,
     /// signature_help, goto_definition and semantic_tokens.
     ///
@@ -105,6 +108,7 @@ impl HydraLspBackend {
             settings: Arc::new(RwLock::new(Settings::default())),
             session: Arc::new(parking_lot::RwLock::new(None)),
             document_inputs: DashMap::new(),
+            push_rounds: DashMap::new(),
             latency_pool: OnceLock::new(),
             worker_pool: OnceLock::new(),
             client_features: OnceLock::new(),

@@ -746,6 +746,7 @@ dependencies = [
  "colored",
  "dashmap 6.2.1",
  "fs_extra",
+ "futures",
  "hashlink 0.10.0",
  "ignore",
  "insta",

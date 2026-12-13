@@ -207,9 +207,10 @@ impl HydraLspBackend {
 /// "auto-detect from core count", which would silently over-allocate.
 ///
 /// Neither count can be used beyond [`MAX_CONCURRENT_REQUESTS`]: each handler
-/// hands off one job to one pool, so the number of pool jobs running at once is
-/// capped by the number of handlers tower-lsp will run at once. That is what
-/// [`MAX_NUM_THREADS`] clamps the setting to.
+/// hands off one job at a time to one pool, so the number of pool jobs running
+/// at once is capped by the number of handlers tower-lsp will run at once. The
+/// push refresh after a watched file changes is the exception, and only for the
+/// worker pool. That is what [`MAX_NUM_THREADS`] clamps the setting to.
 ///
 /// The *shape* of the default is fixed rather than derived from the core count,
 /// because neither pool's useful width scales with cores:
@@ -356,10 +357,12 @@ const DEFAULT_NUM_THREADS: usize = DEFAULT_POOL_THREADS + RUNTIME_THREADS;
 /// passed to `Server::concurrency_level` in `backend/server.rs`.
 ///
 /// This, not the pool sizes, is what caps parallel analysis. Every handler that
-/// does real work hands exactly one job to a rayon pool and awaits it, so
-/// in-flight pool jobs can never exceed in-flight handlers. tower-lsp's own
-/// default is 4, which is below the 5 pool threads [`pool_sizes`] hands out by
-/// default — leaving it there would make part of that sizing unreachable.
+/// does real work hands one job at a time to a rayon pool and awaits it, so
+/// in-flight pool jobs do not exceed in-flight handlers. The one exception is
+/// the push refresh after a watched file changes, which hands the worker pool a
+/// job per open document. tower-lsp's own default is 4, which is below the 5 pool
+/// threads [`pool_sizes`] hands out by default — leaving it there would make part
+/// of that sizing unreachable.
 ///
 /// Eight covers the five default pool threads plus a couple of notification
 /// handlers (`did_change`, `did_open`, `did_save`) running alongside them. It is
@@ -373,11 +376,11 @@ pub(super) const MAX_CONCURRENT_REQUESTS: usize = 8;
 
 /// Most threads the two pools can be given between them.
 ///
-/// Above this the pools are unreachable rather than merely oversubscribed:
-/// filling `n` worker threads needs `n` concurrent diagnostic pulls, and only
-/// [`MAX_CONCURRENT_REQUESTS`] handlers exist at a time, so beyond
-/// `MAX_CONCURRENT_REQUESTS + DEFAULT_LATENCY_THREADS` no message mix can start
-/// them.
+/// Above this the pools are mostly unreachable rather than merely
+/// oversubscribed: filling `n` worker threads needs `n` concurrent diagnostic
+/// requests, and only [`MAX_CONCURRENT_REQUESTS`] handlers exist at a time, so
+/// beyond `MAX_CONCURRENT_REQUESTS + DEFAULT_LATENCY_THREADS` only a push
+/// refresh across many open documents can start them.
 const MAX_POOL_THREADS: usize = MAX_CONCURRENT_REQUESTS + DEFAULT_LATENCY_THREADS;
 
 /// Upper bound on the `numThreads` setting: [`MAX_POOL_THREADS`] plus the

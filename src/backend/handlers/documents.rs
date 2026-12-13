@@ -3,39 +3,33 @@ use tower_lsp::lsp_types::*;
 use crate::backend::HydraLspBackend;
 
 impl HydraLspBackend {
-    /// Store `text` as the document's contents, then refresh its diagnostics.
-    /// Returns `false`, having logged, when called before `initialize`.
-    /// `context` names the calling handler in that log.
-    fn update_document(&self, uri: &Url, text: &str, version: i32, context: &'static str) -> bool {
-        let Some(input) = self.get_or_create_input(uri, text, version, context) else {
-            return false;
-        };
-        self.refresh_after_edit(uri, input, context);
-        true
-    }
-
     pub(super) async fn did_open_notification(&self, params: DidOpenTextDocumentParams) {
         let uri = params.text_document.uri;
         let text = params.text_document.text;
         let version = params.text_document.version;
 
-        if self.update_document(&uri, &text, version, "did_open") {
-            self.outbox
-                .log(MessageType::INFO, format!("Document opened: {}", uri));
-        }
+        let Some(input) = self.get_or_create_input(&uri, &text, version, "did_open") else {
+            return;
+        };
+        self.outbox
+            .log(MessageType::INFO, format!("Document opened: {}", uri));
+        self.refresh_after_edit(&uri, input, "did_open").await;
     }
 
     pub(super) async fn did_change_notification(&self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri;
         let version = params.text_document.version;
 
-        // Full sync: take the first change which is the entire document
-        if let Some(change) = params.content_changes.into_iter().next()
-            && self.update_document(&uri, &change.text, version, "did_change")
-        {
-            self.outbox
-                .log(MessageType::INFO, format!("Document changed: {}", uri));
-        }
+        let Some(change) = params.content_changes.into_iter().next() else {
+            return;
+        };
+        let Some(input) = self.get_or_create_input(&uri, &change.text, version, "did_change")
+        else {
+            return;
+        };
+        self.outbox
+            .log(MessageType::INFO, format!("Document changed: {}", uri));
+        self.refresh_after_edit(&uri, input, "did_change").await;
     }
 
     pub(super) async fn did_save_notification(&self, params: DidSaveTextDocumentParams) {
