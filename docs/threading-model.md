@@ -72,16 +72,16 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 
 | Handler | Where the work happens |
 | --- | --- |
-| `hover` | `spawn_definition_lookup` → **latency pool** |
-| `signature_help` | `spawn_definition_lookup` → **latency pool** |
-| `goto_definition` | `spawn_definition_lookup` → **latency pool** |
+| `hover` | `cursor_lookup` → snapshot → **latency pool** |
+| `signature_help` | `cursor_lookup` → snapshot → **latency pool** |
+| `goto_definition` | `cursor_lookup` → snapshot → **latency pool** |
+| `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `diagnostic` (pull) | snapshot → **worker pool** |
-| `completion` | **inline**, but mostly stubbed — see gaps |
 | `did_change` | **inline**: input update, then `is_hydra_file` under the lock; then push diagnostics, if the client uses push |
 | `publish_diagnostics_if_needed` (push) | snapshot → **worker pool**, in rounds — see below |
 
-`spawn_definition_lookup` is the only latency-pool call site besides semantic tokens. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites.
+`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
@@ -158,6 +158,18 @@ The principle: a clamp should reject numbers that are *meaningless*, not numbers
 
 Worth stating explicitly because getting it wrong is silent and affects everybody. The VS Code extension sends `0` whenever the user has not set the option (`hydra-lsp-vscode/src/common/settings.ts`), and `package.json` documents `0` as "let the server decide". An earlier version clamped it to `1` instead, which hit the `0..=2 => (1, 1)` floor in `split_pool_total` — so **every default VS Code session ran a 1 + 1 split.**
 
+### Cursor requests run as one job on the latency pool
+
+Hover, signature help, go to definition and completion each run as one job: `cursor_job` in `src/backend/handlers/lookup.rs` takes a snapshot and hands the job the document input and the position. The job runs `parsed_yaml`, finds the object under the cursor, and resolves the Python, all on that one snapshot. Go to definition also tries its module and definition prefixes in the same job.
+
+Two things stay on the runtime thread, because both are cheap: the feature toggle, and `is_hydra_file`, which `did_open` and `did_change` have already cached. `hydra_snapshot` checks it under the same lock that takes the snapshot, so a request on a YAML file that is not a Hydra file costs no pool job.
+
+The handlers used to parse and find the object under `db.lock()` on the runtime thread, and only send the Python lookup to the pool. The parse is cached, but signature help and completion fire on the same keystroke as the edit, so they were often the first caller after it. Once a cursor request needs the composed config, finding the object reads and parses other files from disk, which must not block the runtime thread. One snapshot for the whole request also means the cursor position and the Python lookup always see the same text.
+
+An edit that cancels the job gives `ContentModified`, so the client asks again, as semantic tokens does.
+
+Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it will resolve Python once it completes targets and parameters. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
+
 ### `semantic_tokens_full` uses snapshot + pool
 
 It runs on a snapshot on the latency pool — not the worker pool, because highlighting is on the render path for each keystroke.
@@ -219,8 +231,6 @@ Client-side, `package.json` lists the settable values as an `enum` on `hydrust.n
 
 Each of these is a real limitation that is left in place on purpose. Change one only with the reason it exists in hand.
 
-**`completion` runs inline.** Currently fine, because it is mostly stubbed: `TargetValue` and `ParameterKey` return `Ok(None)` with TODOs, and `ParameterValue` returns static lists for `_partial_` / `_recursive_` / `_convert_`. It is cheap partly because `DocumentInput::text` is `#[returns(ref)]`, so reading it is a borrow rather than a full clone. **When completion is actually implemented it must move to the snapshot + pool pattern** — the in-code TODOs say so, and this is the note backing them.
-
 **Ordering is safe, but only by accident of placement.** `buffer_unordered` polls futures for the first time in arrival order, and `did_change` calls `get_or_create_input` synchronously before its first `.await`. So the salsa
 input is updated before any later-arriving handler is first polled, and a hover arriving after an edit cannot be answered against the pre-edit revision. Completion order is unordered; the *input update* is not. If anything is ever inserted before that call, or an `.await` added ahead of it, that property is lost silently.
 
@@ -233,7 +243,7 @@ In `hydra-lsp`:
 - `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
 - `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_input`; the `document_inputs` lock order is documented on the field in `src/backend.rs`.
-- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `spawn_definition_lookup` in `lookup.rs`.
+- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `cursor_lookup` in `lookup.rs`.
 - `src/backend/handlers/diagnostic.rs` — the pull handler, and the push path: `publish_diagnostics_for_document` and its rounds. The report building is in `src/ide/diagnostics/report.rs`.
 - `src/backend/outbox.rs` — the outbound queue and its drain task.
 - `tests/server_cli.rs` — `EXIT_TIMEOUT`, the guard against the outbox hang coming back.
