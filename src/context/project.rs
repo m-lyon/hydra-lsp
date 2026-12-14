@@ -424,7 +424,20 @@ impl BlockLaunch<'_> {
                     }
                     let group = item.key.trim_matches('/');
                     let mut overrides = launch.clone();
-                    overrides[index] = item.with_value(&config_path[group.len() + 1..]);
+                    overrides[index] = if has_wildcard(group) {
+                        // The pattern does not say where the group ends, so the option
+                        // is the file name.
+                        let Some((group, option)) = config_path.rsplit_once('/') else {
+                            continue;
+                        };
+                        Override {
+                            key: group.to_string(),
+                            value: Some(option.to_string()),
+                            ..item.clone()
+                        }
+                    } else {
+                        item.with_value(&config_path[group.len() + 1..])
+                    };
                     for primary in &primaries {
                         contexts.push(self.context(primary.clone(), overrides.clone()));
                     }
@@ -596,6 +609,34 @@ overrides = [[], ["predictor=baseline"]]
             contexts(&fixture, "research/experiment/e.yaml").1,
             ["- | research | +experiment=e"]
         );
+    }
+
+    #[test]
+    fn a_wildcard_group_takes_the_group_of_the_file() {
+        let fixture = Fixture::new();
+        for (pattern, path, expected) in [
+            ("+*=*", "configs/experiment/e.yaml", "+experiment=e"),
+            ("+exp*=*", "configs/experiment/e.yaml", "+experiment=e"),
+            (
+                "+**=*",
+                "configs/experiment/sub/n.yaml",
+                "+experiment/sub=n",
+            ),
+            ("+**=*", "configs/experiment/e.yaml", "+experiment=e"),
+        ] {
+            fixture.write(
+                "hydrust.toml",
+                &format!("[[context]]\nconfig-dir = \"configs\"\noverrides = [\"{pattern}\"]\n"),
+            );
+            assert_eq!(
+                contexts(&fixture, path),
+                (
+                    FileStatus::Runnable,
+                    vec![format!("- | configs | {expected}")]
+                ),
+                "{pattern} for {path}"
+            );
+        }
     }
 
     #[test]
