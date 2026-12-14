@@ -32,6 +32,19 @@ pub(super) fn parsed_file(
     parsed_module(db, program_file.python_file(db)).load(db)
 }
 
+/// [`parsed_file`] for the environment of `config`.
+pub(crate) fn parsed_file_for_config(
+    db: &dyn ty_python_semantic::Db,
+    config: super::environment::PythonConfig,
+    file: File,
+) -> ParsedModuleRef {
+    parsed_file(
+        db,
+        file,
+        super::environment::resolver_environment(db, config),
+    )
+}
+
 /// A parsed file, with ty's semantic index of it.
 pub(super) struct FileDefinitions<'db> {
     db: &'db dyn ty_python_semantic::Db,

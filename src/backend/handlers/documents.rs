@@ -8,12 +8,15 @@ impl HydraLspBackend {
         let text = params.text_document.text;
         let version = params.text_document.version;
 
-        let Some(input) = self.get_or_create_input(&uri, &text, version, "did_open") else {
+        if self
+            .get_or_create_input(&uri, &text, version, "did_open")
+            .is_none()
+        {
             return;
-        };
+        }
         self.outbox
             .log(MessageType::INFO, format!("Document opened: {}", uri));
-        self.refresh_after_edit(&uri, input, "did_open").await;
+        self.refresh_after_edit(&uri).await;
     }
 
     pub(super) async fn did_change_notification(&self, params: DidChangeTextDocumentParams) {
@@ -23,13 +26,15 @@ impl HydraLspBackend {
         let Some(change) = params.content_changes.into_iter().next() else {
             return;
         };
-        let Some(input) = self.get_or_create_input(&uri, &change.text, version, "did_change")
-        else {
+        if self
+            .get_or_create_input(&uri, &change.text, version, "did_change")
+            .is_none()
+        {
             return;
-        };
+        }
         self.outbox
             .log(MessageType::INFO, format!("Document changed: {}", uri));
-        self.refresh_after_edit(&uri, input, "did_change").await;
+        self.refresh_after_edit(&uri).await;
     }
 
     pub(super) async fn did_save_notification(&self, params: DidSaveTextDocumentParams) {

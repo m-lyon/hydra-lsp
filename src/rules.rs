@@ -67,6 +67,7 @@ diagnostic_rules! {
     InvalidArgumentType => "invalid-argument-type", ERROR,
     MissingValue => "missing-value", INFORMATION,
     KwargsArgument => "kwargs-argument", HINT,
+    UnresolvedDefault => "unresolved-default", WARNING,
 }
 
 impl fmt::Display for DiagnosticRule {

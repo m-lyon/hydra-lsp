@@ -2,6 +2,7 @@
 
 mod backend;
 mod compose;
+mod context;
 mod database;
 mod ide;
 mod python;
@@ -14,8 +15,17 @@ pub use compose::{
     Resolution, ResolvedDefault, ResolvedSearchPath, SearchPathRoot, hydra_searchpath,
     resolve_default,
 };
+pub use context::{
+    Context, ContextBlock, DirectiveError, FileContexts, FileStatus, HydraMain, HydraMainError,
+    Launch, LaunchError, Override, OverrideError, OverrideKind, PROJECT_FILE_NAMES, ProjectFile,
+    Reach, expand_sweeps, file_contexts, hydra_main, is_override_argument, is_project_file_name,
+    load_project_file, long_flag, reach, split_arguments,
+};
 pub use database::HydraDatabase;
-pub use ide::diagnostics::{UnresolvedDefault, unresolved_defaults, validate_document};
+pub use ide::diagnostics::{
+    DocumentContexts, UnresolvedDefault, document_file_contexts, unresolved_defaults,
+    validate_document, validate_document_in_contexts,
+};
 pub use ide::semantic_tokens::SemanticTokenType;
 pub use python::call_check::{DocumentCallChecks, call_checks};
 pub use python::definition::{DefinitionResult, TargetString, resolved_definition};
@@ -32,6 +42,6 @@ pub use yaml::{
     CompletionContext, ConfigDefault, ConfigEntry, ConfigNode, ConvertMode, DEFAULTS_KEY,
     DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault, HydraObject,
     InstantiateDefaults, InstantiateFlag, NodeKind, PackageHeader, PackageSegment, ParsedContent,
-    RangedText, Scalar, is_hydra_text, normalize_config_path, package_segments,
+    RangedText, RunDirective, Scalar, is_hydra_text, normalize_config_path, package_segments,
     parse as parse_yaml,
 };

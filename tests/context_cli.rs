@@ -1,0 +1,525 @@
+//! End-to-end tests for the contexts of `hydrust check`: the Hydra flags, the project
+//! file, the `run` directive and the `unresolved-default` rule they make possible.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use tempfile::TempDir;
+
+const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
+
+/// A primary config that selects one option that exists and one that does not.
+const PRIMARY: &str = "defaults:\n  - db: mysql\n  - db: oracle\n";
+
+const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option";
+
+const MAIN_SOURCE: &str = "import hydra\n\n\n@hydra.main(version_base=None, config_path=\"../conf\", config_name=\"config\")\ndef main(cfg):\n    pass\n\n\n@hydra.main(config_path=CONFIG_DIR, config_name=\"config\")\ndef dynamic(cfg):\n    pass\n\n\ndef plain(cfg):\n    pass\n";
+
+struct CheckOutput {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl CheckOutput {
+    /// The diagnostics of the compact format, one per line.
+    fn lines(&self) -> Vec<&str> {
+        self.stdout
+            .lines()
+            .filter(|line| !line.starts_with("OK - "))
+            .collect()
+    }
+}
+
+fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
+    let output = Command::new(HYDRUST)
+        .arg("check")
+        .args(args)
+        .args(["--verbosity", "error", "--output-format", "compact"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+
+    CheckOutput {
+        code: output.status.code().unwrap(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+fn write(dir: &Path, path: &str, contents: &str) {
+    let path = dir.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+/// A config root `conf`, a second root `extra` and a Python package `app`.
+fn workspace() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "conf/config.yaml", PRIMARY);
+    write(dir.path(), "conf/db/mysql.yaml", "port: 3306\n");
+    write(
+        dir.path(),
+        "extra/experiment/baseline.yaml",
+        "defaults:\n  - /db: sqlite\nname: baseline\n",
+    );
+    write(dir.path(), "extra/experiment/plain.yaml", "name: plain\n");
+    write(dir.path(), "app/__init__.py", "");
+    write(dir.path(), "app/cli.py", MAIN_SOURCE);
+    dir
+}
+
+const UNRESOLVED_SQLITE: &str = "extra/experiment/baseline.yaml:2:10: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option";
+
+#[test]
+fn test_no_declaration_keeps_the_single_file_check() {
+    let dir = workspace();
+
+    let result = check_in(dir.path(), &["."]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+    // The two configs with a defaults list. The plain files are still skipped.
+    assert!(
+        result.stdout.contains("across 2 file(s)"),
+        "got: {}",
+        result.stdout
+    );
+}
+
+#[test]
+fn test_flags_alone_check_the_primary_config() {
+    let dir = workspace();
+
+    for args in [
+        ["-cp", "conf", "-cn", "config"],
+        ["--config-path", "conf", "--config-name", "config"],
+        ["--config-path=conf", "--config-name=config.yaml", "-w", "."],
+    ] {
+        let result = check_in(dir.path(), &args);
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{args:?}");
+    }
+}
+
+#[test]
+fn test_arguments_split_into_paths_and_overrides() {
+    let dir = workspace();
+
+    // `+experiment=baseline` and `db=mysql` are overrides; the file is a path. The
+    // file is on the search path through `-cd`, so its entry resolves against `conf`.
+    let result = check_in(
+        dir.path(),
+        &[
+            "-cp",
+            "conf",
+            "-cn",
+            "config",
+            "-cd",
+            "extra",
+            "+experiment=baseline",
+            "extra/experiment/baseline.yaml",
+            "db=mysql",
+        ],
+    );
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [UNRESOLVED_SQLITE]);
+}
+
+#[test]
+fn test_a_path_with_no_flags_and_an_override_is_its_own_primary() {
+    let dir = workspace();
+
+    let result = check_in(dir.path(), &["conf/config.yaml", "~db"]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
+}
+
+#[test]
+fn test_a_path_off_the_search_path_is_checked_alone() {
+    let dir = workspace();
+    write(dir.path(), "other/config.yaml", PRIMARY);
+
+    // `other` is not a root of the launch, so the file keeps the single-file check.
+    let result = check_in(
+        dir.path(),
+        &["-cp", "conf", "-cn", "config", "other/config.yaml"],
+    );
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+    assert!(
+        result.stdout.contains("across 1 file(s)"),
+        "got: {}",
+        result.stdout
+    );
+}
+
+#[test]
+fn test_a_bad_override_is_a_usage_error() {
+    let dir = workspace();
+
+    let result = check_in(dir.path(), &["conf/config.yaml", "+db"]);
+
+    assert_eq!(result.code, 2);
+    assert!(
+        result
+            .stderr
+            .contains("invalid override `+db`: expected `key=value`"),
+        "got: {}",
+        result.stderr
+    );
+}
+
+#[test]
+fn test_no_path_and_no_primary_is_a_usage_error() {
+    let dir = workspace();
+
+    for args in [&["db=mysql"][..], &["-cd", "extra"], &[]] {
+        let result = check_in(dir.path(), args);
+        assert_eq!(result.code, 2, "{args:?}");
+    }
+    let result = check_in(dir.path(), &["-cp", "conf", "-cn", "train"]);
+    assert_eq!(result.code, 2);
+    assert!(
+        result
+            .stderr
+            .contains("Could not find the primary config `train`"),
+        "got: {}",
+        result.stderr
+    );
+}
+
+#[test]
+fn test_short_flags_do_not_clash() {
+    let dir = workspace();
+
+    // `-p` and `-w` keep their meaning beside `-cp`.
+    let result = check_in(
+        dir.path(),
+        &["-cp", "conf", "-cn", "config", "-w", ".", "-p", "python3"],
+    );
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
+}
+
+#[test]
+fn test_main_supplies_the_config_path_and_name() {
+    let dir = workspace();
+
+    let result = check_in(dir.path(), &["--main", "app.cli:main"]);
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
+
+    // An explicit flag wins over the decorator.
+    write(dir.path(), "conf/train.yaml", "defaults:\n  - db: mysql\n");
+    let result = check_in(dir.path(), &["--main", "app.cli:main", "-cn", "train"]);
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_main_that_cannot_be_read_is_a_usage_error() {
+    let dir = workspace();
+
+    for (main, message) in [
+        ("app.cli", "`app.cli` is not `module:function`"),
+        (
+            "app.missing:main",
+            "could not find the module `app.missing`",
+        ),
+        (
+            "app.cli:other",
+            "the module `app.cli` has no top-level function `other`",
+        ),
+        (
+            "app.cli:plain",
+            "`app.cli:plain` has no `@hydra.main` decorator",
+        ),
+        (
+            "app.cli:dynamic",
+            "`config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
+        ),
+    ] {
+        let result = check_in(dir.path(), &["--main", main, "conf/config.yaml"]);
+        assert_eq!(result.code, 2, "{main}");
+        assert!(result.stderr.contains(message), "got: {}", result.stderr);
+        assert_eq!(result.stdout, "", "{main}");
+    }
+}
+
+const PROJECT_BLOCK: &str = "config-path = \"conf\"\nconfig-name = \"config\"\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\"]\n";
+
+#[test]
+fn test_project_file_gives_each_file_its_contexts() {
+    for (name, table) in [
+        ("hydrust.toml", "[[context]]"),
+        ("pyproject.toml", "[[tool.hydrust.context]]"),
+    ] {
+        let dir = workspace();
+        write(dir.path(), name, &format!("{table}\n{PROJECT_BLOCK}"));
+
+        let result = check_in(dir.path(), &["."]);
+
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(
+            result.lines(),
+            [UNRESOLVED_ORACLE, UNRESOLVED_SQLITE],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn test_a_file_that_a_context_reaches_counts_as_a_hydra_file() {
+    let dir = workspace();
+    let plain_only = |result: &CheckOutput| result.stdout.contains("across 1 file(s)");
+
+    let before = check_in(dir.path(), &["extra/experiment"]);
+    assert!(plain_only(&before), "got: {}", before.stdout);
+
+    write(
+        dir.path(),
+        "hydrust.toml",
+        &format!("[[context]]\n{PROJECT_BLOCK}"),
+    );
+    let json = Command::new(HYDRUST)
+        .args(["check", "extra/experiment", "-v", "error", "-f", "json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let files: Vec<&str> = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "extra/experiment/baseline.yaml",
+            "extra/experiment/plain.yaml"
+        ]
+    );
+
+    // A fragment is not: `conf/db/mysql.yaml` is in a declared directory, and no
+    // launch names it.
+    let fragment = check_in(dir.path(), &["conf/db"]);
+    assert!(
+        fragment.stderr.contains("none appear to be Hydra configs"),
+        "got: {}",
+        fragment.stderr
+    );
+}
+
+#[test]
+fn test_hydrust_toml_wins_over_pyproject() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "pyproject.toml",
+        &format!("[[tool.hydrust.context]]\n{PROJECT_BLOCK}"),
+    );
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"elsewhere\"\nconfig-name = \"config\"\n",
+    );
+
+    let result = check_in(dir.path(), &["."]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_project_file_is_read_at_the_workspace_root() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/hydrust.toml",
+        "[[context]]\nconfig-path = \".\"\nconfig-name = \"config\"\n",
+    );
+
+    let nested = check_in(dir.path(), &["conf"]);
+    assert_eq!(nested.lines(), Vec::<&str>::new());
+
+    let as_workspace = check_in(dir.path(), &["conf", "--workspace", "conf"]);
+    assert_eq!(as_workspace.lines(), [UNRESOLVED_ORACLE]);
+}
+
+#[test]
+fn test_bad_project_file_is_fatal() {
+    for contents in [
+        "[[context]\n",
+        "[[context]]\nconfig_path = \"conf\"\n",
+        "[[context]]\nconfig-path = \"conf\"\noverrides = [\"db\"]\n",
+        // The `pyproject.toml` form in a `hydrust.toml`.
+        "[[tool.hydrust.context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+    ] {
+        let dir = workspace();
+        write(dir.path(), "hydrust.toml", contents);
+
+        let result = check_in(dir.path(), &["."]);
+
+        assert_eq!(result.code, 2, "{contents}");
+        assert!(
+            result.stderr.contains("hydrust.toml"),
+            "got: {}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
+fn test_a_tool_table_is_reported_in_hydrust_toml_only() {
+    let block = "[[tool.hydrust.context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+
+    let dir = workspace();
+    write(dir.path(), "hydrust.toml", block);
+    // A correct `pyproject.toml` beside it does not hide the mistake.
+    write(dir.path(), "pyproject.toml", block);
+    let result = check_in(dir.path(), &["."]);
+    assert_eq!(result.code, 2);
+    assert!(
+        result
+            .stderr
+            .contains("`hydrust.toml` takes `[[context]]` at the top level"),
+        "got: {}",
+        result.stderr
+    );
+
+    let dir = workspace();
+    write(
+        dir.path(),
+        "pyproject.toml",
+        &format!("[tool.ruff]\nline-length = 100\n\n{block}"),
+    );
+    let result = check_in(dir.path(), &["."]);
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
+}
+
+#[test]
+fn test_flags_win_over_the_header_and_the_project_file() {
+    let dir = workspace();
+    // Both would make `db: oracle` unresolved against `conf`.
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+    );
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        &format!("# hydrust: run[]\n{PRIMARY}"),
+    );
+    write(dir.path(), "other/config.yaml", "");
+    write(dir.path(), "other/db/oracle.yaml", "");
+    write(dir.path(), "other/db/mysql.yaml", "");
+
+    let declared = check_in(dir.path(), &["conf/config.yaml"]);
+    assert_eq!(declared.lines().len(), 1, "got: {}", declared.stdout);
+
+    // The flags make `other` a root too, where the option exists.
+    let explicit = check_in(dir.path(), &["conf/config.yaml", "-cd", "other"]);
+    assert_eq!(explicit.code, 0, "got: {}", explicit.stderr);
+    assert_eq!(explicit.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_run_directive_states_the_context_of_a_file() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "extra/experiment/baseline.yaml",
+        "# hydrust: run[-cp ../../conf -cn config -cd .. +experiment=baseline]\ndefaults:\n  - /db: sqlite\n",
+    );
+
+    let result = check_in(dir.path(), &["extra/experiment/baseline.yaml"]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "extra/experiment/baseline.yaml:3:10: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option"
+        ]
+    );
+}
+
+#[test]
+fn test_run_directive_that_does_not_reach_the_file_is_an_error() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/db/postgres.yaml",
+        "# hydrust: run[-cp .. -cn config]\nport: 5432\n",
+    );
+    write(
+        dir.path(),
+        "conf/db/mysql.yaml",
+        "# hydrust: run[-cp .. -cn config], run[--main app.cli:dynamic]\nport: 3306\n",
+    );
+
+    let result = check_in(dir.path(), &["conf/db/postgres.yaml", "conf/db/mysql.yaml"]);
+
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/db/postgres.yaml:1:12: error: [invalid-hydra-parameter] Invalid 'run' directive: the launch does not reach this file",
+            "conf/db/mysql.yaml:1:36: error: [invalid-hydra-parameter] Invalid 'run' directive: `config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
+        ]
+    );
+}
+
+#[test]
+fn test_unresolved_default_can_be_suppressed() {
+    let dir = workspace();
+    let flags = ["-cp", "conf", "-cn", "config"];
+    let lines = |extra: &[&str]| {
+        let args: Vec<&str> = flags.iter().chain(extra).copied().collect();
+        let result = check_in(dir.path(), &args);
+        result.lines().len()
+    };
+    assert_eq!(lines(&[]), 1);
+    assert_eq!(lines(&["--ignore", "unresolved-default"]), 0);
+
+    let escalated = check_in(
+        dir.path(),
+        &[
+            "-cp",
+            "conf",
+            "-cn",
+            "config",
+            "--error",
+            "unresolved-default",
+        ],
+    );
+    assert_eq!(escalated.code, 1);
+
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        &format!("# hydrust: ignore[unresolved-default]\n{PRIMARY}"),
+    );
+    assert_eq!(lines(&[]), 0);
+
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: mysql\n  - db: oracle  # hydrust: ignore[unresolved-default]\n  - db: sqlite\n",
+    );
+    let inline = check_in(dir.path(), &flags);
+    assert_eq!(
+        inline.lines(),
+        [
+            "conf/config.yaml:4:9: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option"
+        ]
+    );
+}

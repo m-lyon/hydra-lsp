@@ -6,11 +6,14 @@ use tower_lsp::lsp_types::*;
 
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
-use crate::backend::session::SessionSnapshot;
+use crate::backend::session::{OpenBuffers, SessionSnapshot};
+use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
 };
-use crate::yaml::document::{self, DocumentInput};
+use crate::python::environment::PythonConfig;
+use crate::yaml::document::DocumentInput;
+use ruff_db::system::SystemPathBuf;
 
 /// What to do with the result of the diagnostics validation task.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,21 +73,11 @@ impl HydraLspBackend {
         else {
             return Ok(empty_full_report());
         };
-        let (rule_levels, defaults) = {
-            let settings = self.settings.read();
-            (settings.rule_levels.clone(), settings.instantiate_defaults)
-        };
-
         // The push path's parse + validate, but on the worker pool, inside the
         // pool's catch_unwind so a `salsa::Cancelled` unwind is caught rather
         // than aborting the process.
-        let join_result = spawn_on_pool(&self.worker_pool, db_snapshot, move |db| {
-            if !document::is_hydra_file(db, input) {
-                return Vec::new();
-            }
-            document_diagnostics(db, input, &rule_levels, defaults, python_config)
-        })
-        .await;
+        let job = self.diagnostics_job(&uri, input, python_config);
+        let join_result = spawn_on_pool(&self.worker_pool, db_snapshot, job).await;
 
         match classify_diag_outcome(join_result) {
             DiagAction::Publish(diagnostics) => Ok(build_diagnostic_report(
@@ -98,6 +91,44 @@ impl HydraLspBackend {
                 tracing::error!(%msg, "validate_document task panicked (pull)");
                 Ok(empty_full_report())
             }
+        }
+    }
+
+    /// The job that computes the diagnostics of `input`, the document at `uri`.
+    ///
+    /// The job decides whether the document is a Hydra file, because a context
+    /// can make it one, and finding the contexts reads the project file and
+    /// other configs from disk.
+    fn diagnostics_job(
+        &self,
+        uri: &Url,
+        input: DocumentInput,
+        python_config: PythonConfig,
+    ) -> impl FnOnce(&HydraDatabase) -> Vec<Diagnostic> + Send + 'static {
+        let (rule_levels, defaults) = {
+            let settings = self.settings.read();
+            (settings.rule_levels.clone(), settings.instantiate_defaults)
+        };
+        let inputs = self.open_documents();
+        let uri = uri.clone();
+        move |db| {
+            let path = uri
+                .to_file_path()
+                .ok()
+                .and_then(|path| SystemPathBuf::from_path_buf(path).ok());
+            let open = OpenBuffers {
+                inputs: &inputs,
+                db,
+            };
+            document_diagnostics(
+                db,
+                input,
+                &rule_levels,
+                defaults,
+                python_config,
+                path.as_deref(),
+                &open,
+            )
         }
     }
 
@@ -129,29 +160,12 @@ impl HydraLspBackend {
         self.publish_diagnostics_for_document(uri).await;
     }
 
-    /// After a document is opened or edited: publish its diagnostics if it is a
-    /// Hydra file, or clear any previously published if it is not. Both only for
-    /// a push client, and only while diagnostics are enabled. `context` names
-    /// the caller in the no-session warning.
-    pub(super) async fn refresh_after_edit(
-        &self,
-        uri: &Url,
-        input: DocumentInput,
-        context: &'static str,
-    ) {
-        // Cached salsa check, so this is cheap on the warm path.
-        let is_hydra = self
-            .with_session(context, |s| {
-                let db = s.db.lock();
-                document::is_hydra_file(&*db, input)
-            })
-            .unwrap_or(false);
+    /// After a document is opened or edited: publish its diagnostics, for a push
+    /// client and while diagnostics are enabled. A document that is not a Hydra
+    /// file gets an empty list, which clears what was published before.
+    pub(super) async fn refresh_after_edit(&self, uri: &Url) {
         if self.settings.read().features.diagnostics {
-            if is_hydra {
-                self.publish_diagnostics_if_needed(uri).await;
-            } else {
-                self.clear_diagnostics_if_needed(uri);
-            }
+            self.publish_diagnostics_if_needed(uri).await;
         }
     }
 
@@ -177,20 +191,11 @@ impl HydraLspBackend {
         }
 
         loop {
-            let (rule_levels, defaults) = {
-                let settings = self.settings.read();
-                (settings.rule_levels.clone(), settings.instantiate_defaults)
-            };
             let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
                 return;
             };
-            let outcome = spawn_on_pool(&self.worker_pool, db, move |db| {
-                if !document::is_hydra_file(db, input) {
-                    return Vec::new();
-                }
-                document_diagnostics(db, input, &rule_levels, defaults, python_config)
-            })
-            .await;
+            let job = self.diagnostics_job(uri, input, python_config);
+            let outcome = spawn_on_pool(&self.worker_pool, db, job).await;
 
             if !self.is_latest_push_round(uri, round) {
                 return;
@@ -242,6 +247,7 @@ mod tests {
     use super::*;
     use crate::backend::pools::single_thread_pool;
     use crate::database::tests::TestDb;
+    use crate::yaml::document;
     use salsa::Setter;
     use std::time::Duration;
 

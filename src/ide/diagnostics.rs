@@ -1,6 +1,7 @@
 //! The diagnostics for a parsed Hydra YAML document.
 
 mod argument_types;
+mod context;
 mod hydra_keywords;
 mod missing_values;
 mod parameters;
@@ -18,6 +19,8 @@ use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{DocumentInput, parsed_yaml};
 use crate::yaml::{InstantiateDefaults, ParsedContent};
 use argument_types::argument_type_diagnostics;
+use context::context_diagnostics;
+pub use context::{DocumentContexts, document_file_contexts};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
 use missing_values::missing_value_diagnostics;
 use parameters::validate_parameters;
@@ -73,19 +76,62 @@ pub fn validate_document(
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Result<Vec<Diagnostic>, String> {
+    validate_document_in_contexts(db, input, rule_levels, defaults, python_config, None)
+}
+
+/// [`validate_document`], with the diagnostics of the contexts the document runs in when
+/// `document` gives them.
+pub fn validate_document_in_contexts(
+    db: &dyn ty_python_semantic::Db,
+    input: DocumentInput,
+    rule_levels: &RuleSeverities,
+    defaults: InstantiateDefaults,
+    python_config: PythonConfig,
+    document: Option<&DocumentContexts<'_>>,
+) -> Result<Vec<Diagnostic>, String> {
     let parsed = parsed_yaml(db, input);
     let parsed_content = parsed.result().map_err(str::to_owned)?;
     let rule = DiagnosticRule::InvalidArgumentType;
     let checks = (!rule_levels.is_off(rule) && !parsed_content.file_suppressions.contains(&rule))
         .then(|| call_checks(db, input, python_config, defaults));
-    let diagnostics = validate_parsed_content(
+    let mut diagnostics = validate_parsed_content(
         db,
         parsed_content,
         rule_levels,
         python_config,
         checks.as_ref(),
     );
+    if let Some(document) = document {
+        let suppressions = suppressed_rules(parsed_content, rule_levels);
+        diagnostics.extend(context_diagnostics(
+            db,
+            python_config,
+            input,
+            parsed_content,
+            document,
+            &suppressions,
+        ));
+        sort_by_position(&mut diagnostics);
+    }
     Ok(rule_levels.apply(diagnostics))
+}
+
+/// The rules the file's header and `rule_levels` turn off.
+fn suppressed_rules(
+    parsed_content: &ParsedContent,
+    rule_levels: &RuleSeverities,
+) -> HashSet<DiagnosticRule> {
+    parsed_content
+        .file_suppressions
+        .iter()
+        .copied()
+        .chain(rule_levels.off_rules())
+        .collect()
+}
+
+/// The sort is stable, so diagnostics at the same position keep their emission order.
+fn sort_by_position(diagnostics: &mut [Diagnostic]) {
+    diagnostics.sort_by_key(|d| (d.range.start.line, d.range.start.character));
 }
 
 /// Validate all targets in a document.
@@ -106,12 +152,7 @@ pub(crate) fn validate_parsed_content(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
-    let suppressions: HashSet<DiagnosticRule> = parsed_content
-        .file_suppressions
-        .iter()
-        .copied()
-        .chain(rule_levels.off_rules())
-        .collect();
+    let suppressions = suppressed_rules(parsed_content, rule_levels);
 
     diagnostics.extend(validate_instantiate_directives(
         &parsed_content.instantiate_directives,
@@ -154,9 +195,7 @@ pub(crate) fn validate_parsed_content(
         diagnostics.extend(missing_value_diagnostics(target, &suppressions));
     }
 
-    // Sort all diagnostics by position for consistent ordering. The sort is
-    // stable, so diagnostics at the same position keep their emission order.
-    diagnostics.sort_by_key(|d| (d.range.start.line, d.range.start.character));
+    sort_by_position(&mut diagnostics);
 
     diagnostics
 }
