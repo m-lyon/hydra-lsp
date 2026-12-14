@@ -274,6 +274,32 @@ fn test_project_file_gives_each_file_its_contexts() {
     }
 }
 
+/// A `?` in the path of the workspace is not a wildcard of `config-dir`. Windows cannot
+/// name a directory so, but its canonical paths start with `\\?\`.
+#[cfg(not(windows))]
+#[test]
+fn test_a_wildcard_character_in_the_workspace_path_is_literal() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("odd?dir");
+    write(&root, "conf/config.yaml", PRIMARY);
+    write(&root, "conf/db/mysql.yaml", "port: 3306\n");
+    write(
+        &root,
+        "extra/experiment/baseline.yaml",
+        "defaults:\n  - /db: sqlite\nname: baseline\n",
+    );
+    write(
+        &root,
+        "hydrust.toml",
+        &format!("[[context]]\n{PROJECT_BLOCK}"),
+    );
+
+    let result = check_in(&root, &["."]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [UNRESOLVED_ORACLE, UNRESOLVED_SQLITE]);
+}
+
 #[test]
 fn test_a_file_that_a_context_reaches_counts_as_a_hydra_file() {
     let dir = workspace();
