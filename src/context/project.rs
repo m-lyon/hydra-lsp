@@ -296,7 +296,9 @@ impl ContextBlock {
         let extras: Vec<(Option<SearchPathRoot>, Option<SystemPathBuf>)> = match &self.config_dir {
             None => vec![(None, None)],
             Some(config_dir) => match search_path_root(config_dir, directory) {
-                SearchPathRoot::Directory(pattern) if has_wildcard(pattern.as_str()) => {
+                // Only the text of the key is a pattern: the directory it starts at can
+                // hold `?`, as the `\\?\` prefix of a Windows path does.
+                SearchPathRoot::Directory(pattern) if has_wildcard(config_dir) => {
                     let matches: Vec<_> = matching_ancestors(&pattern, path)
                         .map(|found| {
                             let found = found.to_path_buf();
