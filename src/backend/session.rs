@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn open_buffers_skip_closed_and_unknown_documents() {
-        let mut db = HydraDatabase::new(SystemPath::new("/"));
+        let mut db = HydraDatabase::new(&crate::python::test_support::filesystem_root());
         let mut inputs = OpenDocumentInputs::new();
         let open = DocumentInput::new(&db, "a: 1\n".to_string(), 1);
         let closed = DocumentInput::new(&db, "b: 2\n".to_string(), 1);
@@ -312,7 +312,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let mut db = HydraDatabase::new(SystemPath::new("/"));
+        let mut db = HydraDatabase::new(&crate::python::test_support::filesystem_root());
         let inputs: dashmap::DashMap<Url, DocumentInput> = dashmap::DashMap::new();
         let input = DocumentInput::new(&db, "a: 1\n".to_string(), 1);
         let path = crate::python::test_support::filesystem_root().join("config.yaml");

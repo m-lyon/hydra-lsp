@@ -56,18 +56,22 @@ pub(super) fn matches_path(pattern: &str, text: &str) -> bool {
 /// `path` with `.` and `..` components removed without reading the disk. The components
 /// can hold wildcards.
 pub(super) fn normalize(path: &SystemPath) -> SystemPathBuf {
+    use std::path::Component;
+
     let mut normalized = std::path::PathBuf::new();
-    for component in path.as_str().split(['/', '\\']) {
+    for component in path.as_std_path().components() {
         match component {
-            "." => {}
-            ".." => {
-                if !normalized.pop() {
-                    normalized.push("..");
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
                 }
-            }
-            "" if !normalized.as_os_str().is_empty() => {}
-            "" => normalized.push(std::path::MAIN_SEPARATOR_STR),
-            other => normalized.push(other),
+                // The parent of the root is the root.
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => normalized.push(".."),
+            },
+            // A drive prefix and the root keep their own form, so `C:\` stays `C:\`.
+            other => normalized.push(other.as_os_str()),
         }
     }
     SystemPathBuf::from_path_buf(normalized).unwrap_or_else(|_| path.to_path_buf())
@@ -167,15 +171,29 @@ mod tests {
 
     #[test]
     fn normalises_without_the_disk() {
+        // Compared as paths: Windows writes the separators as `\\`.
+        for (path, expected) in [
+            ("/a/b/../c/./d", "/a/c/d"),
+            ("/a/*/../full/*", "/a/full/*"),
+            ("a/../../b", "../b"),
+            ("/..", "/"),
+        ] {
+            assert_eq!(
+                normalize(SystemPath::new(path)).as_std_path(),
+                std::path::Path::new(expected),
+                "{path}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalising_keeps_the_drive_and_its_root() {
         assert_eq!(
-            normalize(SystemPath::new("/a/b/../c/./d")).as_str(),
-            "/a/c/d"
+            normalize(SystemPath::new(r"C:\a\b\..\c")).as_str(),
+            r"C:\a\c"
         );
-        assert_eq!(
-            normalize(SystemPath::new("/a/*/../full/*")).as_str(),
-            "/a/full/*"
-        );
-        assert_eq!(normalize(SystemPath::new("a/../../b")).as_str(), "../b");
+        assert_eq!(normalize(SystemPath::new("C:/a/./b")).as_str(), r"C:\a\b");
     }
 
     #[test]
