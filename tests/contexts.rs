@@ -21,7 +21,17 @@ const PROJECT: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"conf
 fn write(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
+    let previous = fs::metadata(&path).and_then(|data| data.modified()).ok();
+    fs::write(&path, contents).unwrap();
+    // The server sees a change through the modification time, and a rewrite inside one
+    // tick of the file system clock keeps the time.
+    if let Some(previous) = previous {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(previous + std::time::Duration::from_secs(1)))
+            .unwrap();
+    }
 }
 
 /// A context whose workspace has the config root `conf`, with no project file.
