@@ -18,6 +18,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Positional-only parameters passed by name instead of through `_args_`
   - Basic `_target_` format validation
   - OmegaConf missing values (`???`)
+  - Defaults-list entries that select a config no search path root has, for a file with a declared [context](#contexts)
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
   - Class, function and method names
@@ -91,8 +92,79 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 | `--ignore <RULE>` | Turn a rule off; may be repeated or comma-separated. `--disable-rule` is an alias |
 | `--default-convert <MODE>` | `_convert_` for nodes that set none: none (default), partial, all, object |
 | `--default-recursive <BOOL>` | `_recursive_` for nodes that set none (default: true) |
+| `-cp, --config-path <PATH>` | The directory or `pkg://` package of the primary config, as in Hydra |
+| `-cn, --config-name <NAME>` | The primary config, as in Hydra |
+| `-cd, --config-dir <DIR>` | An extra config search path directory, as in Hydra |
+| `--main <MODULE:FUNCTION>` | Read the config path and name from the `@hydra.main` decorator of this function |
 
 When `--workspace` is omitted, `hydrust` resolves Python modules against the current directory.
+
+#### Contexts
+
+Hydra builds one config from several files. A **context** is one Hydra launch: a primary config, a config search path, and overrides. `hydrust` cannot guess the context from a YAML file, so you state it. A file with a context gets the `unresolved-default` check: a defaults-list entry that selects an option that no root of the search path has. A file with no context keeps the single-file check.
+
+There are three ways to state a context. Nothing scans the project: `hydrust` finds the contexts of one file when it checks that file.
+
+**Flags on `hydrust check`**, with Hydra's names:
+
+```bash
+# Check the primary config of a launch
+hydrust check -cp conf -cn config
+
+# The same launch, for a file that an override selects
+hydrust check -cp pkg://my_app.conf -cn config -cd configs +experiment=baseline configs/experiment/baseline.yaml
+
+# Read the config path and name from @hydra.main
+hydrust check --main my_app.cli:main
+```
+
+An argument that contains `=`, or starts with `+` or `~`, is an override. Every other argument is a path. A relative directory starts at the current directory. With no path, the primary config is checked. With a path and no `-cp` or `-cn`, the directory and name of the file are used. A path that is not on the search path of the launch is checked alone. The flags win over a `run` directive and the project file.
+
+**A `run` directive** in the header comments of one file. The value is a Hydra launch with no program name:
+
+```yaml
+# hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc]
+# hydrust: run[predictor=baseline]
+```
+
+- Each `run` directive is one context. `run[]` is the launch of the file itself with no overrides.
+- Without `-cp` and `-cn`, the directory and name of the file are used.
+- A relative path starts at the directory of the file.
+- A file with a `run` directive uses only those contexts. The project file is ignored for that file.
+- The launch must reach the file: as its primary config, through an override, or through the defaults lists. If it does not, the directive is an error.
+
+**A project file** at the workspace root: `hydrust.toml`, or the `[tool.hydrust]` table of `pyproject.toml`. If both exist, `hydrust.toml` wins.
+
+```toml
+# pyproject.toml. In hydrust.toml, write [[context]].
+
+# The primary config is in a package. Experiment files are in the workspace, launched as
+#   my-app -cd experiments/<name>/configs +experiment=<file>
+[[tool.hydrust.context]]
+main = "my_app.cli:main"
+config-dir = "experiments/*/configs"
+overrides = ["+experiment=*"]
+
+# Many primary configs in one package
+[[tool.hydrust.context]]
+config-path = "pkg://my_app.conf.benchmark"
+config-name = ["*", "../full/benchmark/*"]
+overrides = [[], ["predictor=baseline"]]
+```
+
+| Key | Meaning |
+| --- | ------- |
+| `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals. |
+| `config-path` | The directory or `pkg://` package of the primary config (`-cp`). |
+| `config-name` | The primary config (`-cn`): one name or a list. A name can be a glob and can contain `..`. |
+| `config-dir` | An extra search path directory (`-cd`). It can be a glob; each match is the search path of the files under it. `**` matches any number of directories, also none: `research/**/configs`. |
+| `overrides` | The overrides of the launch. A list of lists gives one context per list. A comma list such as `db=mysql,postgres` gives one context per choice. |
+
+Paths are relative to the project file. `*` and `?` do not cross a directory; a `**` component matches any number of directories, also none. A glob says which files a block applies to. It never starts a scan. A block makes a file **runnable** when the file is `<config-path>/<config-name>.yaml`, or when the file is `<search path root>/<group>/<option>.yaml` and an override such as `+experiment=*` matches it. If two blocks make a file runnable, the first block wins. A file in a declared config directory that no block makes runnable is a **fragment**, and a file outside every declared directory is unknown: both keep the single-file check.
+
+`hydrust.toml` takes `[[context]]` at the top level. A `tool` table in it is an error.
+
+The server reads the same project file and `run` directives. It watches the project file and the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of the open documents when one changes on disk.
 
 #### Continuous integration
 

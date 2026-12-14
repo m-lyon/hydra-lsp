@@ -59,7 +59,7 @@ tower-lsp defaults `concurrency_level` to 4. Every handler that does real work h
 
 > in-flight pool jobs ≤ in-flight handlers
 
-The one exception is the push refresh after a watched Python file changes, which hands one job per open Hydra document to the worker pool at once. It breaks the bound, but in the harmless direction: one handler can fill the worker pool.
+The one exception is the push refresh after a watched Python file, config file or project file changes, which hands one job per open document to the worker pool at once. It breaks the bound, but in the harmless direction: one handler can fill the worker pool.
 
 At the default of 4, with 5 pool threads, part of the pool sizing is unreachable and `numThreads` above 4 does nothing at all: the queue that fills under load is tower-lsp's admission gate, not rayon's.
 
@@ -79,7 +79,8 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `diagnostic` (pull) | snapshot → **worker pool** |
-| `did_open`, `did_change` | **inline**: input update, then `is_hydra_file` under the lock; then push diagnostics, if the client uses push |
+| `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push |
+| `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
 | push diagnostics (`publish_diagnostics_if_needed`) | snapshot → **worker pool**, in rounds — see below |
 
 `cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites.
@@ -107,7 +108,7 @@ The default is 2 + 3 however large the machine is. Scaling with cores is the obv
 Neither pool's useful width grows with cores:
 
 - **Latency = 2.** `semanticTokens/full` and `signatureHelp` fire together on an edit and are badly matched in cost — token extraction is cheap once the document is parsed and its targets are resolved, while signature help can sit in a cold `resolved_definition` reading and parsing Python. Two threads stop the cheap one queueing behind the expensive one. A third would need a third concurrent request, and in practice that means hover, which happens when the pointer rests rather than while typing.
-- **Worker = 3.** The one real fan-out is re-validating every open Hydra document after a watched `.py` file changes. That fan-out is already well below the open-document count, because documents sharing a `_target_` share one `resolved_definition` key. Three rather than two because this pool absorbs whole-workspace bursts while the latency pool only ever has one cursor position to answer for.
+- **Worker = 3.** The one real fan-out is re-validating every open document after a watched `.py` file, config file or the project file changes. That fan-out is already well below the open-document count, because documents sharing a `_target_` share one `resolved_definition` key. Three rather than two because this pool absorbs whole-workspace bursts while the latency pool only ever has one cursor position to answer for.
 
 Reference point: ruff and ty cap their background pool at `min(available_parallelism, 4)` and run a single fmt thread (`ty_server/src/lib.rs`, `ty_server/src/server/schedule.rs`).
 
@@ -162,7 +163,7 @@ Worth stating explicitly because getting it wrong is silent and affects everybod
 
 Hover, signature help, go to definition and completion each run as one job: `cursor_job` in `src/backend/handlers/lookup.rs` takes a snapshot and hands the job the document input and the position. The job runs `parsed_yaml`, finds the object under the cursor, and resolves the Python, all on that one snapshot. Go to definition also tries its module and definition prefixes in the same job.
 
-Two things stay on the runtime thread, because both are cheap: the feature toggle, and `is_hydra_file`, which `did_open` and `did_change` have already cached. `hydra_snapshot` checks it under the same lock that takes the snapshot, so a request on a YAML file that is not a Hydra file costs no pool job.
+Two things stay on the runtime thread, because both are cheap: the feature toggle, and `is_hydra_file`, which is one scan of the text that salsa then caches. `hydra_snapshot` checks it under the same lock that takes the snapshot, so a request on a YAML file that is not a Hydra file costs no pool job.
 
 The handlers used to parse and find the object under `db.lock()` on the runtime thread, and only send the Python lookup to the pool. The parse is cached, but signature help and completion fire on the same keystroke as the edit, so they were often the first caller after it. Once a cursor request needs the composed config, finding the object reads and parses other files from disk, which must not block the runtime thread. One snapshot for the whole request also means the cursor position and the Python lookup always see the same text.
 
@@ -192,6 +193,22 @@ Moving the run to a pool makes it cancellable, and unlike pull, push has no clie
 - **A cancelled round that is still the latest retries.** A write cancels every snapshot, not just those for the document it touched, so an edit to one document cancels the push for another. If the round is still the latest, nothing else will publish for that document, so it takes a fresh snapshot and runs again. If a newer round has started, it is dropped, because that round will publish.
 
 A retry normally needs a write first, so it cannot spin. The exception is a panic in a query another thread was computing, which salsa reports to the waiting job as a cancellation. That retry computes the query itself and gets the panic, so it ends after a round or two.
+
+### The diagnostics job decides whether a document is a Hydra file
+
+A context can make a file a Hydra file: a block of the project file that makes it runnable, with no `_target_`, marker comment or `defaults` list in its text. Finding the contexts of a file reads the project file, and for a `main` key or a `run` directive it reads Python files and other configs. None of that may run on the runtime thread.
+
+So the diagnostics job makes the decision. `document_diagnostics` in `src/ide/diagnostics/report.rs` loads the project file, finds the contexts of the document, and returns an empty list for a document that is not a Hydra file and that no context makes runnable. `did_open` and `did_change` used to check `is_hydra_file` under the lock and clear the diagnostics of a document that failed it. They now start a push round for every document, and the empty list from the job is the clear. The cost is one worker-pool job for an edit to a YAML file that is not a Hydra file. With no project file, that job is two cached file lookups and the cached `is_hydra_file`.
+
+The project file is a salsa query over a `ruff_db` file (`parsed_project_file` in `src/context/project.rs`). There is no reload step on the runtime thread: `did_change_watched_files` calls `File::sync_path` for the project file, as it does for a Python file, and the next job reads it again.
+
+Config files are watched in the same way (`WATCHED_YAML_GLOB`), because a context reads a config that is not open from disk: `find_config`, `has_group` and `parsed_yaml_file` all read `ruff_db` files. The runtime thread only syncs the path, and for a created or deleted file its ancestor directories. Nothing is parsed there. The diagnostics of the open documents are then refreshed as after a Python change, and no semantic tokens refresh is sent, because tokens do not depend on another config. The file of an open document can change on disk too, for example on save. The sync does not touch the document's input, so the buffer still gives its text; the cost is one more diagnostics round for the open documents.
+
+Another open document wins over its file on disk, and the job must find it without the live `document_inputs` map. `get_or_create_input` holds the shard guard of a document while its salsa write waits for every snapshot to drop. A job that waited for that guard would hold its snapshot, so the job and the edit would wait for each other. A lookup of any key in the same shard is enough, also of a key that is absent.
+
+So a job reads a copy. `open_documents` on the backend is an `Arc<HashMap>` of the same entries. `get_or_create_input` replaces it when it adds a document, which is the only time the entries change, because an input is never removed and never changes for its URI. `diagnostics_job` takes the copy on the runtime thread with one `Arc` clone, and `OpenBuffers` in `src/backend/session.rs` reads it in the job with no lock. It skips a closed document by its empty text, read on the job's snapshot. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old copy.
+
+The cursor requests still gate on `is_hydra_file` on the runtime thread. A file that only a project-file context makes a Hydra file gets diagnostics, and no hover or completion.
 
 ### Handlers never await the client
 
@@ -240,7 +257,7 @@ In `hydra-lsp`:
 
 - `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
-- `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_input`; the `document_inputs` lock order is documented on the field in `src/backend.rs`.
+- `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_input`, `OpenBuffers`; the `document_inputs` lock order is documented on the field in `src/backend.rs`.
 - `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `cursor_lookup` in `lookup.rs`.
 - `src/backend/handlers/diagnostic.rs` — the pull handler, and the push path: `publish_diagnostics_for_document` and its rounds. The report building is in `src/ide/diagnostics/report.rs`.
 - `src/backend/outbox.rs` — the outbound queue and its drain task.

@@ -366,12 +366,23 @@ pub struct ParsedContent {
     pub file_suppressions: HashSet<DiagnosticRule>,
     /// File-wide `_convert_` and `_recursive_` directives from header comments
     pub instantiate_directives: InstantiateDirectives,
+    /// The `# hydrust: run[...]` directives from header comments, in order
+    pub run_directives: Vec<RunDirective>,
     /// The whole document as a tree. `None` for an empty document.
     pub tree: Option<ConfigNode>,
     /// The top-level `defaults` list
     pub defaults: Option<DefaultsList>,
     /// The `# @package` header
     pub package: Option<PackageHeader>,
+}
+
+/// One `# hydrust: run[...]` header directive: a Hydra launch that the file runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunDirective {
+    /// The text in the brackets: the launch, with no program name.
+    pub text: String,
+    /// The range of the directive, from `run` to the closing bracket.
+    pub range: Range,
 }
 
 /// Pre-extracted text from an inline `_args_: [...]` flow sequence.

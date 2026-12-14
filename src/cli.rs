@@ -4,6 +4,7 @@
 //! issues with `_target_` resolution and parameter validation. `server` runs
 //! the same analysis as a language server (`backend/server.rs`).
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::stderr;
@@ -15,16 +16,17 @@ use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand,
 use colored::Colorize;
 use ignore::WalkBuilder;
 use ruff_db::files::{File, FilePath};
-use ruff_db::system::SystemPathBuf;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 use tracing::{Level, debug, error, info, warn};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
 use hydrust::{
-    ConvertMode, DiagnosticRule, DocumentInput, HydraDatabase, InstantiateDefaults, PythonConfig,
-    ResolveError, RuleLevel, RuleSeverities, is_hydra_text, parsed_yaml, render_params,
-    validate_document,
+    ConvertMode, DiagnosticRule, DocumentContexts, DocumentInput, FileContexts, HydraDatabase,
+    InstantiateDefaults, Launch, NoOpenDocuments, ProjectFile, PythonConfig, ResolveError,
+    RuleLevel, RuleSeverities, document_file_contexts, is_hydra_text, is_override_argument,
+    load_project_file, long_flag, parsed_yaml, render_params, validate_document_in_contexts,
 };
 
 use std::collections::HashMap;
@@ -65,11 +67,35 @@ struct ServerCommand {
 
 #[derive(Args)]
 struct CheckCommand {
-    /// Files or directories to check. Directories are searched recursively for
-    /// `.yaml` and `.yml` files, following symlinks, honouring `.gitignore` and
-    /// `.ignore` files and skipping hidden files and directories.
-    #[arg(required = true, value_name = "PATH")]
-    paths: Vec<PathBuf>,
+    /// Files or directories to check, and Hydra overrides. Directories are
+    /// searched recursively for `.yaml` and `.yml` files, following symlinks,
+    /// honouring `.gitignore` and `.ignore` files and skipping hidden files and
+    /// directories. An argument that contains `=`, or starts with `+` or `~`, is
+    /// an override of the launch, such as `+experiment=baseline`. With no path,
+    /// the primary config of the launch is checked.
+    #[arg(
+        required_unless_present_any = ["config_path", "config_name", "config_dir", "main"],
+        value_name = "PATH|OVERRIDE"
+    )]
+    arguments: Vec<String>,
+
+    /// The directory or `pkg://` package of the primary config, as Hydra's `-cp`
+    /// (also written `-cp`). A relative directory starts at the current directory.
+    #[arg(long, value_name = "PATH", help_heading = "Hydra launch")]
+    config_path: Option<String>,
+
+    /// The primary config, as Hydra's `-cn` (also written `-cn`)
+    #[arg(long, value_name = "NAME", help_heading = "Hydra launch")]
+    config_name: Option<String>,
+
+    /// An extra config search path directory, as Hydra's `-cd` (also written `-cd`)
+    #[arg(long, value_name = "DIR", help_heading = "Hydra launch")]
+    config_dir: Option<String>,
+
+    /// Read the config path and name from the `@hydra.main` decorator of this
+    /// function
+    #[arg(long, value_name = "MODULE:FUNCTION", help_heading = "Hydra launch")]
+    main: Option<String>,
 
     /// Working directory for resolving Python modules (defaults to current directory)
     #[arg(short, long)]
@@ -155,9 +181,12 @@ impl fmt::Debug for OptionalPath<'_> {
 
 impl fmt::Debug for CheckCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let paths: Vec<String> = self.paths.iter().map(|p| p.display().to_string()).collect();
         f.debug_struct("CheckCommand")
-            .field("paths", &paths)
+            .field("arguments", &self.arguments)
+            .field("config_path", &self.config_path)
+            .field("config_name", &self.config_name)
+            .field("config_dir", &self.config_dir)
+            .field("main", &self.main)
             .field("workspace", &OptionalPath(self.workspace.as_ref()))
             .field("python", &OptionalPath(self.python.as_ref()))
             .field("verbosity", &self.verbosity)
@@ -245,8 +274,28 @@ impl FileReport {
     }
 }
 
+/// The command line with Hydra's `-cp`, `-cn` and `-cd` of `hydrust check` in their long
+/// form. clap reads `-cp` as the short flags `-c` and `-p`.
+fn with_long_hydra_flags(arguments: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let arguments: Vec<OsString> = arguments.collect();
+    if arguments.get(1).and_then(|command| command.to_str()) != Some("check") {
+        return arguments;
+    }
+    let mut options_ended = false;
+    arguments
+        .into_iter()
+        .map(|argument| {
+            options_ended |= argument == "--";
+            match argument.to_str().and_then(long_flag) {
+                Some(long) if !options_ended => OsString::from(long),
+                _ => argument,
+            }
+        })
+        .collect()
+}
+
 fn main() {
-    let matches = Cli::command().get_matches();
+    let matches = Cli::command().get_matches_from(with_long_hydra_flags(std::env::args_os()));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let args = match &cli.command {
         Command::Check(args) => args,
@@ -298,12 +347,83 @@ fn main() {
     }
 }
 
+/// The Hydra launch that the flags and overrides of the command line state, and the
+/// paths to check.
+fn launch_and_paths(args: &CheckCommand) -> anyhow::Result<(Launch, Vec<PathBuf>)> {
+    let mut launch_arguments: Vec<String> = Vec::new();
+    let flags = [
+        ("--config-path", &args.config_path),
+        ("--config-name", &args.config_name),
+        ("--config-dir", &args.config_dir),
+        ("--main", &args.main),
+    ];
+    for (flag, value) in flags {
+        if let Some(value) = value {
+            launch_arguments.push(flag.to_string());
+            launch_arguments.push(value.clone());
+        }
+    }
+    let mut paths = Vec::new();
+    for argument in &args.arguments {
+        if is_override_argument(argument) {
+            launch_arguments.push(argument.clone());
+        } else {
+            paths.push(PathBuf::from(argument));
+        }
+    }
+    let launch = Launch::parse(&launch_arguments).map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok((launch, paths))
+}
+
+/// Where the contexts of a checked file come from.
+enum ContextSource<'a> {
+    /// The flags and overrides of the command line. A relative directory starts at
+    /// `base`.
+    CommandLine {
+        launch: &'a Launch,
+        base: &'a SystemPath,
+    },
+    /// The `run` directives of the file, else the project file.
+    Declared(Option<&'a ProjectFile>),
+}
+
+/// The primary config of `launch`, as the one file to check.
+fn primary_target(
+    launch: &Launch,
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    base: &SystemPath,
+) -> anyhow::Result<CheckTarget> {
+    let contexts = launch
+        .contexts(db, python_config, base, None)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let context = contexts.first().expect("a launch has a context");
+    let Some(primary) = &context.primary else {
+        anyhow::bail!("No path to check: give a path, or a primary config with -cn or --main");
+    };
+    let search_path = context.resolve(db, python_config, &NoOpenDocuments);
+    let Some(file) = search_path.find_config(db, &NoOpenDocuments, primary) else {
+        anyhow::bail!("Could not find the primary config `{primary}` on the config search path");
+    };
+    let path = file.path.as_std_path().to_path_buf();
+    let bases: Vec<PathBuf> = vec![base.as_std_path().to_path_buf()];
+    Ok(CheckTarget {
+        display: display_path(&path, &bases),
+        path,
+        explicit: true,
+    })
+}
+
 fn run(args: &CheckCommand, rule_levels: &RuleSeverities) -> anyhow::Result<i32> {
-    let targets = collect_targets(&args.paths)?;
+    let (launch, paths) = launch_and_paths(args)?;
+    if paths.is_empty() && launch.config_name.is_none() && launch.main.is_none() {
+        anyhow::bail!("No path to check: give a path, or a primary config with -cn or --main");
+    }
+    let mut targets = collect_targets(&paths)?;
     // Resolved before the empty check so that a bad `--workspace` is a usage
     // error regardless of what happens to be on disk.
     let workspace_root = resolve_workspace_root(args)?;
-    if targets.is_empty() {
+    if targets.is_empty() && !paths.is_empty() {
         eprintln!(
             "{}: no YAML files found in the given path(s)",
             "warning".yellow().bold()
@@ -311,7 +431,6 @@ fn run(args: &CheckCommand, rule_levels: &RuleSeverities) -> anyhow::Result<i32>
         emit(args.format, &[])?;
         return Ok(0);
     }
-    info!("Checking {} file(s)", targets.len());
 
     info!("Workspace root: {}", workspace_root.display());
 
@@ -339,18 +458,57 @@ fn run(args: &CheckCommand, rule_levels: &RuleSeverities) -> anyhow::Result<i32>
     // A one-shot check never syncs files, so every file created from here on
     // can be `NEVER_CHANGE`.
     ruff_db::Db::files(&db).freeze();
+    let workspace_path = SystemPathBuf::from(workspace_root.to_string_lossy().into_owned());
     let python_config = PythonConfig::frozen(
         &db,
-        SystemPathBuf::from(workspace_root.to_string_lossy().into_owned()),
+        workspace_path.clone(),
         python_interpreter.clone().map(SystemPathBuf::from),
     );
     db.set_python_config(python_config);
+
+    // Canonical, as the paths of the targets are.
+    let current_directory = std::env::current_dir()?.canonicalize()?;
+    let current_directory = SystemPathBuf::from_path_buf(current_directory).map_err(|path| {
+        anyhow::anyhow!("The current directory is not UTF-8: {}", path.display())
+    })?;
+    let project;
+    let source = if launch.is_empty() {
+        project =
+            load_project_file(&db, &workspace_path).map_err(|error| anyhow::anyhow!(error))?;
+        ContextSource::Declared(project.as_ref())
+    } else {
+        // Read `--main` once, so that a function that cannot be read is a usage error.
+        launch
+            .contexts(&db, python_config, &current_directory, None)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        ContextSource::CommandLine {
+            launch: &launch,
+            base: &current_directory,
+        }
+    };
+    if paths.is_empty() {
+        targets.push(primary_target(
+            &launch,
+            &db,
+            python_config,
+            &current_directory,
+        )?);
+    }
+    info!("Checking {} file(s)", targets.len());
 
     let mut reports = Vec::with_capacity(targets.len());
     let mut not_hydra = 0usize;
     let mut vanished = 0usize;
     for target in &targets {
-        match check_target(target, args, &db, python_config, rule_levels, defaults) {
+        match check_target(
+            target,
+            args,
+            &db,
+            python_config,
+            rule_levels,
+            defaults,
+            &source,
+        ) {
             CheckOutcome::Report(report) => reports.push(report),
             CheckOutcome::NotHydra => not_hydra += 1,
             CheckOutcome::Vanished => vanished += 1,
@@ -627,6 +785,43 @@ enum CheckOutcome {
     Vanished,
 }
 
+/// The contexts of the file at `path`, whose text is in `input`.
+fn target_contexts(
+    target: &CheckTarget,
+    path: &SystemPath,
+    input: DocumentInput,
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    source: &ContextSource<'_>,
+) -> FileContexts {
+    match source {
+        ContextSource::Declared(project) => {
+            document_file_contexts(db, python_config, &NoOpenDocuments, *project, path, input)
+        }
+        ContextSource::CommandLine { launch, base } => {
+            let contexts: Vec<_> = launch
+                .contexts(db, python_config, base, Some(path))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|context| {
+                    let search_path = context.resolve(db, python_config, &NoOpenDocuments);
+                    context
+                        .group_of(db, &NoOpenDocuments, &search_path, path)
+                        .is_some()
+                })
+                .collect();
+            if contexts.is_empty() {
+                warn!(
+                    "{} is not on the config search path of the launch; checking it alone",
+                    target.display
+                );
+                return FileContexts::unknown();
+            }
+            FileContexts::explicit(contexts)
+        }
+    }
+}
+
 /// Check a single file.
 fn check_target(
     target: &CheckTarget,
@@ -635,6 +830,7 @@ fn check_target(
     python_config: PythonConfig,
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
+    source: &ContextSource<'_>,
 ) -> CheckOutcome {
     let file_path = &target.path;
     debug!("Checking file: {}", target.display);
@@ -671,7 +867,14 @@ fn check_target(
     };
     debug!("File content length: {} bytes", content.len());
 
-    if !is_hydra_text(&content) {
+    let is_hydra = is_hydra_text(&content);
+    let input = DocumentInput::new(db, content, 0);
+    let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
+    let contexts = path
+        .as_deref()
+        .map(|path| target_contexts(target, path, input, db, python_config, source));
+    // A file that a context reaches counts as a Hydra file.
+    if !is_hydra && !contexts.as_ref().is_some_and(FileContexts::is_runnable) {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);
             return CheckOutcome::NotHydra;
@@ -685,8 +888,23 @@ fn check_target(
     }
 
     debug!("Parsing and validating YAML content...");
-    let input = DocumentInput::new(db, content, 0);
-    let diagnostics = match validate_document(db, input, rule_levels, defaults, python_config) {
+    let document = path
+        .as_deref()
+        .zip(contexts.as_ref())
+        .map(|(path, contexts)| DocumentContexts {
+            path,
+            contexts,
+            open: &NoOpenDocuments,
+        });
+    let validated = validate_document_in_contexts(
+        db,
+        input,
+        rule_levels,
+        defaults,
+        python_config,
+        document.as_ref(),
+    );
+    let diagnostics = match validated {
         Ok(diagnostics) => diagnostics,
         Err(e) => {
             error!("Failed to parse YAML: {}", e);
