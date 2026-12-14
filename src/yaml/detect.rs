@@ -46,7 +46,8 @@ fn defaults_key_value(line: &str) -> Option<&str> {
     (value.is_empty() || value.starts_with(char::is_whitespace)).then_some(value)
 }
 
-/// Check for Hydra comment markers (# @hydra, # @package, # hydra:)
+/// Check for Hydra comment markers (# @hydra, # @package, # hydra:) and for a
+/// `# hydrust: run[...]` directive, which states a launch
 fn has_hydra_comment(content: &str) -> bool {
     content
         .lines()
@@ -56,6 +57,7 @@ fn has_hydra_comment(content: &str) -> bool {
             trimmed.starts_with("# @hydra")
                 || trimmed.starts_with("# @package")
                 || trimmed.starts_with("# hydra:")
+                || (trimmed.starts_with("# hydrust:") && trimmed.contains("run["))
         })
 }
 
@@ -145,6 +147,17 @@ pub(super) fn find_valid_target_key(line: &str) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_run_directive_marks_a_hydra_file() {
+        assert!(is_hydra_text("# hydrust: run[-cn config]\nname: a\n"));
+        assert!(is_hydra_text(
+            "# hydrust: ignore[missing-argument], run[]\nname: a\n"
+        ));
+        assert!(!is_hydra_text(
+            "# hydrust: ignore[missing-argument]\nname: a\n"
+        ));
+    }
 
     #[test]
     fn test_is_hydra_file_with_comment() {

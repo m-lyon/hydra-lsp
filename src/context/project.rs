@@ -1,0 +1,948 @@
+//! The project file: `hydrust.toml`, or `[tool.hydrust]` in `pyproject.toml`, with the
+//! `[[context]]` blocks that say which launches the project has.
+
+use std::sync::Arc;
+
+use ruff_db::files::{File, system_path_to_file};
+use ruff_db::source::source_text;
+use ruff_db::system::{SystemPath, SystemPathBuf};
+use serde::Deserialize;
+
+use super::glob::{
+    has_wildcard, matches_absolute, matches_path, matching_ancestors, normalize, relative_from,
+};
+use super::launch::{root_directory, search_path_root, strip_extension};
+use super::main_decorator::project_main;
+use super::overrides::{Override, expand_sweeps};
+use super::{CONFIG_EXTENSION, Context, FileContexts, FileStatus};
+use crate::compose::{ConfigSearchPath, SearchPathRoot};
+use crate::python::environment::PythonConfig;
+
+const HYDRUST_TOML: &str = "hydrust.toml";
+const PYPROJECT_TOML: &str = "pyproject.toml";
+
+/// The names of the project file, in order of precedence.
+pub const PROJECT_FILE_NAMES: [&str; 2] = [HYDRUST_TOML, PYPROJECT_TOML];
+
+pub fn is_project_file_name(name: &str) -> bool {
+    PROJECT_FILE_NAMES.contains(&name)
+}
+
+/// The contexts a project declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFile {
+    /// The file the blocks come from. Relative paths in it start at its directory.
+    pub path: SystemPathBuf,
+    pub blocks: Vec<ContextBlock>,
+}
+
+/// One `[[context]]` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextBlock {
+    /// `module:function`, whose `@hydra.main` decorator gives the defaults of
+    /// `config-path` and `config-name`.
+    pub main: Option<String>,
+    /// The directory or `pkg://` package of the primary config.
+    pub config_path: Option<String>,
+    /// The primary configs. A name can be a glob and can contain `..`.
+    pub config_names: Vec<String>,
+    /// An extra search path directory. It can be a glob; each match is the search path of
+    /// the files under it.
+    pub config_dir: Option<String>,
+    /// The overrides of each launch. One empty list when the block gives none.
+    pub overrides: Vec<Vec<Override>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawBlock {
+    main: Option<String>,
+    config_path: Option<String>,
+    config_name: Option<OneOrMany>,
+    config_dir: Option<String>,
+    overrides: Option<RawOverrides>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawOverrides {
+    One(Vec<String>),
+    Many(Vec<Vec<String>>),
+}
+
+impl ContextBlock {
+    fn from_raw(raw: RawBlock) -> Result<Self, String> {
+        let config_names = match raw.config_name {
+            None => Vec::new(),
+            Some(OneOrMany::One(name)) => vec![name],
+            Some(OneOrMany::Many(names)) => names,
+        };
+        let launches = match raw.overrides {
+            None => vec![Vec::new()],
+            Some(RawOverrides::One(launch)) => vec![launch],
+            Some(RawOverrides::Many(launches)) => launches,
+        };
+        let overrides = launches
+            .iter()
+            .map(|launch| {
+                launch
+                    .iter()
+                    .map(|text| Override::parse(text).map_err(|error| error.to_string()))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if raw.main.is_none() && raw.config_path.is_none() && raw.config_dir.is_none() {
+            return Err(
+                "a context needs one of `main`, `config-path` and `config-dir`".to_string(),
+            );
+        }
+        Ok(Self {
+            main: raw.main,
+            config_path: raw.config_path,
+            config_names,
+            config_dir: raw.config_dir,
+            overrides,
+        })
+    }
+}
+
+/// The blocks in the text of the project file named `name`. `None` for a `pyproject.toml`
+/// with no `[tool.hydrust]` table.
+fn parse_blocks(name: &str, text: &str) -> Result<Option<Vec<ContextBlock>>, String> {
+    let document: toml::Table = text.parse().map_err(|error: toml::de::Error| {
+        // The message of the toml crate ends with a line break.
+        error.to_string().trim_end().to_string()
+    })?;
+    let table = if name == PYPROJECT_TOML {
+        let Some(tool) = document.get("tool").and_then(|tool| tool.get("hydrust")) else {
+            return Ok(None);
+        };
+        tool.as_table()
+            .ok_or_else(|| "`tool.hydrust` must be a table".to_string())?
+    } else {
+        if document.contains_key("tool") {
+            return Err(format!(
+                "`{HYDRUST_TOML}` takes `[[context]]` at the top level, not `[[tool.hydrust.context]]`"
+            ));
+        }
+        &document
+    };
+    let Some(contexts) = table.get("context") else {
+        return Ok(Some(Vec::new()));
+    };
+    let contexts = contexts
+        .as_array()
+        .ok_or_else(|| "`context` must be an array of tables: write `[[context]]`".to_string())?;
+    contexts
+        .iter()
+        .enumerate()
+        .map(|(index, context)| {
+            let in_block = |error: String| format!("context {}: {error}", index + 1);
+            let raw: RawBlock = context
+                .clone()
+                .try_into()
+                .map_err(|error: toml::de::Error| in_block(error.message().to_string()))?;
+            ContextBlock::from_raw(raw).map_err(in_block)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// The result of reading one project file. Equality is by pointer, as for `ParsedYaml`.
+#[derive(Clone)]
+pub struct ParsedProjectFile {
+    inner: Arc<Result<Option<ProjectFile>, String>>,
+}
+
+impl PartialEq for ParsedProjectFile {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for ParsedProjectFile {}
+
+/// Depends on the text of `file`, so it is read again after `File::sync_path` reports a
+/// change to it.
+#[salsa::tracked(returns(clone), no_eq)]
+fn parsed_project_file(db: &dyn ruff_db::Db, file: File) -> ParsedProjectFile {
+    let path = file.path(db).as_system_path().map(SystemPath::to_path_buf);
+    let name = path.as_deref().and_then(SystemPath::file_name);
+    let result = match (&path, name) {
+        (Some(path), Some(name)) => parse_blocks(name, source_text(db, file).as_str())
+            .map(|blocks| {
+                blocks.map(|blocks| ProjectFile {
+                    path: path.clone(),
+                    blocks,
+                })
+            })
+            .map_err(|error| format!("{path}: {error}")),
+        _ => Ok(None),
+    };
+    if let Err(error) = &result {
+        tracing::warn!("Ignoring the project file: {error}");
+    }
+    ParsedProjectFile {
+        inner: Arc::new(result),
+    }
+}
+
+/// The project file in the directory `root`: `hydrust.toml`, else the `[tool.hydrust]`
+/// table of `pyproject.toml`. `Ok(None)` when the directory has neither. `Err` holds the
+/// message for a file that cannot be read.
+///
+/// The files are read through `ruff_db` files, so the result follows `File::sync_path`.
+pub fn load_project_file(
+    db: &dyn ruff_db::Db,
+    root: &SystemPath,
+) -> Result<Option<ProjectFile>, String> {
+    for name in PROJECT_FILE_NAMES {
+        let Ok(file) = system_path_to_file(db, root.join(name)) else {
+            continue;
+        };
+        match &*parsed_project_file(db, file).inner {
+            Ok(None) => continue,
+            Ok(Some(project)) => return Ok(Some(project.clone())),
+            Err(error) => return Err(error.clone()),
+        }
+    }
+    Ok(None)
+}
+
+/// What one block says about one file.
+#[derive(Default)]
+struct BlockMatch {
+    contexts: Vec<Context>,
+    /// Whether the file is in a config directory of the block.
+    inside: bool,
+}
+
+impl ProjectFile {
+    /// The directory that the relative paths of the file start at.
+    pub fn directory(&self) -> &SystemPath {
+        self.path.parent().unwrap_or(&self.path)
+    }
+
+    /// The contexts of the config file `path`: those of the first block that makes it
+    /// runnable.
+    pub fn file_contexts(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        path: &SystemPath,
+    ) -> FileContexts {
+        let mut inside = false;
+        for block in &self.blocks {
+            let found = block.match_file(db, python, self.directory(), path);
+            if !found.contexts.is_empty() {
+                return FileContexts {
+                    status: FileStatus::Runnable,
+                    contexts: found.contexts,
+                    errors: Vec::new(),
+                };
+            }
+            inside |= found.inside;
+        }
+        FileContexts {
+            status: if inside {
+                FileStatus::Fragment
+            } else {
+                FileStatus::Unknown
+            },
+            contexts: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+}
+
+impl ContextBlock {
+    fn match_file(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        directory: &SystemPath,
+        path: &SystemPath,
+    ) -> BlockMatch {
+        let main = match &self.main {
+            Some(main) => match project_main(db, python, main) {
+                Some(main) => Some(main),
+                None => return BlockMatch::default(),
+            },
+            None => None,
+        };
+        let primary_root = match &self.config_path {
+            Some(config_path) => Some(search_path_root(config_path, directory)),
+            None => main.as_ref().and_then(|main| main.config_root()),
+        };
+        let primary_directory = primary_root
+            .as_ref()
+            .and_then(|root| root_directory(db, python, root, directory));
+        let config_names: Vec<&str> = if self.config_names.is_empty() {
+            main.iter()
+                .filter_map(|main| main.config_name.as_deref())
+                .collect()
+        } else {
+            self.config_names.iter().map(String::as_str).collect()
+        };
+
+        // Each directory that the config directory can be for this file, with its root.
+        let extras: Vec<(Option<SearchPathRoot>, Option<SystemPathBuf>)> = match &self.config_dir {
+            None => vec![(None, None)],
+            Some(config_dir) => match search_path_root(config_dir, directory) {
+                // Only the text of the key is a pattern: the directory it starts at can
+                // hold `?`, as the `\\?\` prefix of a Windows path does.
+                SearchPathRoot::Directory(pattern) if has_wildcard(config_dir) => {
+                    let matches: Vec<_> = matching_ancestors(&pattern, path)
+                        .map(|found| {
+                            let found = found.to_path_buf();
+                            (Some(SearchPathRoot::Directory(found.clone())), Some(found))
+                        })
+                        .collect();
+                    if matches.is_empty() {
+                        // The directory of this launch is not known from this file.
+                        vec![(Some(SearchPathRoot::Unsupported(config_dir.clone())), None)]
+                    } else {
+                        matches
+                    }
+                }
+                root => {
+                    let found = root_directory(db, python, &root, directory);
+                    vec![(Some(root), found)]
+                }
+            },
+        };
+        let launches: Vec<Vec<Override>> = self
+            .overrides
+            .iter()
+            .flat_map(|overrides| expand_sweeps(overrides))
+            .collect();
+
+        let mut found = BlockMatch::default();
+        for (extra_root, extra_directory) in extras {
+            let search_path =
+                ConfigSearchPath::new(primary_root.iter().cloned().chain(extra_root).collect());
+            let launch = BlockLaunch {
+                search_path: &search_path,
+                base: directory,
+                primary_directory: primary_directory.as_deref(),
+                extra_directory: extra_directory.as_deref(),
+                config_names: &config_names,
+                launches: &launches,
+            };
+            found.inside |= launch.holds(path);
+            for context in launch.contexts(path) {
+                if !found.contexts.contains(&context) {
+                    found.contexts.push(context);
+                }
+            }
+        }
+        found
+    }
+}
+
+/// A block with one directory chosen for its config directory.
+struct BlockLaunch<'a> {
+    search_path: &'a ConfigSearchPath,
+    base: &'a SystemPath,
+    primary_directory: Option<&'a SystemPath>,
+    extra_directory: Option<&'a SystemPath>,
+    config_names: &'a [&'a str],
+    launches: &'a [Vec<Override>],
+}
+
+impl BlockLaunch<'_> {
+    fn directories(&self) -> impl Iterator<Item = &SystemPath> {
+        [self.primary_directory, self.extra_directory]
+            .into_iter()
+            .flatten()
+    }
+
+    fn holds(&self, path: &SystemPath) -> bool {
+        self.directories()
+            .any(|directory| path.starts_with(directory))
+    }
+
+    fn context(&self, primary: Option<String>, overrides: Vec<Override>) -> Context {
+        Context {
+            primary,
+            search_path: self.search_path.clone(),
+            overrides,
+            base: self.base.to_path_buf(),
+        }
+    }
+
+    /// The contexts that make the config file `path` runnable: as a primary config, else
+    /// as the config that an override selects.
+    fn contexts(&self, path: &SystemPath) -> Vec<Context> {
+        let Some(stem) = path.as_str().strip_suffix(CONFIG_EXTENSION) else {
+            return Vec::new();
+        };
+        let stem = SystemPath::new(stem);
+
+        if let Some(primary_directory) = self.primary_directory {
+            let is_primary = self.config_names.iter().any(|name| {
+                let pattern = normalize(&primary_directory.join(strip_extension(name)));
+                matches_absolute(&pattern, stem)
+            });
+            if is_primary {
+                let primary = relative_from(stem, primary_directory);
+                return self
+                    .launches
+                    .iter()
+                    .map(|overrides| self.context(Some(primary.clone()), overrides.clone()))
+                    .collect();
+            }
+        }
+
+        let primaries: Vec<Option<String>> = {
+            let named: Vec<Option<String>> = self
+                .config_names
+                .iter()
+                .filter(|name| !has_wildcard(name))
+                .map(|name| Some(strip_extension(name).to_string()))
+                .collect();
+            if named.is_empty() { vec![None] } else { named }
+        };
+        let mut contexts = Vec::new();
+        for root in self.directories() {
+            let Ok(relative) = stem.strip_prefix(root) else {
+                continue;
+            };
+            let config_path = relative.as_str().replace('\\', "/");
+            for launch in self.launches {
+                for (index, item) in launch.iter().enumerate() {
+                    let Some(pattern) = item.config_path() else {
+                        continue;
+                    };
+                    if !matches_path(&pattern, &config_path) {
+                        continue;
+                    }
+                    let group = item.key.trim_matches('/');
+                    let mut overrides = launch.clone();
+                    overrides[index] = if has_wildcard(group) {
+                        // The pattern does not say where the group ends, so the option
+                        // is the file name.
+                        let Some((group, option)) = config_path.rsplit_once('/') else {
+                            continue;
+                        };
+                        Override {
+                            key: group.to_string(),
+                            value: Some(option.to_string()),
+                            ..item.clone()
+                        }
+                    } else {
+                        item.with_value(&config_path[group.len() + 1..])
+                    };
+                    for primary in &primaries {
+                        contexts.push(self.context(primary.clone(), overrides.clone()));
+                    }
+                }
+            }
+        }
+        contexts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ruff_db::files::File;
+
+    use super::*;
+    use crate::compose::test_support::Fixture;
+    use crate::database::HydraDatabase;
+    use crate::python::test_support::test_db;
+
+    const ISSUE_EXAMPLE: &str = r#"
+[[tool.hydrust.context]]
+main = "my_app.cli:main"
+config-dir = "experiments/*/configs"
+overrides = ["+experiment=*"]
+
+[[tool.hydrust.context]]
+config-path = "pkg://my_app.conf.benchmark"
+config-name = ["*", "../full/benchmark/*"]
+overrides = [[], ["predictor=baseline"]]
+"#;
+
+    fn blocks(name: &str, text: &str) -> Vec<ContextBlock> {
+        parse_blocks(name, text).unwrap().unwrap()
+    }
+
+    fn error(name: &str, text: &str) -> String {
+        parse_blocks(name, text).unwrap_err()
+    }
+
+    fn texts(launches: &[Vec<Override>]) -> Vec<Vec<String>> {
+        launches
+            .iter()
+            .map(|launch| launch.iter().map(Override::to_string).collect())
+            .collect()
+    }
+
+    #[test]
+    fn reads_the_blocks_of_a_pyproject() {
+        let blocks = blocks(PYPROJECT_TOML, ISSUE_EXAMPLE);
+
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].main.as_deref(), Some("my_app.cli:main"));
+        assert_eq!(
+            blocks[0].config_dir.as_deref(),
+            Some("experiments/*/configs")
+        );
+        assert_eq!(texts(&blocks[0].overrides), [["+experiment=*"]]);
+        assert_eq!(
+            blocks[1].config_path.as_deref(),
+            Some("pkg://my_app.conf.benchmark")
+        );
+        assert_eq!(blocks[1].config_names, ["*", "../full/benchmark/*"]);
+        assert_eq!(
+            texts(&blocks[1].overrides),
+            [vec![], vec!["predictor=baseline".to_string()]]
+        );
+    }
+
+    #[test]
+    fn reads_the_same_keys_at_the_top_of_a_hydrust_toml() {
+        let blocks = blocks(
+            HYDRUST_TOML,
+            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n\n[[context]]\nconfig-dir = \"extra\"\noverrides = []\n",
+        );
+
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].config_names, ["config"]);
+        assert_eq!(texts(&blocks[0].overrides), [Vec::<String>::new()]);
+        assert_eq!(texts(&blocks[1].overrides), [Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn a_file_with_no_contexts_is_not_an_error() {
+        assert_eq!(
+            parse_blocks(PYPROJECT_TOML, "[tool.ruff]\nline-length = 100\n"),
+            Ok(None)
+        );
+        assert_eq!(
+            parse_blocks(PYPROJECT_TOML, "[tool.hydrust]\nfuture-key = 1\n"),
+            Ok(Some(Vec::new()))
+        );
+        assert_eq!(parse_blocks(HYDRUST_TOML, ""), Ok(Some(Vec::new())));
+    }
+
+    #[test]
+    fn a_tool_table_in_a_hydrust_toml_is_an_error() {
+        let expected =
+            "`hydrust.toml` takes `[[context]]` at the top level, not `[[tool.hydrust.context]]`";
+        assert_eq!(error(HYDRUST_TOML, ISSUE_EXAMPLE), expected);
+        assert_eq!(
+            error(HYDRUST_TOML, "[tool.ruff]\nline-length = 100\n"),
+            expected
+        );
+        assert_eq!(
+            error(
+                HYDRUST_TOML,
+                "[[context]]\nconfig-path = \"conf\"\n\n[[tool.hydrust.context]]\nconfig-path = \"b\"\n"
+            ),
+            expected
+        );
+        // The same text is right in a `pyproject.toml`, and other tools stay there.
+        assert_eq!(blocks(PYPROJECT_TOML, ISSUE_EXAMPLE).len(), 2);
+        assert_eq!(
+            parse_blocks(PYPROJECT_TOML, "[tool.ruff]\nline-length = 100\n"),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_double_star_config_dir_matches_any_depth() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-dir = \"research/**/configs\"\noverrides = [\"+experiment=*\"]\n",
+        );
+        let runnable = |path: &str, root: &str| {
+            assert_eq!(
+                contexts(&fixture, path),
+                (
+                    FileStatus::Runnable,
+                    vec![format!("- | {root} | +experiment=e")]
+                ),
+                "{path}"
+            );
+        };
+
+        runnable("research/configs/experiment/e.yaml", "research/configs");
+        runnable("research/a/configs/experiment/e.yaml", "research/a/configs");
+        runnable(
+            "research/x/y/a/configs/experiment/e.yaml",
+            "research/x/y/a/configs",
+        );
+        assert_eq!(
+            contexts(&fixture, "research/a/configs/model/m.yaml").0,
+            FileStatus::Fragment
+        );
+        assert_eq!(
+            contexts(&fixture, "other/a/configs/experiment/e.yaml").0,
+            FileStatus::Unknown
+        );
+    }
+
+    #[test]
+    fn a_double_star_at_the_end_gives_each_ancestor_as_a_root() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-dir = \"research/**\"\noverrides = [\"+experiment=*\"]\n",
+        );
+        // Only the root two levels above the file makes `experiment/e` the config.
+        assert_eq!(
+            contexts(&fixture, "research/a/b/experiment/e.yaml"),
+            (
+                FileStatus::Runnable,
+                vec!["- | research/a/b | +experiment=e".to_string()]
+            )
+        );
+        assert_eq!(
+            contexts(&fixture, "research/experiment/e.yaml").1,
+            ["- | research | +experiment=e"]
+        );
+    }
+
+    #[test]
+    fn a_wildcard_group_takes_the_group_of_the_file() {
+        let fixture = Fixture::new();
+        for (pattern, path, expected) in [
+            ("+*=*", "configs/experiment/e.yaml", "+experiment=e"),
+            ("+exp*=*", "configs/experiment/e.yaml", "+experiment=e"),
+            (
+                "+**=*",
+                "configs/experiment/sub/n.yaml",
+                "+experiment/sub=n",
+            ),
+            ("+**=*", "configs/experiment/e.yaml", "+experiment=e"),
+        ] {
+            fixture.write(
+                "hydrust.toml",
+                &format!("[[context]]\nconfig-dir = \"configs\"\noverrides = [\"{pattern}\"]\n"),
+            );
+            assert_eq!(
+                contexts(&fixture, path),
+                (
+                    FileStatus::Runnable,
+                    vec![format!("- | configs | {expected}")]
+                ),
+                "{pattern} for {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_bad_input() {
+        assert!(error(HYDRUST_TOML, "[[context]\n").contains("TOML parse error"));
+        assert_eq!(
+            error(HYDRUST_TOML, "[context]\nconfig-path = \"conf\"\n"),
+            "`context` must be an array of tables: write `[[context]]`"
+        );
+        assert_eq!(
+            error(PYPROJECT_TOML, "[tool]\nhydrust = 1\n"),
+            "`tool.hydrust` must be a table"
+        );
+        let unknown = error(HYDRUST_TOML, "[[context]]\nconfig_path = \"conf\"\n");
+        assert!(
+            unknown.starts_with("context 1: unknown field `config_path`"),
+            "{unknown}"
+        );
+        assert!(error(HYDRUST_TOML, "[[context]]\nconfig-path = 3\n").starts_with("context 1: "),);
+        assert_eq!(
+            error(
+                HYDRUST_TOML,
+                "[[context]]\nconfig-path = \"a\"\n\n[[context]]\nconfig-path = \"conf\"\noverrides = [\"db\"]\n"
+            ),
+            "context 2: invalid override `db`: expected `key=value`"
+        );
+        assert_eq!(
+            error(HYDRUST_TOML, "[[context]]\nconfig-name = \"config\"\n"),
+            "context 1: a context needs one of `main`, `config-path` and `config-dir`"
+        );
+        assert!(
+            error(
+                HYDRUST_TOML,
+                "[[context]]\nconfig-path = \"a\"\noverrides = [\"a=b\", [\"c=d\"]]\n"
+            )
+            .starts_with("context 1: ")
+        );
+    }
+
+    fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
+        let db = test_db();
+        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        (db, python)
+    }
+
+    fn load(fixture: &Fixture, db: &HydraDatabase) -> Result<Option<ProjectFile>, String> {
+        load_project_file(db, &fixture.path("."))
+    }
+
+    #[test]
+    fn hydrust_toml_wins_over_pyproject() {
+        let fixture = Fixture::new();
+        let (mut db, _) = env(&fixture);
+        assert_eq!(load(&fixture, &db), Ok(None));
+
+        let pyproject = fixture.write(
+            "pyproject.toml",
+            "[[tool.hydrust.context]]\nconfig-path = \"from_pyproject\"\n",
+        );
+        File::sync_path(&mut db, &pyproject);
+        let project = load(&fixture, &db).unwrap().unwrap();
+        assert_eq!(project.path, pyproject);
+        assert_eq!(*project.directory(), *fixture.path("."));
+        assert_eq!(
+            project.blocks[0].config_path.as_deref(),
+            Some("from_pyproject")
+        );
+
+        let hydrust = fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-path = \"from_hydrust\"\n",
+        );
+        File::sync_path(&mut db, &hydrust);
+        let project = load(&fixture, &db).unwrap().unwrap();
+        assert_eq!(project.path, hydrust);
+        assert_eq!(
+            project.blocks[0].config_path.as_deref(),
+            Some("from_hydrust")
+        );
+    }
+
+    #[test]
+    fn a_pyproject_with_no_hydrust_table_is_no_project_file() {
+        let fixture = Fixture::new();
+        fixture.write("pyproject.toml", "[project]\nname = \"app\"\n");
+        let (db, _) = env(&fixture);
+        assert_eq!(load(&fixture, &db), Ok(None));
+    }
+
+    #[test]
+    fn the_project_file_follows_the_disk() {
+        let fixture = Fixture::new();
+        let path = fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"one\"\n");
+        let (mut db, _) = env(&fixture);
+        let config_path = |db: &HydraDatabase| {
+            load(&fixture, db).map(|project| project.unwrap().blocks[0].config_path.clone())
+        };
+        assert_eq!(config_path(&db), Ok(Some("one".to_string())));
+
+        fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"two\"\n");
+        File::sync_path(&mut db, &path);
+        assert_eq!(config_path(&db), Ok(Some("two".to_string())));
+
+        fixture.write("hydrust.toml", "[[context]\n");
+        File::sync_path(&mut db, &path);
+        let error = load(&fixture, &db).unwrap_err();
+        assert!(error.starts_with(path.as_str()), "{error}");
+
+        std::fs::remove_file(path.as_std_path()).unwrap();
+        File::sync_path(&mut db, &path);
+        assert_eq!(load(&fixture, &db), Ok(None));
+    }
+
+    /// The status of `path` and its contexts as `primary | roots | overrides`, with paths
+    /// from the fixture.
+    fn contexts(fixture: &Fixture, path: &str) -> (FileStatus, Vec<String>) {
+        let (db, python) = env(fixture);
+        let project = load(fixture, &db).unwrap().unwrap();
+        let found = project.file_contexts(&db, python, &fixture.path(path));
+        let root = fixture.path(".");
+        let described = found
+            .contexts
+            .iter()
+            .map(|context| {
+                let roots: Vec<String> = context
+                    .search_path
+                    .roots()
+                    .iter()
+                    .map(|search_root| match search_root {
+                        SearchPathRoot::Directory(directory) => relative_from(directory, &root),
+                        SearchPathRoot::Package(package) => format!("pkg://{package}"),
+                        SearchPathRoot::Unsupported(text) => format!("?{text}"),
+                    })
+                    .collect();
+                let overrides: Vec<String> =
+                    context.overrides.iter().map(Override::to_string).collect();
+                format!(
+                    "{} | {} | {}",
+                    context.primary.as_deref().unwrap_or("-"),
+                    roots.join(" "),
+                    overrides.join(" ")
+                )
+            })
+            .collect();
+        (found.status, described)
+    }
+
+    fn issue_fixture() -> Fixture {
+        let fixture = Fixture::new();
+        fixture.write("pyproject.toml", ISSUE_EXAMPLE);
+        fixture.write("my_app/__init__.py", "");
+        fixture.write(
+            "my_app/cli.py",
+            "import hydra\n\n@hydra.main(config_path='conf', config_name='config')\ndef main(cfg): ...\n",
+        );
+        fixture.write("my_app/conf/__init__.py", "");
+        fixture.write("my_app/conf/benchmark/__init__.py", "");
+        fixture
+    }
+
+    #[test]
+    fn a_primary_config_is_runnable() {
+        let fixture = issue_fixture();
+        let runnable = |contexts: &[&str]| {
+            (
+                FileStatus::Runnable,
+                contexts
+                    .iter()
+                    .map(|context| context.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        assert_eq!(
+            contexts(&fixture, "my_app/conf/config.yaml"),
+            runnable(&["config | my_app/conf ?experiments/*/configs | +experiment=*"])
+        );
+        // Through a package root and a glob, with one context per list of overrides.
+        assert_eq!(
+            contexts(&fixture, "my_app/conf/benchmark/sbc.yaml"),
+            runnable(&[
+                "sbc | pkg://my_app.conf.benchmark | ",
+                "sbc | pkg://my_app.conf.benchmark | predictor=baseline",
+            ])
+        );
+        // A name with `..`.
+        assert_eq!(
+            contexts(&fixture, "my_app/conf/full/benchmark/sbc.yaml"),
+            runnable(&[
+                "../full/benchmark/sbc | pkg://my_app.conf.benchmark | ",
+                "../full/benchmark/sbc | pkg://my_app.conf.benchmark | predictor=baseline",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_star_does_not_cross_a_directory() {
+        let fixture = issue_fixture();
+        assert_eq!(
+            contexts(&fixture, "my_app/conf/benchmark/nested/sbc.yaml"),
+            (FileStatus::Fragment, Vec::new())
+        );
+        assert_eq!(
+            contexts(&fixture, "my_app/conf/full/other/sbc.yaml"),
+            (FileStatus::Fragment, Vec::new())
+        );
+    }
+
+    #[test]
+    fn the_target_of_an_override_is_runnable() {
+        let fixture = issue_fixture();
+        assert_eq!(
+            contexts(&fixture, "experiments/a/configs/experiment/baseline.yaml"),
+            (
+                FileStatus::Runnable,
+                vec![
+                    "config | my_app/conf experiments/a/configs | +experiment=baseline".to_string()
+                ]
+            )
+        );
+        // In the config path of the block, where the config directory is not known.
+        assert_eq!(
+            contexts(&fixture, "my_app/conf/experiment/local.yaml"),
+            (
+                FileStatus::Runnable,
+                vec!["config | my_app/conf ?experiments/*/configs | +experiment=local".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn the_three_statuses() {
+        let fixture = issue_fixture();
+        let status = |path: &str| contexts(&fixture, path).0;
+
+        assert_eq!(
+            status("experiments/a/configs/experiment/baseline.yaml"),
+            FileStatus::Runnable
+        );
+        // In a declared directory, and no launch names it.
+        assert_eq!(
+            status("experiments/a/configs/model/resnet.yaml"),
+            FileStatus::Fragment
+        );
+        assert_eq!(status("my_app/conf/db/mysql.yaml"), FileStatus::Fragment);
+        assert_eq!(
+            status("experiments/a/configs/experiment/deep/x.yaml"),
+            FileStatus::Fragment
+        );
+        // Outside every declared directory.
+        assert_eq!(status("experiments/a/notes.yaml"), FileStatus::Unknown);
+        assert_eq!(status("other/config.yaml"), FileStatus::Unknown);
+        assert_eq!(
+            status("experiments/configs/experiment/x.yaml"),
+            FileStatus::Unknown
+        );
+    }
+
+    #[test]
+    fn the_first_block_that_matches_wins() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres,sqlite\"]\n",
+        );
+
+        assert_eq!(
+            contexts(&fixture, "conf/train.yaml").1,
+            ["train | conf | db=mysql"]
+        );
+        // A comma list is one context per choice.
+        assert_eq!(
+            contexts(&fixture, "conf/eval.yaml").1,
+            ["eval | conf | db=postgres", "eval | conf | db=sqlite"]
+        );
+    }
+
+    #[test]
+    fn a_block_without_a_primary_name_still_gives_a_search_path() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\", \"lr=0.1\"]\n",
+        );
+        assert_eq!(
+            contexts(&fixture, "extra/experiment/a.yaml"),
+            (
+                FileStatus::Runnable,
+                vec!["- | extra | +experiment=a lr=0.1".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn a_block_whose_main_cannot_be_read_gives_no_context() {
+        let fixture = Fixture::new();
+        fixture.write("app.py", "import hydra\n\n@hydra.main(config_path=PATH, config_name='config')\ndef main(cfg): ...\n");
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nmain = \"app:main\"\nconfig-dir = \"conf\"\noverrides = [\"+experiment=*\"]\n\n[[context]]\nmain = \"missing:main\"\nconfig-dir = \"conf\"\n",
+        );
+        assert_eq!(
+            contexts(&fixture, "conf/experiment/a.yaml"),
+            (FileStatus::Unknown, Vec::new())
+        );
+    }
+}

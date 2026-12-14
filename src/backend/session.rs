@@ -1,12 +1,16 @@
 //! The analysis session: the salsa database behind its lock, snapshots of it for
 //! the pools, and the per-document inputs.
 
-use ruff_db::system::SystemPathBuf;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use salsa::Setter;
 use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::Url;
 
 use super::HydraLspBackend;
+use crate::compose::OpenDocuments;
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::yaml::document::{self, DocumentInput};
@@ -50,6 +54,27 @@ impl Session {
 pub(super) struct SessionSnapshot {
     pub(super) db: HydraDatabase,
     pub(super) python_config: PythonConfig,
+}
+
+/// The input of each document the editor has opened, by URI.
+pub(super) type OpenDocumentInputs = HashMap<Url, DocumentInput>;
+
+/// The documents open in the editor, for a job that runs on the snapshot `db`.
+///
+/// `inputs` is a copy that the protocol thread made. A job must not read the live
+/// `document_inputs` map: see the docs of that field.
+pub(super) struct OpenBuffers<'a> {
+    pub(super) inputs: &'a OpenDocumentInputs,
+    pub(super) db: &'a HydraDatabase,
+}
+
+impl OpenDocuments for OpenBuffers<'_> {
+    fn open_document(&self, path: &SystemPath) -> Option<DocumentInput> {
+        let uri = Url::from_file_path(path.as_std_path()).ok()?;
+        let input = *self.inputs.get(&uri)?;
+        // A closed document keeps its input, with no text.
+        (!input.text(self.db).is_empty()).then_some(input)
+    }
 }
 
 impl HydraLspBackend {
@@ -181,6 +206,12 @@ impl HydraLspBackend {
     /// The `DocumentInput` for `uri`. The shard guard is released before this
     /// returns, so a caller can take the db lock next without inverting the
     /// lock order `get_or_create_input` uses.
+    /// The copy of the open documents for a pool job. Call it on the protocol
+    /// thread, which is the only writer of the copy.
+    pub(super) fn open_documents(&self) -> Arc<OpenDocumentInputs> {
+        self.open_documents.read().clone()
+    }
+
     pub(super) fn document_input(&self, uri: &Url) -> Option<DocumentInput> {
         self.document_inputs.get(uri).map(|entry| *entry)
     }
@@ -211,8 +242,8 @@ impl HydraLspBackend {
                 input
             }
             dashmap::Entry::Vacant(vac) => {
-                let db = s.db.lock();
-                let input = DocumentInput::new(&*db, text.to_string(), version);
+                let input = DocumentInput::new(&*s.db.lock(), text.to_string(), version);
+                Arc::make_mut(&mut *self.open_documents.write()).insert(uri.clone(), input);
                 vac.insert(input);
                 input
             }
@@ -248,6 +279,83 @@ mod tests {
             python_config,
         };
         (session, site_packages, tmp)
+    }
+
+    #[test]
+    fn open_buffers_skip_closed_and_unknown_documents() {
+        let mut db = HydraDatabase::new(&crate::python::test_support::filesystem_root());
+        let mut inputs = OpenDocumentInputs::new();
+        let open = DocumentInput::new(&db, "a: 1\n".to_string(), 1);
+        let closed = DocumentInput::new(&db, "b: 2\n".to_string(), 1);
+        let root = crate::python::test_support::filesystem_root();
+        let path = |name: &str| root.join(name);
+        let uri = |name: &str| Url::from_file_path(path(name).as_std_path()).unwrap();
+        inputs.insert(uri("open.yaml"), open);
+        inputs.insert(uri("closed.yaml"), closed);
+        closed.close(&mut db);
+
+        let buffers = OpenBuffers {
+            inputs: &inputs,
+            db: &db,
+        };
+
+        assert_eq!(buffers.open_document(&path("open.yaml")), Some(open));
+        assert_eq!(buffers.open_document(&path("closed.yaml")), None);
+        assert_eq!(buffers.open_document(&path("other.yaml")), None);
+    }
+
+    /// An edit holds the shard guard of its document while its salsa write waits for
+    /// every snapshot to drop. A job that reads an open document then must not wait
+    /// for that guard, or neither finishes.
+    #[test]
+    fn a_job_reads_open_documents_while_an_edit_waits_for_its_snapshot() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let mut db = HydraDatabase::new(&crate::python::test_support::filesystem_root());
+        let inputs: dashmap::DashMap<Url, DocumentInput> = dashmap::DashMap::new();
+        let input = DocumentInput::new(&db, "a: 1\n".to_string(), 1);
+        let path = crate::python::test_support::filesystem_root().join("config.yaml");
+        let uri = Url::from_file_path(path.as_std_path()).unwrap();
+        inputs.insert(uri.clone(), input);
+        // What `open_documents` gives a job: a copy, made before the edit.
+        let copy = OpenDocumentInputs::from([(uri.clone(), input)]);
+        let snapshot = db.clone();
+        let (guard_held, wait_for_guard) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel::<&'static str>();
+
+        std::thread::scope(|scope| {
+            let edit_done = done.clone();
+            let inputs = &inputs;
+            scope.spawn(move || {
+                // As `get_or_create_input` does: shard guard, then the write.
+                let entry = inputs.entry(uri);
+                guard_held.send(()).unwrap();
+                input.set_text(&mut db).to("a: 2\n".to_string());
+                drop(entry);
+                edit_done.send("edit").unwrap();
+            });
+            scope.spawn(move || {
+                wait_for_guard.recv().unwrap();
+                // Let the write start to wait for this snapshot.
+                std::thread::sleep(Duration::from_millis(300));
+                let open = OpenBuffers {
+                    inputs: &copy,
+                    db: &snapshot,
+                };
+                assert_eq!(open.open_document(&path), Some(input));
+                drop(snapshot);
+                done.send("job").unwrap();
+            });
+
+            for _ in 0..2 {
+                if finished.recv_timeout(Duration::from_secs(8)).is_err() {
+                    // The threads cannot be joined: they wait for each other.
+                    eprintln!("deadlock: the edit and the job wait for each other");
+                    std::process::abort();
+                }
+            }
+        });
     }
 
     /// Syncing a created or deleted `.pth`, as `did_change_watched_files`

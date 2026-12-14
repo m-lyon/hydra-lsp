@@ -16,6 +16,7 @@ mod position;
 mod scalar;
 mod tree;
 
+pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletionContext, completion_context_from_text};
 pub use defaults::{
     ConfigDefault, DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList,
@@ -29,7 +30,7 @@ pub use keywords::{
 pub use lookup::ResolvedParameterContext;
 pub use model::{
     ArgKind, ConfigValue, HydraObject, HydraParameter, InstantiateDirectives, Parameter,
-    ParsedContent, YamlParseError, YamlValue,
+    ParsedContent, RunDirective, YamlParseError, YamlValue,
 };
 pub use package::{PackageHeader, PackageSegment, package_segments};
 pub use parse::parse;

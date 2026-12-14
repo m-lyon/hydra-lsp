@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- A config can now be checked in the context it runs in: one Hydra launch, with a primary config, a search path and overrides. State a context in a project file (`hydrust.toml`, or `[tool.hydrust]` in `pyproject.toml`, with `[[context]]` blocks), in a `# hydrust: run[...]` header directive, or with flags on `hydrust check`.
+- `hydrust check` takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides. An argument that contains `=`, or starts with `+` or `~`, is an override and not a path.
+- Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has. It is reported for a file that has a context.
+- A file that a context makes runnable now counts as a Hydra file, as does a file with a `# hydrust: run[...]` directive.
+- The server reads the project file at the workspace root, and reads it again when it changes on disk.
+- The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.
 - Added the `missing-value` diagnostic.
 - A YAML file with a top-level `defaults` list now counts as a Hydra file, as one with a `_target_` key does.

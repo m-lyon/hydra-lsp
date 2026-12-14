@@ -17,7 +17,7 @@ pub struct UnresolvedDefault {
 }
 
 impl UnresolvedDefault {
-    /// The rule code this is to be reported under.
+    /// The code of the rule this is reported under.
     pub const CODE: &str = "unresolved-default";
     /// A warning, because a config that `ConfigStore` adds to a group that has a
     /// directory is reported too.
@@ -127,7 +127,9 @@ mod tests {
             found[0].message(),
             "Could not find the config `db/oracle`: the config group `db` has no such option"
         );
-        assert_eq!(UnresolvedDefault::CODE, "unresolved-default");
+        let rule = crate::rules::DiagnosticRule::UnresolvedDefault;
+        assert_eq!(UnresolvedDefault::CODE, rule.as_code());
+        assert_eq!(UnresolvedDefault::DEFAULT_SEVERITY, rule.default_severity());
     }
 
     #[test]

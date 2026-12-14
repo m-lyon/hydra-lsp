@@ -9,7 +9,7 @@ mod import_resolver;
 pub(crate) mod model;
 pub(crate) mod modules;
 mod mro;
-mod reachable;
+pub(crate) mod reachable;
 mod resolve;
 mod stub_mapping;
 pub(crate) mod typeshed;
@@ -74,7 +74,19 @@ pub(crate) mod test_support {
     /// Write `contents` to `path`, creating the parent directories first.
     pub(crate) fn write_file(path: &Path, contents: &str) {
         std::fs::create_dir_all(path.parent().expect("path has a parent")).expect("create dirs");
+        let previous = std::fs::metadata(path)
+            .and_then(|data| data.modified())
+            .ok();
         std::fs::write(path, contents).expect("write file");
+        // The database sees a change through the modification time, and a rewrite inside
+        // one tick of the file system clock keeps the time.
+        if let Some(previous) = previous {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(previous + std::time::Duration::from_secs(1)))
+                .expect("set the modification time");
+        }
     }
 
     /// Write a minimal virtual environment at `venv`: an interpreter file, a

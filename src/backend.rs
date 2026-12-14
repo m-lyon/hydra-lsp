@@ -19,7 +19,7 @@ pub use server::serve;
 
 use capabilities::{ClientFeatures, Settings};
 use outbox::ClientOutbox;
-use session::Session;
+use session::{OpenDocumentInputs, Session};
 
 pub struct HydraLspBackend {
     /// Everything the server sends to the client goes through here.
@@ -60,7 +60,17 @@ pub struct HydraLspBackend {
     /// remains so a subsequent `did_open` for the same URI reuses it.
     /// Per-URI overhead is therefore O(slot header), independent of file
     /// size. Per-query LRUs (`lru = 512`) bound cached computation memory.
+    ///
+    /// A pool job must never read this map. An edit holds the shard guard while
+    /// its salsa write waits for every snapshot to drop, so a job that waits for
+    /// that guard and the edit would wait for each other. A job reads the copy
+    /// in `open_documents`.
     document_inputs: DashMap<Url, DocumentInput>,
+    /// A copy of `document_inputs` for the diagnostics jobs, which read another
+    /// open document in place of its file on disk. `get_or_create_input` replaces
+    /// the copy when it adds a document, so a job takes it with one `Arc` clone
+    /// and reads it with no lock.
+    open_documents: RwLock<Arc<OpenDocumentInputs>>,
     /// The latest push-diagnostics round started for each document; only that
     /// round may publish. See `docs/threading-model.md`.
     push_rounds: DashMap<Url, u64>,
@@ -108,6 +118,7 @@ impl HydraLspBackend {
             settings: Arc::new(RwLock::new(Settings::default())),
             session: Arc::new(parking_lot::RwLock::new(None)),
             document_inputs: DashMap::new(),
+            open_documents: RwLock::new(Arc::default()),
             push_rounds: DashMap::new(),
             latency_pool: OnceLock::new(),
             worker_pool: OnceLock::new(),
