@@ -371,10 +371,10 @@ impl BlockLaunch<'_> {
 
     fn context(&self, primary: Option<String>, overrides: Vec<Override>) -> Context {
         Context {
-            primary,
+            primary_config: primary,
             search_path: self.search_path.clone(),
             overrides,
-            base: self.base.to_path_buf(),
+            base_directory: self.base.to_path_buf(),
         }
     }
 
@@ -777,7 +777,7 @@ overrides = [[], ["predictor=baseline"]]
                     context.overrides.iter().map(Override::to_string).collect();
                 format!(
                     "{} | {} | {}",
-                    context.primary.as_deref().unwrap_or("-"),
+                    context.primary_config.as_deref().unwrap_or("-"),
                     roots.join(" "),
                     overrides.join(" ")
                 )

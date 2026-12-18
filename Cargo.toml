@@ -12,6 +12,10 @@ repository = "https://github.com/m-lyon/hydra-lsp"
 name = "hydrust"
 path = "src/cli.rs"
 
+[[bench]]
+name = "parse"
+harness = false
+
 [dependencies]
 # LSP framework
 tower-lsp = "0.20"
@@ -67,6 +71,7 @@ hashlink = "0.10.0"
 toml = "1.2"
 
 [dev-dependencies]
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 serde = "1.0"
 insta = { version = "1.45", features = ["yaml"] }
 tempfile = "3.24.0"

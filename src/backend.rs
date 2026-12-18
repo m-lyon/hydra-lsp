@@ -5,8 +5,6 @@ use std::sync::OnceLock;
 use tower_lsp::Client;
 use tower_lsp::lsp_types::Url;
 
-use crate::yaml::document::DocumentInput;
-
 mod capabilities;
 mod handlers;
 mod outbox;
@@ -19,7 +17,7 @@ pub use server::serve;
 
 use capabilities::{ClientFeatures, Settings};
 use outbox::ClientOutbox;
-use session::{OpenDocumentInputs, Session};
+use session::{Documents, Session};
 
 pub struct HydraLspBackend {
     /// Everything the server sends to the client goes through here.
@@ -39,38 +37,26 @@ pub struct HydraLspBackend {
     session: Arc<parking_lot::RwLock<Option<Session>>>,
     /// Map from document URI to its salsa input handle.
     ///
-    /// Lock order: code that mutates a `DocumentInput` enters the
-    /// `document_inputs` shard guard FIRST, then takes `Session::db.lock()`.
-    /// `get_or_create_input` and `did_close` both follow this order.
-    /// `get_or_create_input` additionally relies on the entry guard to make
-    /// the lookup-or-insert atomic, which keeps concurrent `did_open` calls
-    /// for the same URI from creating distinct inputs.
+    /// Only the protocol thread uses this field. A pool job gets a clone of the
+    /// `Arc` before it starts ([`documents`](Self::documents)), and
+    /// reads it with no lock. A diagnostics job uses it to read another open
+    /// document in place of its file on disk. `get_or_create_document` changes the
+    /// map only when it adds a document: it then copies the map if a job still
+    /// holds the old one.
     ///
-    /// The corollary for readers: never take a shard guard while holding the
-    /// db lock. `DashMap::iter`/`get` hand out guards, so copy the
-    /// (`Copy`) `DocumentInput` out and let the guard drop before calling
-    /// `Session::db.lock()`. Running a salsa query inside an `iter().filter`
-    /// closure holds the shard guard for the duration and inverts the order.
+    /// Never hold the guard of this lock while taking `Session::db.lock()` or
+    /// writing to salsa: a salsa write waits for every snapshot to drop. Copy the
+    /// (`Copy`) `Document` or clone the `Arc`, and let the guard drop first.
     ///
     /// This map retains one entry per unique URI ever opened — salsa
     /// exposes no API to remove an `#[salsa::input]` from storage
     /// (verified against salsa v0.26.2). On `did_close` we soft-close
-    /// the input via `DocumentInput::close`, which clears the source
+    /// the input via `Document::close`, which clears the source
     /// `String` (the dominant per-document cost); the input slot itself
     /// remains so a subsequent `did_open` for the same URI reuses it.
     /// Per-URI overhead is therefore O(slot header), independent of file
     /// size. Per-query LRUs (`lru = 512`) bound cached computation memory.
-    ///
-    /// A pool job must never read this map. An edit holds the shard guard while
-    /// its salsa write waits for every snapshot to drop, so a job that waits for
-    /// that guard and the edit would wait for each other. A job reads the copy
-    /// in `open_documents`.
-    document_inputs: DashMap<Url, DocumentInput>,
-    /// A copy of `document_inputs` for the diagnostics jobs, which read another
-    /// open document in place of its file on disk. `get_or_create_input` replaces
-    /// the copy when it adds a document, so a job takes it with one `Arc` clone
-    /// and reads it with no lock.
-    open_documents: RwLock<Arc<OpenDocumentInputs>>,
+    documents: RwLock<Arc<Documents>>,
     /// The latest push-diagnostics round started for each document; only that
     /// round may publish. See `docs/threading-model.md`.
     push_rounds: DashMap<Url, u64>,
@@ -117,8 +103,7 @@ impl HydraLspBackend {
             outbox: ClientOutbox::spawn(client),
             settings: Arc::new(RwLock::new(Settings::default())),
             session: Arc::new(parking_lot::RwLock::new(None)),
-            document_inputs: DashMap::new(),
-            open_documents: RwLock::new(Arc::default()),
+            documents: RwLock::new(Arc::default()),
             push_rounds: DashMap::new(),
             latency_pool: OnceLock::new(),
             worker_pool: OnceLock::new(),

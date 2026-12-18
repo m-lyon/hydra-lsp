@@ -13,7 +13,7 @@ use super::definition::{TargetString, resolved_definition};
 use super::environment::{PythonConfig, program};
 use super::model::DefinitionInfo;
 use super::value_type::{ContainerTypes, argument_value};
-use crate::yaml::document::{DocumentInput, parsed_yaml};
+use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{ConvertMode, HydraObject, InstantiateDefaults};
 
 pub use super::value_type::ConfigContainer;
@@ -62,7 +62,7 @@ impl PartialEq for DocumentCallChecks {
 
 impl Eq for DocumentCallChecks {}
 
-/// Type-check the call of every node in `input` whose `_target_` resolves.
+/// Type-check the call of every node in `doc` whose `_target_` resolves.
 ///
 /// Nested nodes are checked before the nodes they are arguments of, so a parent sees the
 /// type each child builds. `defaults` gives the `_convert_` and `_recursive_` of nodes the
@@ -70,12 +70,12 @@ impl Eq for DocumentCallChecks {}
 #[salsa::tracked(returns(clone), no_eq, lru = 512)]
 pub fn call_checks(
     db: &dyn ty_python_semantic::Db,
-    input: DocumentInput,
+    doc: Document,
     config: PythonConfig,
     defaults: InstantiateDefaults,
 ) -> DocumentCallChecks {
     debug!("call_checks: executing (cache miss)");
-    let parsed = parsed_yaml(db, input);
+    let parsed = parsed_yaml(db, doc);
     let objects = match parsed.result() {
         Ok(content) => content.hydra_objects.as_slice(),
         Err(_) => &[],
@@ -290,8 +290,8 @@ def stack(layers: list[Model]) -> None: ...
         yaml: &str,
         defaults: InstantiateDefaults,
     ) -> Vec<String> {
-        let input = DocumentInput::new(db, yaml.to_string(), 0);
-        let checks = call_checks(db, input, *config, defaults);
+        let doc = Document::new(db, yaml.to_string(), 0, None);
+        let checks = call_checks(db, doc, *config, defaults);
         let parsed = parse(yaml).expect("valid YAML");
         let mut reports = Vec::new();
         for (index, object) in parsed.hydra_objects.iter().enumerate() {

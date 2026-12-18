@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
 use super::diagnostic_in;
@@ -11,34 +10,38 @@ use crate::compose::OpenDocuments;
 use crate::context::{FileContexts, ProjectFile, file_contexts};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
-use crate::yaml::document::{DocumentInput, parsed_yaml};
+use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{ParsedContent, inline_suppressions};
 
-/// A document as the contexts see it: the config file at `path`, among the documents that
-/// are `open` in the editor.
+/// A document as the contexts see it: among the documents that are `open` in the editor.
 pub struct DocumentContexts<'a> {
-    /// The absolute path of the document.
-    pub path: &'a SystemPath,
     pub contexts: &'a FileContexts,
     pub open: &'a dyn OpenDocuments,
 }
 
-/// The contexts of the document `input`, which is the config file at `path`: from its
-/// `run` directives, else from `project`. A document that does not parse has none.
+/// The contexts of the document `doc`: from its `run` directives, else from `project`.
+/// A document that does not parse has none. `None` when `doc` has no path.
 pub fn document_file_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     open: &dyn OpenDocuments,
     project: Option<&ProjectFile>,
-    path: &SystemPath,
-    input: DocumentInput,
-) -> FileContexts {
-    let parsed = parsed_yaml(db, input);
+    doc: Document,
+) -> Option<FileContexts> {
+    let path = doc.path(db)?;
+    let parsed = parsed_yaml(db, doc);
     let run_directives = match parsed.result() {
         Ok(parsed) => parsed.run_directives.as_slice(),
         Err(_) => &[],
     };
-    file_contexts(db, python, open, project, path, run_directives)
+    Some(file_contexts(
+        db,
+        python,
+        open,
+        project,
+        path,
+        run_directives,
+    ))
 }
 
 /// The `run` directives that give no context, and the defaults-list entries that resolve
@@ -46,7 +49,7 @@ pub fn document_file_contexts(
 pub(super) fn context_diagnostics(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    input: DocumentInput,
+    doc: Document,
     parsed: &ParsedContent,
     document: &DocumentContexts<'_>,
     suppressions: &HashSet<DiagnosticRule>,
@@ -72,7 +75,10 @@ pub(super) fn context_diagnostics(
     if suppressions.contains(&rule) {
         return diagnostics;
     }
-    let text = input.text(db);
+    let Some(path) = doc.path(db) else {
+        return diagnostics;
+    };
+    let text = doc.text(db);
     let ignored_on_line = |range: Range| {
         text.lines()
             .nth(range.start.line as usize)
@@ -81,7 +87,7 @@ pub(super) fn context_diagnostics(
     let mut reported: HashSet<(u32, u32, String)> = HashSet::new();
     for context in &document.contexts.contexts {
         let search_path = context.resolve(db, python, document.open);
-        let Some(group) = context.group_of(db, document.open, &search_path, document.path) else {
+        let Some(group) = context.group_of(db, document.open, &search_path, path) else {
             continue;
         };
         for unresolved in unresolved_defaults(db, &search_path, document.open, &group, defaults) {

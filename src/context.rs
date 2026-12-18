@@ -1,8 +1,6 @@
-//! The contexts a config runs in. A context is one Hydra launch: a primary config, a search
+//! The context a config runs in. A context is one Hydra launch: a primary config, a search
 //! path and overrides. The project file, the `run` header directive and the flags of
-//! `hydrust check` state contexts; [`file_contexts`] gives the contexts of one file.
-//!
-//! Contexts are found on demand for one file. Nothing here lists a directory.
+//! `hydrust check` define the contexts.
 
 mod glob;
 mod launch;
@@ -14,9 +12,9 @@ mod reach;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
-pub use launch::{Launch, LaunchError, is_override_argument, long_flag, split_arguments};
-pub use main_decorator::{HydraMain, HydraMainError, hydra_main};
-pub use overrides::{Override, OverrideError, OverrideKind, expand_sweeps};
+pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
+pub use main_decorator::{HydraMain, HydraMainError};
+pub use overrides::{Override, OverrideError, OverrideKind};
 pub use project::{
     ContextBlock, PROJECT_FILE_NAMES, ProjectFile, is_project_file_name, load_project_file,
 };
@@ -31,31 +29,22 @@ pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
 /// One Hydra launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
-    /// The primary config: its path from the first root of the search path, with no
-    /// `.yaml`, such as `config` or `../full/benchmark/sbc`. `None` when the launch names
-    /// none.
-    pub primary: Option<String>,
-    /// The roots the launch declares, in Hydra's order: the config path, then the config
-    /// directory. [`Context::resolve`] adds the `hydra.searchpath` of the primary config.
+    pub primary_config: Option<String>,
     pub search_path: ConfigSearchPath,
-    /// The overrides, not applied. A value can be a pattern of the project file, such as
-    /// `*`, when the file is not the config that the override selects.
     pub overrides: Vec<Override>,
-    /// The directory that a relative root starts at.
-    pub base: SystemPathBuf,
+    pub base_directory: SystemPathBuf,
 }
 
 impl Context {
-    /// The search path of this launch, with the directory of each root and with the
-    /// `hydra.searchpath` roots of the primary config.
+    /// Resolve the search path of this launch.
     pub fn resolve(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         open: &dyn OpenDocuments,
     ) -> ResolvedSearchPath {
-        let declared = self.search_path.resolve(db, python, &self.base);
-        let Some(primary) = &self.primary else {
+        let declared = self.search_path.resolve(db, python, &self.base_directory);
+        let Some(primary) = &self.primary_config else {
             return declared;
         };
         let Some(file) = declared.find_config(db, open, primary) else {
@@ -67,12 +56,12 @@ impl Context {
         };
         let mut search_path = self.search_path.clone();
         search_path.extend_from_config(tree);
-        search_path.resolve(db, python, &self.base)
+        search_path.resolve(db, python, &self.base_directory)
     }
 
-    /// The config group of the file `path` in this launch: the group of the primary
-    /// config when `path` is the primary config, else its directory from the first root
-    /// that holds it. `None` when the search path does not hold the file.
+    /// Find the config group of the file `path` in this launch. For the primary config,
+    /// return the group of the primary config. For another file, return its directory
+    /// from the first root that holds it. Return `None` if no root holds the file.
     pub fn group_of(
         &self,
         db: &dyn ruff_db::Db,
@@ -80,7 +69,7 @@ impl Context {
         search_path: &ResolvedSearchPath,
         path: &SystemPath,
     ) -> Option<String> {
-        if let Some(primary) = &self.primary
+        if let Some(primary) = &self.primary_config
             && search_path
                 .find_config(db, open, primary)
                 .is_some_and(|file| *file.path == *path)
@@ -132,7 +121,7 @@ impl FileContexts {
         }
     }
 
-    /// The contexts that flags of `hydrust check` state for a file.
+    /// Make a runnable file from the contexts that the flags of `hydrust check` give.
     pub fn explicit(contexts: Vec<Context>) -> Self {
         Self {
             status: FileStatus::Runnable,
@@ -146,10 +135,7 @@ impl FileContexts {
     }
 }
 
-/// The contexts the config file `path` runs in, and its status.
-///
-/// The `run` directives of the file state its contexts. A file with none takes them from
-/// the first block of `project` that makes it runnable. `path` must be absolute.
+/// Find the contexts that the config file `path` runs in, and its status.
 pub fn file_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -235,7 +221,7 @@ mod tests {
         (db, python)
     }
 
-    /// The contexts of the file at `path`, read from disk, with no project file.
+    /// Read the file at `path` from disk and find its contexts, with no project file.
     fn contexts_of(fixture: &Fixture, path: &str) -> FileContexts {
         let (db, python) = env(fixture);
         let path = fixture.path(path);
@@ -279,7 +265,7 @@ mod tests {
         assert_eq!(found.status, FileStatus::Runnable);
         assert_eq!(messages(&found), Vec::<&str>::new());
         assert_eq!(found.contexts.len(), 1);
-        assert_eq!(found.contexts[0].primary.as_deref(), Some("config"));
+        assert_eq!(found.contexts[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
             found.contexts[0].search_path.roots(),
             [crate::compose::SearchPathRoot::Directory(
@@ -303,7 +289,7 @@ mod tests {
         assert_eq!(messages(&found), Vec::<&str>::new());
         assert_eq!(found.contexts.len(), 2);
         assert_eq!(
-            found.contexts[0].primary.as_deref(),
+            found.contexts[0].primary_config.as_deref(),
             Some("../full/benchmark/sbc")
         );
         assert_eq!(
@@ -312,7 +298,7 @@ mod tests {
                 fixture.path("conf/benchmark")
             )]
         );
-        assert_eq!(found.contexts[1].primary.as_deref(), Some("sbc"));
+        assert_eq!(found.contexts[1].primary_config.as_deref(), Some("sbc"));
         assert_eq!(
             found.contexts[1].overrides[0].to_string(),
             "predictor=baseline"
@@ -438,7 +424,7 @@ mod tests {
         let found = contexts_of(&fixture, "app/conf/db/mysql.yaml");
 
         assert_eq!(messages(&found), Vec::<&str>::new());
-        assert_eq!(found.contexts[0].primary.as_deref(), Some("config"));
+        assert_eq!(found.contexts[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
             found.contexts[0].search_path.roots(),
             [crate::compose::SearchPathRoot::Directory(

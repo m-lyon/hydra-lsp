@@ -128,8 +128,6 @@ async fn test_server_registers_watched_file_globs() {
         globs.contains(&"**/*.{py,pyi,pth}".to_string()),
         "Python globs must be registered, got {globs:?}"
     );
-    // Config files are watched too: a context reads a config that is not open
-    // from disk, to resolve a defaults list.
     assert!(
         globs.contains(&"**/*.{yaml,yml}".to_string()),
         "YAML globs must be registered, got {globs:?}"

@@ -36,7 +36,7 @@ pub fn reach(
     let mut uncertain = !search_path.is_complete();
     let mut pending: Vec<(ConfigFile, String)> = Vec::new();
 
-    if let Some(primary) = &context.primary {
+    if let Some(primary) = &context.primary_config {
         match search_path.find_config(db, open, primary) {
             Some(file) => pending.push((file, parent_group(primary).to_string())),
             None if uncertain => return Reach::Uncertain,
@@ -99,7 +99,7 @@ mod tests {
 
     fn context(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Context {
         Context {
-            primary: Some(primary.to_string()),
+            primary_config: Some(primary.to_string()),
             search_path: ConfigSearchPath::new(vec![SearchPathRoot::Directory(
                 fixture.path("conf"),
             )]),
@@ -107,7 +107,7 @@ mod tests {
                 .iter()
                 .map(|text| Override::parse(text).unwrap())
                 .collect(),
-            base: fixture.path("."),
+            base_directory: fixture.path("."),
         }
     }
 

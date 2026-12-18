@@ -228,10 +228,10 @@ impl Launch {
         Ok(expand_sweeps(&self.overrides)
             .into_iter()
             .map(|overrides| Context {
-                primary: primary.clone(),
+                primary_config: primary.clone(),
                 search_path: search_path.clone(),
                 overrides,
-                base: base.to_path_buf(),
+                base_directory: base.to_path_buf(),
             })
             .collect())
     }
@@ -355,26 +355,26 @@ mod tests {
 
         let own = contexts("");
         assert_eq!(own.len(), 1);
-        assert_eq!(own[0].primary.as_deref(), Some("a"));
+        assert_eq!(own[0].primary_config.as_deref(), Some("a"));
         assert_eq!(own[0].search_path.roots(), [directory("conf/exp")]);
         assert!(own[0].overrides.is_empty());
 
         let named = contexts("-cn config");
-        assert_eq!(named[0].primary.as_deref(), Some("config"));
+        assert_eq!(named[0].primary_config.as_deref(), Some("config"));
         assert_eq!(named[0].search_path.roots(), [directory("conf/exp")]);
 
         let moved = contexts("-cp .. -cd ../../extra");
-        assert_eq!(moved[0].primary.as_deref(), Some("exp/a"));
+        assert_eq!(moved[0].primary_config.as_deref(), Some("exp/a"));
         assert_eq!(
             moved[0].search_path.roots(),
             [directory("conf"), directory("extra")]
         );
 
         let outside = contexts("-cp ../other");
-        assert_eq!(outside[0].primary.as_deref(), Some("../exp/a"));
+        assert_eq!(outside[0].primary_config.as_deref(), Some("../exp/a"));
 
         let package = contexts("-cp pkg://app.conf -cn config.yaml");
-        assert_eq!(package[0].primary.as_deref(), Some("config"));
+        assert_eq!(package[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
             package[0].search_path.roots(),
             [SearchPathRoot::Package("app.conf".to_string())]
@@ -405,6 +405,6 @@ mod tests {
         let contexts = launch("-cd conf")
             .contexts(&db, python, &fixture.path("."), None)
             .unwrap();
-        assert_eq!(contexts[0].primary, None);
+        assert_eq!(contexts[0].primary_config, None);
     }
 }

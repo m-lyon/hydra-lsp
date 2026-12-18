@@ -56,16 +56,8 @@ fn node_to_yaml_value(node: &MarkedYamlOwned, lines: &[&str], enclosing_line: u3
                 })
                 .collect(),
         )
-    } else if let Some(map) = data.as_mapping() {
-        let entries = map
-            .iter()
-            .filter_map(|(k, v)| {
-                let key_str = k.data.as_str()?.to_string();
-                let key_line = marker_to_line0(k.span.start.line(), enclosing_line);
-                Some((key_str, node_to_yaml_value(v, lines, key_line)))
-            })
-            .collect();
-        YamlValue::Mapping(entries)
+    } else if data.is_mapping() {
+        YamlValue::Mapping
     } else {
         YamlValue::Null
     }
@@ -400,16 +392,17 @@ fn extract_hydra_objects(
             args: None,
             instantiate_options: options,
         });
-        let (parameters, args) = extract_parameters(map, lines, scalars, options, hydra_objects);
+        let ExtractedParameters {
+            parameters,
+            args,
+            entries,
+        } = extract_parameters(map, lines, scalars, options, hydra_objects);
         hydra_objects[obj_index].parameters = parameters;
         hydra_objects[obj_index].args = args;
 
-        match ConfigValue::of(node, scalars) {
-            ConfigValue::Mapping { entries, .. } => ConfigValue::Mapping {
-                entries,
-                node: Some(obj_index),
-            },
-            other => other,
+        ConfigValue::Mapping {
+            entries: entries.into(),
+            node: Some(obj_index),
         }
     } else if let Some(map) = node.data.as_mapping() {
         let options = options.with_keys_of(map, scalars);
@@ -455,22 +448,26 @@ fn compute_value_start(value_node: &MarkedYamlOwned, lines: &[&str], key_line: u
     utf16_col
 }
 
-/// Extract the parameters of a mapping that contains a `_target_` key, keyword arguments
-/// first, and its `_args_` keyword. Nested `_target_` mappings are extracted as nodes, in
-/// the order they appear.
+struct ExtractedParameters {
+    parameters: Vec<Parameter>,
+    args: Option<HydraParameter<Option<InlineArgsText>>>,
+    /// Every entry of the mapping with a string key, Hydra keywords included.
+    entries: Vec<(String, ConfigValue)>,
+}
+
+/// Extract the parameters of a mapping that contains a `_target_` key. Nested `_target_`
+/// mappings are extracted as nodes, in the order they appear.
 fn extract_parameters(
     map_entries: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
     lines: &[&str],
     scalars: &HashMap<usize, Scalar>,
     options: InstantiateOptions,
     hydra_objects: &mut Vec<HydraObject>,
-) -> (
-    Vec<Parameter>,
-    Option<HydraParameter<Option<InlineArgsText>>>,
-) {
+) -> ExtractedParameters {
     let mut parameters = Vec::new();
     let mut positional = Vec::new();
     let mut args = None;
+    let mut entries = Vec::with_capacity(map_entries.len());
 
     for (key_node, val_node) in map_entries {
         let Some(key_str) = key_node.data.as_str() else {
@@ -479,14 +476,22 @@ fn extract_parameters(
         if key_str == ARGS_KEY {
             let (hp, params) =
                 extract_args_keyword(key_node, val_node, lines, scalars, options, hydra_objects);
+            let config = if val_node.data.is_sequence() {
+                ConfigValue::Sequence(params.iter().map(|param| param.config.clone()).collect())
+            } else {
+                ConfigValue::of(val_node, scalars)
+            };
+            entries.push((key_str.to_string(), config));
             args = Some(hp);
             positional = params;
             continue;
         }
         if HYDRA_KEYWORDS.contains(&key_str) {
+            entries.push((key_str.to_string(), ConfigValue::of(val_node, scalars)));
             continue;
         }
         let config = extract_hydra_objects(val_node, lines, scalars, options, hydra_objects);
+        entries.push((key_str.to_string(), config.clone()));
         let span = entry_span(key_node, val_node, lines);
         parameters.push(Parameter {
             kind: ArgKind::Keyword {
@@ -503,7 +508,11 @@ fn extract_parameters(
     }
 
     parameters.extend(positional);
-    (parameters, args)
+    ExtractedParameters {
+        parameters,
+        args,
+        entries,
+    }
 }
 
 /// The OmegaConf MISSING values (`???`) in `node`
@@ -2139,6 +2148,45 @@ m:
         assert!(matches!(
             listed[..],
             [ConfigValue::Mapping { node: Some(3), .. }]
+        ));
+    }
+
+    /// A `_target_` mapping's value keeps every entry in source order, and links the targets
+    /// nested in it.
+    #[test]
+    fn test_target_value_keeps_its_entries() {
+        let parsed = parse(
+            "\
+m:
+  _target_: pkg.Outer
+  inner:
+    a: 1
+    _args_:
+      - _target_: pkg.Arg
+    _target_: pkg.Inner
+    _partial_: true
+    deep:
+      _target_: pkg.Deep
+",
+        )
+        .unwrap();
+        let ConfigValue::Mapping { entries, node } = &parsed.hydra_objects[0].parameters[0].config
+        else {
+            panic!("expected a mapping");
+        };
+        assert_eq!(*node, Some(1));
+        let keys: Vec<_> = entries.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["a", "_args_", "_target_", "_partial_", "deep"]);
+        let ConfigValue::Sequence(args) = &entries[1].1 else {
+            panic!("expected a sequence");
+        };
+        assert!(matches!(
+            args[..],
+            [ConfigValue::Mapping { node: Some(2), .. }]
+        ));
+        assert!(matches!(
+            entries[4].1,
+            ConfigValue::Mapping { node: Some(3), .. }
         ));
     }
 

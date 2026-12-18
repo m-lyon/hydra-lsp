@@ -78,8 +78,6 @@ pub(crate) mod test_support {
             .and_then(|data| data.modified())
             .ok();
         std::fs::write(path, contents).expect("write file");
-        // The database sees a change through the modification time, and a rewrite inside
-        // one tick of the file system clock keeps the time.
         if let Some(previous) = previous {
             std::fs::File::options()
                 .write(true)

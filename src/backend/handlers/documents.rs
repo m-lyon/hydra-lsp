@@ -9,7 +9,7 @@ impl HydraLspBackend {
         let version = params.text_document.version;
 
         if self
-            .get_or_create_input(&uri, &text, version, "did_open")
+            .get_or_create_document(&uri, &text, version, "did_open")
             .is_none()
         {
             return;
@@ -27,7 +27,7 @@ impl HydraLspBackend {
             return;
         };
         if self
-            .get_or_create_input(&uri, &change.text, version, "did_change")
+            .get_or_create_document(&uri, &change.text, version, "did_change")
             .is_none()
         {
             return;
@@ -52,10 +52,10 @@ impl HydraLspBackend {
         // reuse on a subsequent `did_open` for the same URI. Salsa exposes
         // no input-deletion API, so this is the minimum-footprint
         // equivalent (matches `ruff_db::files::VirtualFile::close`).
-        if let Some(input) = self.document_input(&uri) {
+        if let Some(doc) = self.document(&uri) {
             self.with_session("did_close", |s| {
                 let mut db = s.db.lock();
-                input.close(&mut *db);
+                doc.close(&mut *db);
             });
         }
 

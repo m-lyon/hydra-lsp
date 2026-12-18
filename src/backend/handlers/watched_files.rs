@@ -4,7 +4,6 @@ use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType, Url};
 
 use crate::backend::HydraLspBackend;
 use crate::context::{PROJECT_FILE_NAMES, is_project_file_name};
-use crate::yaml::document::DocumentInput;
 
 /// Glob applied to every watched root — the workspace folders (via a plain
 /// string pattern) and each out-of-workspace Python search path (via relative
@@ -158,24 +157,14 @@ impl HydraLspBackend {
         // decides whether a doc is a Hydra file, because a changed project
         // file can make it one.
         //
-        // Snapshot the map first so every shard guard is released before we
-        // take the db lock. Filtering inside `iter()` would read the text —
-        // which needs the db lock — while a shard read guard is held, i.e.
-        // db → shard, the reverse of the order `get_or_create_input` uses
-        // (see the `document_inputs` field docs).
-        let candidates: Vec<(Url, DocumentInput)> = self
-            .document_inputs
-            .iter()
-            .map(|entry| (entry.key().clone(), *entry.value()))
-            .collect();
+        let docs = self.documents();
         let open_uris: Vec<Url> = self
             .with_session("did_change_watched_files", |s| {
                 let db = s.db.lock();
-                candidates
-                    .into_iter()
+                docs.iter()
                     // Soft-closed docs have empty text.
-                    .filter(|(_, input)| !input.text(&*db).is_empty())
-                    .map(|(uri, _)| uri)
+                    .filter(|(_, doc)| !doc.text(&*db).is_empty())
+                    .map(|(uri, _)| uri.clone())
                     .collect()
             })
             .unwrap_or_default();

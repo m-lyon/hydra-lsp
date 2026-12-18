@@ -16,7 +16,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
-use crate::yaml::document::{DocumentInput, parsed_yaml};
+use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{InstantiateDefaults, ParsedContent};
 use argument_types::argument_type_diagnostics;
 use context::context_diagnostics;
@@ -26,7 +26,7 @@ use missing_values::missing_value_diagnostics;
 use parameters::validate_parameters;
 pub use parameters::{matching_overloads, narrow_overloads};
 use target::validate_target;
-pub use unresolved_default::{UnresolvedDefault, unresolved_defaults};
+pub use unresolved_default::UnresolvedDefault;
 
 pub(crate) const DIAGNOSTIC_SOURCE: &str = "hydrust";
 
@@ -65,35 +65,35 @@ fn diagnostic_in(
     }
 }
 
-/// Parse the document in `input` and return its diagnostics, each at the
+/// Parse the document in `doc` and return its diagnostics, each at the
 /// severity `rule_levels` sets for its rule.
 ///
-/// Returns `Err` with the parse error message when `input` does not parse.
+/// Returns `Err` with the parse error message when `doc` does not parse.
 pub fn validate_document(
     db: &dyn ty_python_semantic::Db,
-    input: DocumentInput,
+    doc: Document,
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Result<Vec<Diagnostic>, String> {
-    validate_document_in_contexts(db, input, rule_levels, defaults, python_config, None)
+    validate_document_in_contexts(db, doc, rule_levels, defaults, python_config, None)
 }
 
 /// [`validate_document`], with the diagnostics of the contexts the document runs in when
 /// `document` gives them.
 pub fn validate_document_in_contexts(
     db: &dyn ty_python_semantic::Db,
-    input: DocumentInput,
+    doc: Document,
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
     document: Option<&DocumentContexts<'_>>,
 ) -> Result<Vec<Diagnostic>, String> {
-    let parsed = parsed_yaml(db, input);
+    let parsed = parsed_yaml(db, doc);
     let parsed_content = parsed.result().map_err(str::to_owned)?;
     let rule = DiagnosticRule::InvalidArgumentType;
     let checks = (!rule_levels.is_off(rule) && !parsed_content.file_suppressions.contains(&rule))
-        .then(|| call_checks(db, input, python_config, defaults));
+        .then(|| call_checks(db, doc, python_config, defaults));
     let mut diagnostics = validate_parsed_content(
         db,
         parsed_content,
@@ -106,7 +106,7 @@ pub fn validate_document_in_contexts(
         diagnostics.extend(context_diagnostics(
             db,
             python_config,
-            input,
+            doc,
             parsed_content,
             document,
             &suppressions,
@@ -358,10 +358,10 @@ mod tests {
 
         let (db, config) = test_env(Some(dir.path()));
         let yaml = "m:\n  _target_: mod.Thing\n  width: wide\n  size: 1\n";
-        let input = DocumentInput::new(&db, yaml.to_string(), 0);
+        let doc = Document::new(&db, yaml.to_string(), 0, None);
         let diagnostics = validate_document(
             &db,
-            input,
+            doc,
             &RuleSeverities::default(),
             InstantiateDefaults::default(),
             config,
@@ -502,10 +502,10 @@ mod tests {
             let yaml = format!(
                 "m:\n  _target_: my_module.function_with_params\n  arg1:\n{nested}  arg2: 2\n"
             );
-            let input = DocumentInput::new(&db, yaml, 0);
+            let doc = Document::new(&db, yaml, 0, None);
             let diagnostics = validate_document(
                 &db,
-                input,
+                doc,
                 &RuleSeverities::default(),
                 InstantiateDefaults::default(),
                 config,
@@ -548,10 +548,10 @@ mod tests {
         .unwrap();
         let (db, config) = test_env(Some(dir.path()));
         let diagnose = |yaml: &str| {
-            let input = DocumentInput::new(&db, format!("# hydrust: convert[all]\n{yaml}"), 0);
+            let doc = Document::new(&db, format!("# hydrust: convert[all]\n{yaml}"), 0, None);
             let diagnostics = validate_document(
                 &db,
-                input,
+                doc,
                 &RuleSeverities::default(),
                 InstantiateDefaults::default(),
                 config,

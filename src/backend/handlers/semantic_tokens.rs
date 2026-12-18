@@ -19,7 +19,7 @@ impl HydraLspBackend {
             return Ok(None);
         }
         let uri = params.text_document.uri;
-        let Some(input) = self.document_input(&uri) else {
+        let Some(doc) = self.document(&uri) else {
             return Ok(None);
         };
 
@@ -36,10 +36,10 @@ impl HydraLspBackend {
         // across that would block the next `did_change` write, which would then
         // immediately render the parse result stale.
         let outcome = spawn_on_pool(&self.latency_pool, db, move |db| {
-            if !document::is_hydra_file(db, input) {
+            if !document::is_hydra_file(db, doc) {
                 return None;
             }
-            let tokens = semantic_tokens(db, input, python_config);
+            let tokens = semantic_tokens(db, doc, python_config);
             Some(HydraSemanticToken::to_lsp_tokens(tokens))
         })
         .await;

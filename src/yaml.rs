@@ -19,8 +19,8 @@ mod tree;
 pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletionContext, completion_context_from_text};
 pub use defaults::{
-    ConfigDefault, DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList,
-    GroupDefault, RangedText, normalize_config_path,
+    ConfigDefault, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault,
+    RangedText, normalize_config_path,
 };
 pub use detect::is_hydra_text;
 pub use keywords::{
@@ -32,7 +32,7 @@ pub use model::{
     ArgKind, ConfigValue, HydraObject, HydraParameter, InstantiateDirectives, Parameter,
     ParsedContent, RunDirective, YamlParseError, YamlValue,
 };
-pub use package::{PackageHeader, PackageSegment, package_segments};
+pub use package::{PackageHeader, PackageSegment};
 pub use parse::parse;
 pub(crate) use position::{target_segments, utf16_len};
 pub use scalar::{ConfigScalar, MISSING, Scalar};

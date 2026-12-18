@@ -208,7 +208,7 @@ impl ResolvedSearchPath {
         self.known_directories().find_map(|(root, directory)| {
             let path = SystemPath::absolute(&file_name, directory);
             let document = match open.open_document(&path) {
-                Some(input) => ConfigDocument::Open(input),
+                Some(doc) => ConfigDocument::Open(doc),
                 None => ConfigDocument::Disk(system_path_to_file(db, &path).ok()?),
             };
             Some(ConfigFile {
@@ -260,7 +260,7 @@ mod tests {
     use crate::compose::source::NoOpenDocuments;
     use crate::compose::test_support::Fixture;
     use crate::python::test_support::test_db;
-    use crate::yaml::document::DocumentInput;
+    use crate::yaml::document::Document;
     use crate::yaml::parse;
 
     fn tree(content: &str) -> ConfigNode {
@@ -543,8 +543,8 @@ mod tests {
         let unsaved = fixture.path("conf/db/draft.yaml");
         let db = test_db();
         let search_path = fixture.search_path(&["conf"]);
-        let buffer = DocumentInput::new(&db, "port: 9999\n".to_string(), 1);
-        let draft = DocumentInput::new(&db, "port: 1\n".to_string(), 1);
+        let buffer = Document::new(&db, "port: 9999\n".to_string(), 1, None);
+        let draft = Document::new(&db, "port: 1\n".to_string(), 1, None);
         let open = |path: &SystemPath| {
             if *path == *on_disk {
                 Some(buffer)

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use ruff_db::files::File;
 use ruff_db::source::source_text;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use salsa::Setter;
 use tracing::debug;
 
@@ -13,16 +14,29 @@ use super::{ParsedContent, YamlParseError, is_hydra_text, parse};
 /// sends `didChange`, we update the text field, which automatically
 /// invalidates all dependent cached queries (like `parsed_yaml`).
 #[salsa::input(debug)]
-pub struct DocumentInput {
+pub struct Document {
     /// The full text of the document.
     pub text: String,
 
     /// The document version from the LSP protocol.
     #[returns(copy)]
     pub version: i32,
+
+    /// The path, set once when the document is created.
+    #[get(stored_path)]
+    #[returns(as_deref)]
+    path: Option<SystemPathBuf>,
 }
 
-impl DocumentInput {
+impl Document {
+    /// The absolute path of the file the document holds, or `None` when it has no file.
+    ///
+    /// The path never changes. An editor reports a rename as a close and an open of
+    /// a new URI, which creates a new `Document`.
+    pub fn path(self, db: &dyn salsa::Database) -> Option<&SystemPath> {
+        self.stored_path(db)
+    }
+
     /// Soft-close the document: drop the source text so salsa releases the
     /// per-document `String` (the dominant cost) while keeping the input slot
     /// alive for reuse on a future `did_open` for the same URI.
@@ -81,12 +95,12 @@ impl Eq for ParsedYaml {}
 
 /// Cached check for whether a file is a Hydra configuration file.
 ///
-/// Depends on `DocumentInput::text`, so it automatically invalidates
+/// Depends on `Document::text`, so it automatically invalidates
 /// when the document content changes. Bounded with `lru=512`.
 #[salsa::tracked(returns(copy), lru = 512)]
-pub fn is_hydra_file(db: &dyn salsa::Database, input: DocumentInput) -> bool {
+pub fn is_hydra_file(db: &dyn salsa::Database, doc: Document) -> bool {
     debug!("is_hydra_file: executing (cache miss)");
-    let text = input.text(db);
+    let text = doc.text(db);
     is_hydra_text(text)
 }
 
@@ -101,9 +115,9 @@ pub fn is_hydra_file(db: &dyn salsa::Database, input: DocumentInput) -> bool {
 /// comfortably exceeding the number of YAML files an editor typically
 /// has open at once.
 #[salsa::tracked(returns(clone), no_eq, lru = 512)]
-pub fn parsed_yaml(db: &dyn salsa::Database, input: DocumentInput) -> ParsedYaml {
+pub fn parsed_yaml(db: &dyn salsa::Database, doc: Document) -> ParsedYaml {
     debug!("parsed_yaml: executing (cache miss)");
-    let text = input.text(db);
+    let text = doc.text(db);
     ParsedYaml::new(parse(text))
 }
 
@@ -131,56 +145,56 @@ mod tests {
     }
 
     #[test]
-    fn test_document_input_fields() {
+    fn test_document_fields() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, "hello".to_string(), 1);
-        assert_eq!(input.text(&db), "hello");
-        assert_eq!(input.version(&db), 1);
+        let doc = Document::new(&db, "hello".to_string(), 1, None);
+        assert_eq!(doc.text(&db), "hello");
+        assert_eq!(doc.version(&db), 1);
     }
 
     #[test]
-    fn test_document_input_update() {
+    fn test_document_update() {
         let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, "v1".to_string(), 1);
-        assert_eq!(input.text(&db), "v1");
+        let doc = Document::new(&db, "v1".to_string(), 1, None);
+        assert_eq!(doc.text(&db), "v1");
 
-        input.set_text(&mut db).to("v2".to_string());
-        input.set_version(&mut db).to(2);
-        assert_eq!(input.text(&db), "v2");
-        assert_eq!(input.version(&db), 2);
+        doc.set_text(&mut db).to("v2".to_string());
+        doc.set_version(&mut db).to(2);
+        assert_eq!(doc.text(&db), "v2");
+        assert_eq!(doc.version(&db), 2);
     }
 
     #[test]
     fn test_is_hydra_file_true() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
-        assert!(is_hydra_file(&db, input));
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
+        assert!(is_hydra_file(&db, doc));
     }
 
     #[test]
     fn test_is_hydra_file_false() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, non_hydra_yaml().to_string(), 1);
-        assert!(!is_hydra_file(&db, input));
+        let doc = Document::new(&db, non_hydra_yaml().to_string(), 1, None);
+        assert!(!is_hydra_file(&db, doc));
     }
 
     #[test]
     fn test_is_hydra_file_invalidation() {
         let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, non_hydra_yaml().to_string(), 1);
-        assert!(!is_hydra_file(&db, input));
+        let doc = Document::new(&db, non_hydra_yaml().to_string(), 1, None);
+        assert!(!is_hydra_file(&db, doc));
 
         // Change content to a Hydra file — cached result should invalidate
-        input.set_text(&mut db).to(hydra_yaml().to_string());
-        input.set_version(&mut db).to(2);
-        assert!(is_hydra_file(&db, input));
+        doc.set_text(&mut db).to(hydra_yaml().to_string());
+        doc.set_version(&mut db).to(2);
+        assert!(is_hydra_file(&db, doc));
     }
 
     #[test]
     fn test_parsed_yaml_success() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
-        let parsed = parsed_yaml(&db, input);
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
+        let parsed = parsed_yaml(&db, doc);
         assert!(parsed.is_ok());
 
         let content = parsed.result().unwrap();
@@ -191,8 +205,8 @@ mod tests {
     #[test]
     fn test_parsed_yaml_invalid() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, ":\n  - :\n  bad yaml [[[".to_string(), 1);
-        let parsed = parsed_yaml(&db, input);
+        let doc = Document::new(&db, ":\n  - :\n  bad yaml [[[".to_string(), 1, None);
+        let parsed = parsed_yaml(&db, doc);
         assert!(!parsed.is_ok());
         assert!(parsed.result().is_err());
     }
@@ -200,8 +214,8 @@ mod tests {
     #[test]
     fn test_parsed_yaml_non_hydra() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, non_hydra_yaml().to_string(), 1);
-        let parsed = parsed_yaml(&db, input);
+        let doc = Document::new(&db, non_hydra_yaml().to_string(), 1, None);
+        let parsed = parsed_yaml(&db, doc);
         // Non-hydra YAML still parses successfully — just no targets
         assert!(parsed.is_ok());
         let content = parsed.result().unwrap();
@@ -211,21 +225,20 @@ mod tests {
     #[test]
     fn test_parsed_yaml_invalidation() {
         let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
 
-        let parsed1 = parsed_yaml(&db, input);
+        let parsed1 = parsed_yaml(&db, doc);
         assert_eq!(
             parsed1.result().unwrap().hydra_objects[0].target.value,
             "my.Module"
         );
 
         // Update text — should reparse
-        input
-            .set_text(&mut db)
+        doc.set_text(&mut db)
             .to("# @hydra\nother:\n  _target_: other.Class\n".to_string());
-        input.set_version(&mut db).to(2);
+        doc.set_version(&mut db).to(2);
 
-        let parsed2 = parsed_yaml(&db, input);
+        let parsed2 = parsed_yaml(&db, doc);
         assert_eq!(
             parsed2.result().unwrap().hydra_objects[0].target.value,
             "other.Class"
@@ -235,10 +248,10 @@ mod tests {
     #[test]
     fn test_parsed_yaml_cache_returns_same_arc() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
 
-        let parsed1 = parsed_yaml(&db, input);
-        let parsed2 = parsed_yaml(&db, input);
+        let parsed1 = parsed_yaml(&db, doc);
+        let parsed2 = parsed_yaml(&db, doc);
         // Same input, no changes — should be pointer-equal (same Arc)
         assert!(parsed1 == parsed2);
     }
@@ -246,44 +259,43 @@ mod tests {
     #[test]
     fn test_close_drops_text_and_invalidates() {
         let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 7);
+        let doc = Document::new(&db, hydra_yaml().to_string(), 7, None);
 
         // Warm cache so we can verify invalidation downstream.
-        assert!(is_hydra_file(&db, input));
+        assert!(is_hydra_file(&db, doc));
 
-        input.close(&mut db);
+        doc.close(&mut db);
 
-        assert_eq!(input.text(&db), "");
+        assert_eq!(doc.text(&db), "");
         // `version` mirrors the LSP protocol version and is left untouched by
         // close; it's the next `did_open` that overwrites it.
-        assert_eq!(input.version(&db), 7);
+        assert_eq!(doc.version(&db), 7);
 
         // After close, the same input observed against empty text — no
         // hydra markers, no targets — so `is_hydra_file` flips to false.
-        assert!(!is_hydra_file(&db, input));
+        assert!(!is_hydra_file(&db, doc));
     }
 
     #[test]
     fn test_close_then_reopen_reuses_input_and_recomputes() {
         let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
-        assert!(is_hydra_file(&db, input));
-        let original_id = input;
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
+        assert!(is_hydra_file(&db, doc));
+        let original_id = doc;
 
-        input.close(&mut db);
-        assert!(!is_hydra_file(&db, input));
+        doc.close(&mut db);
+        assert!(!is_hydra_file(&db, doc));
 
         // Simulate did_open on the same URI: the backend looks up the
-        // existing input via `document_inputs.get(...)` and re-applies
-        // set_text/set_version. The DocumentInput id is unchanged.
-        input
-            .set_text(&mut db)
+        // existing input via `document(...)` and re-applies
+        // set_text/set_version. The Document id is unchanged.
+        doc.set_text(&mut db)
             .to("# @hydra\nother:\n  _target_: c.D\n".to_string());
-        input.set_version(&mut db).to(2);
+        doc.set_version(&mut db).to(2);
 
-        assert!(input == original_id, "did_open should reuse the same input");
-        assert!(is_hydra_file(&db, input));
-        let parsed = parsed_yaml(&db, input);
+        assert!(doc == original_id, "did_open should reuse the same input");
+        assert!(is_hydra_file(&db, doc));
+        let parsed = parsed_yaml(&db, doc);
         assert_eq!(
             parsed.result().unwrap().hydra_objects[0].target.value,
             "c.D"
@@ -301,8 +313,8 @@ optimizer:
   _target_: torch.optim.Adam
   lr: 0.001
 "#;
-        let input = DocumentInput::new(&db, yaml.to_string(), 1);
-        let parsed = parsed_yaml(&db, input);
+        let doc = Document::new(&db, yaml.to_string(), 1, None);
+        let parsed = parsed_yaml(&db, doc);
         let content = parsed.result().unwrap();
         assert_eq!(content.hydra_objects.len(), 2);
     }

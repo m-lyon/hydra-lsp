@@ -8,7 +8,6 @@ mod source;
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
-    hydra_searchpath,
 };
 pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments};
 

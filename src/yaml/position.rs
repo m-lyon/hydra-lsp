@@ -45,6 +45,12 @@ pub(crate) fn utf16_len(s: &str) -> u32 {
 /// so each call is O(`cp_col`) rather than rescanning the document from the top.
 pub(crate) fn cp_to_utf16_col(lines: &[&str], line0: u32, cp_col: u32) -> u32 {
     let line = lines.get(line0 as usize).copied().unwrap_or("");
+    let bytes = line.as_bytes();
+    // Every value on a long flow line is measured from its start, so ASCII text takes a fast
+    // path: there, code points and UTF-16 units are both bytes.
+    if bytes[..bytes.len().min(cp_col as usize)].is_ascii() {
+        return cp_col;
+    }
     let mut chars = line.chars();
     let mut utf16 = 0u32;
     for _ in 0..cp_col {
@@ -160,6 +166,21 @@ pub(super) fn node_lsp_range(node: &MarkedYamlOwned, lines: &[&str], enclosing: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cp_to_utf16_col() {
+        let lines = ["abc", "ab😀cd", "é: 1"];
+        assert_eq!(cp_to_utf16_col(&lines, 0, 2), 2);
+        // Past the end of the line, and on a line that does not exist.
+        assert_eq!(cp_to_utf16_col(&lines, 0, 5), 5);
+        assert_eq!(cp_to_utf16_col(&lines, 9, 4), 4);
+        // Before, just after and past the end after a character of two UTF-16 units.
+        assert_eq!(cp_to_utf16_col(&lines, 1, 2), 2);
+        assert_eq!(cp_to_utf16_col(&lines, 1, 3), 4);
+        assert_eq!(cp_to_utf16_col(&lines, 1, 7), 8);
+        // Two bytes, and one UTF-16 unit.
+        assert_eq!(cp_to_utf16_col(&lines, 2, 3), 3);
+    }
 
     #[test]
     fn test_utf16_col_to_byte_offset() {

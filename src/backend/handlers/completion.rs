@@ -15,7 +15,7 @@ impl HydraLspBackend {
                 |f| f.completion,
                 "completion",
                 |db, _python_config, cursor| {
-                    completion_context(db, cursor.input, cursor.position).and_then(completion_items)
+                    completion_context(db, cursor.doc, cursor.position).and_then(completion_items)
                 },
             )
             .await?;

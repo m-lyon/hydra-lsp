@@ -80,7 +80,7 @@ mod tests {
     use crate::database::HydraDatabase;
     use crate::python::environment::PythonConfig;
     use crate::python::test_support::test_db;
-    use crate::yaml::document::DocumentInput;
+    use crate::yaml::document::Document;
 
     fn unresolved(
         db: &HydraDatabase,
@@ -248,7 +248,7 @@ mod tests {
         let db = test_db();
         let search_path = fixture.search_path(&["conf"]);
         let unsaved = fixture.path("conf/db/oracle.yaml");
-        let buffer = DocumentInput::new(&db, "port: 1521\n".to_string(), 1);
+        let buffer = Document::new(&db, "port: 1521\n".to_string(), 1, None);
         let open = |path: &SystemPath| (*path == *unsaved).then_some(buffer);
         let list = defaults("defaults:\n  - db: oracle\n");
 

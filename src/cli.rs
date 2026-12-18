@@ -23,7 +23,7 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
 use hydrust::{
-    ConvertMode, DiagnosticRule, DocumentContexts, DocumentInput, FileContexts, HydraDatabase,
+    ConvertMode, DiagnosticRule, Document, DocumentContexts, FileContexts, HydraDatabase,
     InstantiateDefaults, Launch, NoOpenDocuments, ProjectFile, PythonConfig, ResolveError,
     RuleLevel, RuleSeverities, document_file_contexts, is_hydra_text, is_override_argument,
     load_project_file, long_flag, parsed_yaml, render_params, validate_document_in_contexts,
@@ -398,7 +398,7 @@ fn primary_target(
         .contexts(db, python_config, base, None)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let context = contexts.first().expect("a launch has a context");
-    let Some(primary) = &context.primary else {
+    let Some(primary) = &context.primary_config else {
         anyhow::bail!("No path to check: give a path, or a primary config with -cn or --main");
     };
     let search_path = context.resolve(db, python_config, &NoOpenDocuments);
@@ -785,18 +785,18 @@ enum CheckOutcome {
     Vanished,
 }
 
-/// The contexts of the file at `path`, whose text is in `input`.
+/// The contexts of the file in `doc`, or `None` when `doc` has no path.
 fn target_contexts(
     target: &CheckTarget,
-    path: &SystemPath,
-    input: DocumentInput,
+    doc: Document,
     db: &HydraDatabase,
     python_config: PythonConfig,
     source: &ContextSource<'_>,
-) -> FileContexts {
+) -> Option<FileContexts> {
+    let path = doc.path(db)?;
     match source {
         ContextSource::Declared(project) => {
-            document_file_contexts(db, python_config, &NoOpenDocuments, *project, path, input)
+            document_file_contexts(db, python_config, &NoOpenDocuments, *project, doc)
         }
         ContextSource::CommandLine { launch, base } => {
             let contexts: Vec<_> = launch
@@ -815,9 +815,9 @@ fn target_contexts(
                     "{} is not on the config search path of the launch; checking it alone",
                     target.display
                 );
-                return FileContexts::unknown();
+                return Some(FileContexts::unknown());
             }
-            FileContexts::explicit(contexts)
+            Some(FileContexts::explicit(contexts))
         }
     }
 }
@@ -868,11 +868,9 @@ fn check_target(
     debug!("File content length: {} bytes", content.len());
 
     let is_hydra = is_hydra_text(&content);
-    let input = DocumentInput::new(db, content, 0);
     let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
-    let contexts = path
-        .as_deref()
-        .map(|path| target_contexts(target, path, input, db, python_config, source));
+    let doc = Document::new(db, content, 0, path);
+    let contexts = target_contexts(target, doc, db, python_config, source);
     // A file that a context reaches counts as a Hydra file.
     if !is_hydra && !contexts.as_ref().is_some_and(FileContexts::is_runnable) {
         if !target.explicit {
@@ -888,17 +886,13 @@ fn check_target(
     }
 
     debug!("Parsing and validating YAML content...");
-    let document = path
-        .as_deref()
-        .zip(contexts.as_ref())
-        .map(|(path, contexts)| DocumentContexts {
-            path,
-            contexts,
-            open: &NoOpenDocuments,
-        });
+    let document = contexts.as_ref().map(|contexts| DocumentContexts {
+        contexts,
+        open: &NoOpenDocuments,
+    });
     let validated = validate_document_in_contexts(
         db,
-        input,
+        doc,
         rule_levels,
         defaults,
         python_config,
@@ -920,7 +914,7 @@ fn check_target(
     // If trace_resolution is enabled, show detailed info for each target. The
     // parse is a salsa cache hit here: `validate_document` already did it.
     if args.trace_resolution
-        && let Ok(parsed_content) = parsed_yaml(db, input).result()
+        && let Ok(parsed_content) = parsed_yaml(db, doc).result()
     {
         eprintln!(
             "\n{} {}",

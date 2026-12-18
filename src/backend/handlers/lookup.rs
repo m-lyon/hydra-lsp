@@ -20,7 +20,7 @@ use crate::python::environment::PythonConfig;
 use crate::python::model::{ResolveError, ResolvedDefinition};
 use crate::python::modules::module_file_for_config;
 use crate::yaml::ParsedContent;
-use crate::yaml::document::{self, DocumentInput};
+use crate::yaml::document::{self, Document};
 
 impl HydraLspBackend {
     /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
@@ -45,7 +45,7 @@ impl HydraLspBackend {
                 feature,
                 request,
                 move |db, python_config, cursor| {
-                    let parsed = document::parsed_yaml(db, cursor.input);
+                    let parsed = document::parsed_yaml(db, cursor.doc);
                     let Ok(content) = parsed.result() else {
                         return Ok(None);
                     };
@@ -76,15 +76,14 @@ impl HydraLspBackend {
         if !feature(&self.settings.read().features) {
             return Ok(None);
         }
-        let Some(input) = self.document_input(&params.text_document.uri) else {
+        let Some(doc) = self.document(&params.text_document.uri) else {
             return Ok(None);
         };
-        let Some(SessionSnapshot { db, python_config }) = self.hydra_snapshot(input, request)
-        else {
+        let Some(SessionSnapshot { db, python_config }) = self.hydra_snapshot(doc, request) else {
             return Ok(None);
         };
         let cursor = Cursor {
-            input,
+            doc,
             position: params.position,
         };
 
@@ -122,7 +121,7 @@ impl HydraLspBackend {
 /// A Hydra document and a cursor position in it.
 #[derive(Clone, Copy)]
 pub(super) struct Cursor {
-    pub(super) input: DocumentInput,
+    pub(super) doc: Document,
     pub(super) position: Position,
 }
 
