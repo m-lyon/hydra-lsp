@@ -35,7 +35,8 @@ Three layers, often confused with each other, plus the outbox. The layers are se
 1. **One runtime thread.** `serve()` in `src/backend/server.rs` builds `tokio::runtime::Builder::new_current_thread()`.
 2. **Eight concurrent handlers.** `MAX_CONCURRENT_REQUESTS` in `src/backend/pools.rs`, passed to `Server::concurrency_level`. Note the integration harness (`tests/common/mod.rs`) does *not* set this, so those tests run at tower-lsp's default of 4.
 3. **Up to five pool threads.** 2 latency + 3 worker, from `pool_sizes` in `src/backend/pools.rs`, overridable through the `numThreads` setting and trimmed on a small machine — see *The default is capped by the CPU count* below.
-4. **One outbox task.** `src/backend/outbox.rs`. Not a thread and not a handler — it holds no lock and does no analysis, it only moves finished messages out to the client.
+
+Plus **one outbox task**, `src/backend/outbox.rs`. Not a thread and not a handler — it holds no lock and does no analysis, it only moves finished messages out to the client.
 
 Total OS threads at rest: 1 runtime + up to 5 rayon + however many tokio's blocking pool spawns for `stdin`/`stdout` (typically 2). The outbox adds none — on a current-thread runtime a spawned task shares the thread that is already there. The runtime thread is the process's main thread, not a spawned one: `block_on` runs the server on the thread that called it.
 
@@ -61,11 +62,11 @@ tower-lsp defaults `concurrency_level` to 4. Every handler that does real work h
 
 The one exception is the push refresh after a watched Python file, config file or project file changes, which hands one job per open document to the worker pool at once. It breaks the bound, but in the harmless direction: one handler can fill the worker pool.
 
-At the default of 4, with 5 pool threads, part of the pool sizing is unreachable and `numThreads` above 4 does nothing at all: the queue that fills under load is tower-lsp's admission gate, not rayon's.
+At the default of 4, with 5 pool threads, part of the pool sizing is unreachable and `numThreads` above 5 (4 pool threads plus the runtime thread) does nothing at all: the queue that fills under load is tower-lsp's admission gate, not rayon's.
 
 8 covers the 5 default pool threads plus a couple of notification handlers (`did_change`, `did_open`, `did_save`) alongside them. It is not a thread count; these are futures on the one runtime thread, so raising it costs memory for pending futures and nothing else.
 
-For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published, so they count against it like any request that waits on a pool. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
+For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published, so they count against it like any request that waits on a pool — see *Known gaps*.
 
 Note it limits handlers *started*, not messages *read*. tower-lsp builds each handler future as it decodes and queues it 100 deep, so stdin keeps draining well past 8.
 
@@ -81,13 +82,13 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `diagnostic` (pull) | snapshot → **worker pool** |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
-| push diagnostics (`publish_diagnostics_if_needed`) | snapshot → **worker pool**, in rounds — see below |
+| push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites.
+`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
-## Structural facts worth internalising
+## Structural facts
 
 **The db mutex is the real serializer.** `Session::db` is a single `parking_lot::Mutex`. Pools give you parallelism only for the stretch of a job that is not holding it. Adding threads does not help work that is queued on the lock.
 
@@ -125,7 +126,7 @@ The consequences:
 
 `clamp_num_threads` holds the value in range and returns a warning when it had to move it, which `initialize` logs at `WARNING`. An out-of-range value is not a hard error: an older client that still offers 1 or 2 should get a working server and an explanation, not a refusal.
 
-Client-side, `package.json` makes `hydrust.numThreads` an `enum` of exactly those values rather than `minimum`/`maximum`, because a range cannot express the hole at 1 and 2. That turns the setting into a dropdown, and `enumDescriptions` spells out the split each value produces.
+Client-side, `package.json` makes `hydrust.numThreads` an `enum` of exactly those values rather than `minimum`/`maximum`, because a range cannot express the hole at 1 and 2. The settings UI then rejects out-of-range values instead of letting the server clamp them, and `enumDescriptions` spells out the split each value produces.
 
 ### The default is capped by the CPU count
 
@@ -196,21 +197,21 @@ A retry normally needs a write first, so it cannot spin. The exception is a pani
 
 ### The diagnostics job decides whether a document is a Hydra file
 
-A context can make a file a Hydra file: a block of the project file that makes it runnable, with no `_target_`, marker comment or `defaults` list in its text. Finding the contexts of a file reads the project file, and for a `main` key or a `run` directive it reads Python files and other configs. None of that may run on the runtime thread.
+A context can make a file a Hydra file when its text has no `_target_`, marker comment or `defaults` list. Finding the contexts of a file reads the project file and other files from disk, so it must not run on the runtime thread.
 
-So the diagnostics job makes the decision. `document_diagnostics` in `src/ide/diagnostics/report.rs` loads the project file, finds the contexts of the document, and returns an empty list for a document that is not a Hydra file and that no context makes runnable. `did_open` and `did_change` used to check `is_hydra_file` under the lock and clear the diagnostics of a document that failed it. They now start a push round for every document, and the empty list from the job is the clear. The cost is one worker-pool job for an edit to a YAML file that is not a Hydra file. With no project file, that job is two cached file lookups and the cached `is_hydra_file`.
+So the diagnostics job makes the decision. `document_diagnostics` in `src/ide/diagnostics/report.rs` returns an empty list for a document that is not a Hydra file and that no context makes runnable. `did_open` and `did_change` used to check `is_hydra_file` under the lock and clear the diagnostics of a document that failed it. They now start a push round for every document, and the empty list from the job is the clear. The cost is one worker-pool job for an edit to a YAML file that is not a Hydra file. With no project file, that job is two cached file lookups and the cached `is_hydra_file`.
 
-The project file is a salsa query over a `ruff_db` file (`parsed_project_file` in `src/context/project.rs`). There is no reload step on the runtime thread: `did_change_watched_files` calls `File::sync_path` for the project file, as it does for a Python file, and the next job reads it again.
-
-Config files are watched in the same way (`WATCHED_YAML_GLOB`), because a context reads a config that is not open from disk: `find_config`, `has_group` and `parsed_yaml_file` all read `ruff_db` files. The runtime thread only syncs the path, and for a created or deleted file its ancestor directories. Nothing is parsed there. The diagnostics of the open documents are then refreshed as after a Python change, and no semantic tokens refresh is sent, because tokens do not depend on another config. The file of an open document can change on disk too, for example on save. The sync does not touch the document's input, so the buffer still gives its text; the cost is one more diagnostics round for the open documents.
-
-Another open document wins over its file on disk, so a diagnostics job must find the inputs of the other open documents. It must not wait for a lock that an edit can hold during its salsa write: that write waits for every snapshot to drop, and the job holds one, so the job and the edit would wait for each other.
-
-So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `OpenBuffers` in `src/backend/session.rs` reads it in the job. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document copies its handle out and releases the lock before the salsa write. `OpenBuffers` skips a closed document by its empty text, read on the job's snapshot. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
-
-The lookup and the insert in `get_or_create_document` are separate steps. They are safe because the function runs only on the runtime thread and has no `.await`. With a multi-threaded runtime, two calls for one URI could create two inputs.
+When the project file or a config file changes on disk, the runtime thread only calls `File::sync_path` for it. Nothing is parsed there; the next job reads the file again.
 
 The cursor requests still gate on `is_hydra_file` on the runtime thread. A file that only a project-file context makes a Hydra file gets diagnostics, and no hover or completion.
+
+### Diagnostics jobs read open documents without a lock
+
+An open document wins over its file on disk, so a diagnostics job must find the inputs of the other open documents. It must not wait for a lock that an edit can hold during its salsa write: that write waits for every snapshot to drop, and the job holds one, so the job and the edit would wait for each other.
+
+So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `OpenBuffers` in `src/backend/session.rs` reads it in the job. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document releases the lock before the salsa write. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
+
+The lookup and the insert in `get_or_create_document` are separate steps. They are safe because the function runs only on the runtime thread and has no `.await`. With a multi-threaded runtime, two calls for one URI could create two inputs.
 
 ### Handlers never await the client
 
@@ -218,7 +219,7 @@ Every message out — `window/logMessage`, `publishDiagnostics`, `registerCapabi
 
 This is not a tidiness rule, it is a liveness one. `tower_lsp::Server::serve` aborts the stream feeding stdout the moment stdin reaches end of file, and an aborted stream is never polled again. Its server-to-client queue holds one message, so the *second* notification a handler sends waits for space nobody will free; an outgoing request is worse, because no reply can arrive once the stdin reader has stopped. Either way the handler never finishes, `serve()` never returns, and the process stays alive doing nothing.
 
-That is a real failure, not a theoretical one. An `initialize` that logged two messages hung about 1 run in 150 under load on Linux — 5 wedged processes in 800 — which is what `test_no_arguments_speaks_lsp_on_stdout` hit in CI. The same soak over the outbox is clean across 4000 runs. `tests/server_cli.rs` guards the regression with `EXIT_TIMEOUT`, so a recurrence fails in 30 seconds instead of hanging the job.
+This happened in CI: an `initialize` that logged two messages hung `test_no_arguments_speaks_lsp_on_stdout` in about 1 run in 150. `tests/server_cli.rs` guards against it with `EXIT_TIMEOUT`, so a recurrence fails in 30 seconds instead of hanging the job.
 
 The drain task can still get stuck this way, and that is the point: it holds no lock, nothing waits on it, and dropping the runtime drops it, so the process exits regardless.
 
@@ -243,7 +244,7 @@ The default split must be reachable (enough handler slots to start every pool th
 
 Not enforced but true: raising `numThreads` requires raising `MAX_CONCURRENT_REQUESTS` to match, or the extra threads are unreachable. `MAX_POOL_THREADS` is derived from it so this mostly takes care of itself.
 
-Client-side, `package.json` lists the settable values as an `enum` on `hydrust.numThreads` so the settings UI rejects out-of-range values rather than letting the server silently clamp. **If `MIN_NUM_THREADS` or `MAX_NUM_THREADS` changes, that list, its `enumDescriptions`, and the setting description have to change with it**, along with the evidence string in `src/common/compatTable.ts` in [hydrust-vscode](https://github.com/m-lyon/hydrust-vscode).
+**If `MIN_NUM_THREADS` or `MAX_NUM_THREADS` changes, the client has to change with it:** the `enum` on `hydrust.numThreads` in `package.json`, its `enumDescriptions`, the setting description, and the evidence string in `src/common/compatTable.ts`, all in [hydrust-vscode](https://github.com/m-lyon/hydrust-vscode).
 
 ## Known gaps
 
@@ -251,7 +252,9 @@ Limitations left in place on purpose. Change one only with the reason it exists 
 
 **Ordering is safe, but only by accident of placement.** `buffer_unordered` polls futures for the first time in arrival order, and `did_change` calls `get_or_create_document` synchronously before its first `.await`. So the salsa input is updated before any later-arriving handler is first polled, and a hover arriving after an edit cannot be answered against the pre-edit revision. Completion order is unordered; the *input update* is not. If anything is ever inserted before that call, or an `.await` added ahead of it, that property is lost silently.
 
-Routing the client through the outbox makes this sturdier by accident: `did_change` has no `.await` before the input update, since the log message is a plain call; its only `.await` is the push diagnostics job, which comes after. That is less to trip over, but it is still an accident of placement, so the warning still stands.
+The outbox helps a little: logging is a plain call, so the only `.await` in `did_change` is the push diagnostics job, after the input update.
+
+**Cold pushes can fill every handler slot.** For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
 
 ## Where this lives in the code
 
