@@ -10,7 +10,7 @@ repository = "https://github.com/m-lyon/hydra-lsp"
 
 [[bin]]
 name = "hydrust"
-path = "src/cli.rs"
+path = "src/cli/main.rs"
 
 [[bench]]
 name = "parse"

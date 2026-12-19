@@ -108,6 +108,7 @@ mod tests {
                 .map(|text| Override::parse(text).unwrap())
                 .collect(),
             base_directory: fixture.path("."),
+            version_base: crate::compose::VersionBase::Unknown,
         }
     }
 

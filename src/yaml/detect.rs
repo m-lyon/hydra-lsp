@@ -1,8 +1,22 @@
 //! Whether a text is a Hydra config, from a `# @hydra` comment, a `_target_` key or a
 //! top-level `defaults` list.
 
+use std::path::Path;
+
 use super::defaults::DEFAULTS_KEY;
 use super::keywords::TARGET_KEY;
+
+/// Whether `path` has a YAML extension: `.yaml` or `.yml`, in any case.
+///
+/// This is wider than `CONFIG_EXTENSION`, the suffix that Hydra adds to a bare config
+/// name. Hydra loads a `.yml` file only when the extension is written explicitly, and
+/// only below `version_base="1.2"`. But any YAML file can hold Hydra config, so the
+/// files to check and to watch are all YAML files.
+pub fn is_yaml_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+}
 
 /// Check if a YAML file is a Hydra configuration file
 pub fn is_hydra_text(content: &str) -> bool {

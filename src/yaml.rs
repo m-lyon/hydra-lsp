@@ -22,7 +22,7 @@ pub use defaults::{
     ConfigDefault, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault,
     RangedText, normalize_config_path,
 };
-pub use detect::is_hydra_text;
+pub use detect::{is_hydra_text, is_yaml_path};
 pub use keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, RECURSIVE_KEY,
     TARGET_KEY,

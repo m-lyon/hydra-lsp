@@ -15,7 +15,7 @@ use super::launch::{root_directory, search_path_root, strip_extension};
 use super::main_decorator::project_main;
 use super::overrides::{Override, expand_sweeps};
 use super::{CONFIG_EXTENSION, Context, FileContexts, FileStatus};
-use crate::compose::{ConfigSearchPath, SearchPathRoot};
+use crate::compose::{ConfigSearchPath, SearchPathRoot, VersionBase, YML_EXTENSION};
 use crate::python::environment::PythonConfig;
 
 const HYDRUST_TOML: &str = "hydrust.toml";
@@ -277,6 +277,9 @@ impl ContextBlock {
             },
             None => None,
         };
+        let version_base = main
+            .as_ref()
+            .map_or(VersionBase::Unknown, |main| main.version_base);
         let primary_root = match &self.config_path {
             Some(config_path) => Some(search_path_root(config_path, directory)),
             None => main.as_ref().and_then(|main| main.config_root()),
@@ -335,6 +338,7 @@ impl ContextBlock {
                 extra_directory: extra_directory.as_deref(),
                 config_names: &config_names,
                 launches: &launches,
+                version_base,
             };
             found.inside |= launch.holds(path);
             for context in launch.contexts(path) {
@@ -355,6 +359,7 @@ struct BlockLaunch<'a> {
     extra_directory: Option<&'a SystemPath>,
     config_names: &'a [&'a str],
     launches: &'a [Vec<Override>],
+    version_base: VersionBase,
 }
 
 impl BlockLaunch<'_> {
@@ -375,14 +380,20 @@ impl BlockLaunch<'_> {
             search_path: self.search_path.clone(),
             overrides,
             base_directory: self.base.to_path_buf(),
+            version_base: self.version_base,
         }
     }
 
     /// The contexts that make the config file `path` runnable: as a primary config, else
     /// as the config that an override selects.
     fn contexts(&self, path: &SystemPath) -> Vec<Context> {
-        let Some(stem) = path.as_str().strip_suffix(CONFIG_EXTENSION) else {
-            return Vec::new();
+        // The path with no extension that Hydra adds: a `.yml` name is written whole.
+        let stem = match path.as_str().strip_suffix(CONFIG_EXTENSION) {
+            Some(stem) => stem,
+            None if self.version_base.loads_yml() && path.as_str().ends_with(YML_EXTENSION) => {
+                path.as_str()
+            }
+            None => return Vec::new(),
         };
         let stem = SystemPath::new(stem);
 
@@ -797,6 +808,62 @@ overrides = [[], ["predictor=baseline"]]
         fixture.write("my_app/conf/__init__.py", "");
         fixture.write("my_app/conf/benchmark/__init__.py", "");
         fixture
+    }
+
+    /// A `.yml` file has a context only when the `version_base` of `main` keeps `.yml`.
+    #[test]
+    fn a_yml_file_is_runnable_only_below_version_base_1_2() {
+        let described = |argument: &str| {
+            let fixture = Fixture::new();
+            fixture.write(
+                "hydrust.toml",
+                "[[context]]\nmain = \"app:main\"\noverrides = [\"model=*\"]\n",
+            );
+            fixture.write(
+                "app.py",
+                &format!(
+                    "import hydra\n\n@hydra.main({argument}config_path='conf', config_name='config.yml')\ndef main(cfg): ...\n"
+                ),
+            );
+            fixture.write("conf/config.yml", "a: 1\n");
+            fixture.write("conf/model/resnet.yml", "depth: 50\n");
+            fixture.write("conf/model/vit.yaml", "depth: 12\n");
+            [
+                "conf/config.yml",
+                "conf/model/resnet.yml",
+                "conf/model/vit.yaml",
+            ]
+            .map(|path| contexts(&fixture, path))
+        };
+        let runnable = |context: &str| (FileStatus::Runnable, vec![context.to_string()]);
+        let fragment = (FileStatus::Fragment, Vec::new());
+
+        for argument in ["", "version_base='1.1', "] {
+            assert_eq!(
+                described(argument),
+                [
+                    runnable("config.yml | conf | model=*"),
+                    runnable("config.yml | conf | model=resnet.yml"),
+                    runnable("config.yml | conf | model=vit"),
+                ],
+                "{argument}"
+            );
+        }
+        for argument in [
+            "version_base='1.2', ",
+            "version_base='1.3', ",
+            "version_base=None, ",
+        ] {
+            assert_eq!(
+                described(argument),
+                [
+                    fragment.clone(),
+                    fragment.clone(),
+                    runnable("config.yml | conf | model=vit"),
+                ],
+                "{argument}"
+            );
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType, Url};
 
 use crate::backend::HydraLspBackend;
 use crate::context::{PROJECT_FILE_NAMES, is_project_file_name};
+use crate::yaml::is_yaml_path;
 
 /// Glob applied to every watched root — the workspace folders (via a plain
 /// string pattern) and each out-of-workspace Python search path (via relative
@@ -15,7 +16,7 @@ pub(super) const WATCHED_PY_GLOB: &str = "**/*.{py,pyi,pth}";
 /// Glob for the config files in the workspace folders. A config that is not open is
 /// read from disk, to resolve a defaults list in a context. An open config is not
 /// affected: its text comes from document sync. The extensions must stay aligned
-/// with `WatchedKind::of`.
+/// with `is_yaml_path`, which `WatchedKind::of` uses.
 pub(super) const WATCHED_YAML_GLOB: &str = "**/*.{yaml,yml}";
 
 /// What a watched file is to the analysis.
@@ -35,6 +36,9 @@ impl WatchedKind {
         {
             return Some(Self::ProjectFile);
         }
+        if is_yaml_path(path) {
+            return Some(Self::Config);
+        }
         match path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -42,7 +46,6 @@ impl WatchedKind {
             .as_deref()
         {
             Some("py") | Some("pyi") | Some("pth") => Some(Self::Python),
-            Some("yaml") | Some("yml") => Some(Self::Config),
             _ => None,
         }
     }
@@ -68,9 +71,7 @@ impl HydraLspBackend {
         //
         // We filter to analysis inputs before locking: `.py`, `.pyi`, and watched
         // `.pth` files, which must stay aligned with `WATCHED_PY_GLOB`; the
-        // project file, which declares the contexts; and config files, which a
-        // context reads from disk when they are not open. The sync is the whole
-        // reload: the next diagnostics job reads the file again.
+        // project file, which declares the contexts; and config files.
         if params.changes.is_empty() {
             return;
         }
@@ -153,10 +154,6 @@ impl HydraLspBackend {
             return;
         }
 
-        // Otherwise fall back to refreshing each open doc. The diagnostics job
-        // decides whether a doc is a Hydra file, because a changed project
-        // file can make it one.
-        //
         let docs = self.documents();
         let open_uris: Vec<Url> = self
             .with_session("did_change_watched_files", |s| {

@@ -20,7 +20,9 @@ pub use project::{
 };
 pub use reach::{Reach, reach};
 
-use crate::compose::{ConfigSearchPath, OpenDocuments, ResolvedSearchPath};
+use crate::compose::{
+    ConfigFile, ConfigSearchPath, OpenDocuments, ResolvedSearchPath, VersionBase,
+};
 use crate::python::environment::PythonConfig;
 use crate::yaml::RunDirective;
 
@@ -33,6 +35,7 @@ pub struct Context {
     pub search_path: ConfigSearchPath,
     pub overrides: Vec<Override>,
     pub base_directory: SystemPathBuf,
+    pub version_base: VersionBase,
 }
 
 impl Context {
@@ -43,11 +46,11 @@ impl Context {
         python: PythonConfig,
         open: &dyn OpenDocuments,
     ) -> ResolvedSearchPath {
-        let declared = self.search_path.resolve(db, python, &self.base_directory);
-        let Some(primary) = &self.primary_config else {
-            return declared;
-        };
-        let Some(file) = declared.find_config(db, open, primary) else {
+        let declared = self
+            .search_path
+            .resolve(db, python, &self.base_directory)
+            .with_version_base(self.version_base);
+        let Some(file) = self.primary_file(db, open, &declared) else {
             return declared;
         };
         let parsed = file.document.parsed(db);
@@ -56,7 +59,21 @@ impl Context {
         };
         let mut search_path = self.search_path.clone();
         search_path.extend_from_config(tree);
-        search_path.resolve(db, python, &self.base_directory)
+        search_path
+            .resolve(db, python, &self.base_directory)
+            .with_version_base(self.version_base)
+    }
+
+    /// Find the file of the primary config on `search_path`. Return `None` if this launch
+    /// has no primary config, or if no root of `search_path` holds it.
+    pub fn primary_file(
+        &self,
+        db: &dyn ruff_db::Db,
+        open: &dyn OpenDocuments,
+        search_path: &ResolvedSearchPath,
+    ) -> Option<ConfigFile> {
+        let primary = self.primary_config.as_deref()?;
+        search_path.find_config(db, open, primary)
     }
 
     /// Find the config group of the file `path` in this launch. For the primary config,
@@ -70,8 +87,8 @@ impl Context {
         path: &SystemPath,
     ) -> Option<String> {
         if let Some(primary) = &self.primary_config
-            && search_path
-                .find_config(db, open, primary)
+            && self
+                .primary_file(db, open, search_path)
                 .is_some_and(|file| *file.path == *path)
         {
             return Some(parent_group(primary).to_string());
@@ -190,9 +207,13 @@ fn directive_contexts(
         match reach(db, python, open, context, path) {
             Reach::Reached | Reach::Uncertain => {}
             Reach::PrimaryNotFound(primary) => {
-                return Err(format!(
+                let mut message = format!(
                     "Invalid 'run' directive: could not find the primary config `{primary}`"
-                ));
+                );
+                if let Some(hint) = context.version_base.yml_hint(&primary) {
+                    message = format!("{message}. {hint}");
+                }
+                return Err(message);
             }
             Reach::NotReached => {
                 return Err(
@@ -382,6 +403,81 @@ mod tests {
         assert_eq!(lost.status, FileStatus::Unknown);
     }
 
+    /// Hydra keeps a `.yml` name only below `version_base="1.2"`. The `version_base` of
+    /// `--main` decides it. With no `--main` it is unknown, and `.yml` is accepted.
+    #[test]
+    fn a_yml_name_follows_the_version_base_of_the_main_decorator() {
+        let reached = Vec::<String>::new();
+        let not_found = |primary: &str| {
+            vec![format!(
+                "Invalid 'run' directive: could not find the primary config `{primary}`. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`"
+            )]
+        };
+        let not_reached =
+            vec!["Invalid 'run' directive: the launch does not reach this file".to_string()];
+        let cases = [
+            ("", reached.clone(), reached.clone()),
+            ("version_base='1.1', ", reached.clone(), reached.clone()),
+            (
+                "version_base='1.2', ",
+                not_found("config.yml"),
+                not_reached.clone(),
+            ),
+            (
+                "version_base='1.3', ",
+                not_found("config.yml"),
+                not_reached.clone(),
+            ),
+            (
+                "version_base=None, ",
+                not_found("config.yml"),
+                not_reached.clone(),
+            ),
+            ("version_base=VERSION, ", reached.clone(), reached.clone()),
+        ];
+        for (argument, by_primary, by_override) in cases {
+            let fixture = Fixture::new();
+            fixture.write(
+                "app.py",
+                &format!("import hydra\n\n@hydra.main({argument}config_path='conf')\ndef main(cfg): ...\n"),
+            );
+            fixture.write("conf/config.yml", "defaults:\n  - model: resnet.yml\n");
+            fixture.write("conf/base.yaml", "a: 1\n");
+            fixture.write(
+                "conf/model/resnet.yml",
+                "# hydrust: run[--main app:main -cn config.yml]\ndepth: 50\n",
+            );
+            fixture.write(
+                "conf/model/vit.yml",
+                "# hydrust: run[--main app:main -cn base model=vit.yml]\ndepth: 12\n",
+            );
+            let messages_of = |path: &str| -> Vec<String> {
+                messages(&contexts_of(&fixture, path))
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            };
+            assert_eq!(
+                messages_of("conf/model/resnet.yml"),
+                by_primary,
+                "{argument}"
+            );
+            assert_eq!(messages_of("conf/model/vit.yml"), by_override, "{argument}");
+        }
+
+        // With no `--main`, the version_base is unknown.
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yml", "defaults:\n  - model: resnet.yml\n");
+        fixture.write(
+            "conf/model/resnet.yml",
+            "# hydrust: run[-cp .. -cn config.yml]\ndepth: 50\n",
+        );
+        assert_eq!(
+            messages(&contexts_of(&fixture, "conf/model/resnet.yml")),
+            Vec::<&str>::new()
+        );
+    }
+
     #[test]
     fn a_launch_that_cannot_be_read_is_an_error_on_the_directive() {
         let fixture = Fixture::new();
@@ -431,6 +527,31 @@ mod tests {
                 fixture.path("app/conf")
             )]
         );
+    }
+
+    #[test]
+    fn the_primary_file_is_found_on_the_search_path() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "a: 1\n");
+        let (db, python) = env(&fixture);
+        let primary_file = |text: &str| {
+            let context = Launch::parse_line(text)
+                .unwrap()
+                .contexts(&db, python, &fixture.path("."), None)
+                .unwrap()
+                .remove(0);
+            let search_path = context.resolve(&db, python, &NoOpenDocuments);
+            context
+                .primary_file(&db, &NoOpenDocuments, &search_path)
+                .map(|file| file.path.as_std_path().to_path_buf())
+        };
+
+        assert_eq!(
+            primary_file("-cp conf -cn config"),
+            Some(fixture.path("conf/config.yaml").as_std_path().to_path_buf())
+        );
+        assert_eq!(primary_file("-cp conf -cn absent"), None);
+        assert_eq!(primary_file("-cd conf"), None);
     }
 
     #[test]

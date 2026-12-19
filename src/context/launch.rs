@@ -8,8 +8,8 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use super::glob::{normalize, relative_from};
 use super::main_decorator::{HydraMainError, hydra_main};
 use super::overrides::{Override, OverrideError, expand_sweeps};
-use super::{CONFIG_EXTENSION, Context};
-use crate::compose::{ConfigSearchPath, SearchPathRoot};
+use super::{CONFIG_EXTENSION, Context, FileContexts};
+use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase};
 use crate::python::environment::PythonConfig;
 
 const FLAGS: [(&str, &str, Flag); 4] = [
@@ -225,6 +225,9 @@ impl Launch {
             roots.push(search_path_root(config_dir, base));
         }
         let search_path = ConfigSearchPath::new(roots);
+        let version_base = main
+            .as_ref()
+            .map_or(VersionBase::Unknown, |main| main.version_base);
         Ok(expand_sweeps(&self.overrides)
             .into_iter()
             .map(|overrides| Context {
@@ -232,8 +235,35 @@ impl Launch {
                 search_path: search_path.clone(),
                 overrides,
                 base_directory: base.to_path_buf(),
+                version_base,
             })
             .collect())
+    }
+
+    /// Find the contexts of this launch that the config file `path` takes part in: those
+    /// whose config search path holds it. A relative directory starts at `base`. The file
+    /// is unknown if no context holds it, or if the launch cannot be read.
+    pub fn file_contexts(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        open: &dyn OpenDocuments,
+        base: &SystemPath,
+        path: &SystemPath,
+    ) -> FileContexts {
+        let contexts: Vec<Context> = self
+            .contexts(db, python, base, Some(path))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|context| {
+                let search_path = context.resolve(db, python, open);
+                context.group_of(db, open, &search_path, path).is_some()
+            })
+            .collect();
+        if contexts.is_empty() {
+            return FileContexts::unknown();
+        }
+        FileContexts::explicit(contexts)
     }
 }
 
@@ -269,6 +299,7 @@ pub(super) fn root_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compose::NoOpenDocuments;
     use crate::compose::test_support::Fixture;
     use crate::python::test_support::test_db;
 
@@ -406,5 +437,26 @@ mod tests {
             .contexts(&db, python, &fixture.path("."), None)
             .unwrap();
         assert_eq!(contexts[0].primary_config, None);
+    }
+
+    #[test]
+    fn a_file_takes_part_in_the_contexts_whose_search_path_holds_it() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "a: 1\n");
+        fixture.write("conf/db/mysql.yaml", "host: x\n");
+        fixture.write("other/b.yaml", "b: 1\n");
+        let db = test_db();
+        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let base = fixture.path(".");
+        let launch = launch("-cp conf -cn config db=mysql,postgres");
+        let file_contexts = |path: &str| {
+            launch.file_contexts(&db, python, &NoOpenDocuments, &base, &fixture.path(path))
+        };
+
+        let held = file_contexts("conf/db/mysql.yaml");
+        assert!(held.is_runnable());
+        assert_eq!(held.contexts.len(), 2);
+
+        assert_eq!(file_contexts("other/b.yaml"), FileContexts::unknown());
     }
 }

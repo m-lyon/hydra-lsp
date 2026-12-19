@@ -94,10 +94,6 @@ impl HydraLspBackend {
     }
 
     /// The job that computes the diagnostics of `doc`.
-    ///
-    /// The job decides whether the document is a Hydra file, because a context
-    /// can make it one, and finding the contexts reads the project file and
-    /// other configs from disk.
     fn diagnostics_job(
         &self,
         doc: Document,

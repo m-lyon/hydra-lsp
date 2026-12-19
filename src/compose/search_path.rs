@@ -5,11 +5,11 @@ use ruff_db::files::{FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::source::{ConfigDocument, OpenDocuments};
+use super::version_base::VersionBase;
+use crate::context::CONFIG_EXTENSION;
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 use crate::yaml::ConfigNode;
-
-const CONFIG_EXTENSION: &str = ".yaml";
 
 /// One root of a config search path, as it is declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +131,7 @@ impl ConfigSearchPath {
                 .iter()
                 .map(|root| root.directory(db, python, base))
                 .collect(),
+            version_base: VersionBase::default(),
         }
     }
 }
@@ -140,6 +141,8 @@ impl ConfigSearchPath {
 pub struct ResolvedSearchPath {
     /// One per root, in order. `None` for a root whose directory is unknown.
     directories: Vec<Option<SystemPathBuf>>,
+    /// Which extensions Hydra keeps on a config name.
+    version_base: VersionBase,
 }
 
 /// Where a config is on a search path.
@@ -168,7 +171,19 @@ impl ResolvedSearchPath {
     pub fn from_directories(directories: impl IntoIterator<Item = SystemPathBuf>) -> Self {
         Self {
             directories: directories.into_iter().map(Some).collect(),
+            version_base: VersionBase::default(),
         }
+    }
+
+    /// This search path, for a launch with `version_base`.
+    #[must_use]
+    pub fn with_version_base(mut self, version_base: VersionBase) -> Self {
+        self.version_base = version_base;
+        self
+    }
+
+    pub fn version_base(&self) -> VersionBase {
+        self.version_base
     }
 
     /// The directory of each root, in order. `None` for a root whose directory is unknown.
@@ -190,7 +205,8 @@ impl ResolvedSearchPath {
     }
 
     /// The config at `config_path`, a path from the root with `/` separators, such as
-    /// `db/mysql`. The first root that has it wins. `.yaml` is added unless it is there.
+    /// `db/mysql`. The first root that has it wins. `.yaml` is added unless it is there,
+    /// or unless `.yml` is there and the `version_base` of the launch keeps it.
     ///
     /// Existence is read through `ruff_db` files, so a salsa query that calls this runs
     /// again after `File::sync_path` reports that the file was created or deleted.
@@ -200,13 +216,9 @@ impl ResolvedSearchPath {
         open: &dyn OpenDocuments,
         config_path: &str,
     ) -> Option<ConfigFile> {
-        let file_name = if config_path.ends_with(CONFIG_EXTENSION) {
-            config_path.to_string()
-        } else {
-            format!("{config_path}{CONFIG_EXTENSION}")
-        };
+        let file_name = self.version_base.file_name(config_path);
         self.known_directories().find_map(|(root, directory)| {
-            let path = SystemPath::absolute(&file_name, directory);
+            let path = SystemPath::absolute(&*file_name, directory);
             let document = match open.open_document(&path) {
                 Some(doc) => ConfigDocument::Open(doc),
                 None => ConfigDocument::Disk(system_path_to_file(db, &path).ok()?),
@@ -454,6 +466,54 @@ mod tests {
         );
         // A directory is not a config.
         assert_eq!(search_path.find_config(&db, &NoOpenDocuments, "db"), None);
+    }
+
+    #[test]
+    fn a_yml_name_is_found_only_below_version_base_1_2() {
+        let fixture = Fixture::new();
+        fixture.write("conf/model/resnet.yml", "depth: 50\n");
+        fixture.write("conf/model/vit.yaml", "depth: 12\n");
+        fixture.write("conf/model/both.yml", "a: 1\n");
+        fixture.write("conf/model/both.yml.yaml", "a: 2\n");
+        let db = test_db();
+        let find = |version_base: VersionBase, config_path: &str| {
+            fixture
+                .search_path(&["conf"])
+                .with_version_base(version_base)
+                .find_config(&db, &NoOpenDocuments, config_path)
+                .map(|file| file.path)
+        };
+
+        for version_base in [VersionBase::Unknown, VersionBase::Compat] {
+            assert_eq!(
+                find(version_base, "model/resnet.yml"),
+                Some(fixture.path("conf/model/resnet.yml")),
+                "{version_base:?}"
+            );
+            assert_eq!(
+                find(version_base, "model/both.yml"),
+                Some(fixture.path("conf/model/both.yml")),
+                "{version_base:?}"
+            );
+        }
+        assert_eq!(find(VersionBase::Current, "model/resnet.yml"), None);
+        assert_eq!(
+            find(VersionBase::Current, "model/both.yml"),
+            Some(fixture.path("conf/model/both.yml.yaml"))
+        );
+        for version_base in [
+            VersionBase::Unknown,
+            VersionBase::Compat,
+            VersionBase::Current,
+        ] {
+            // A bare name is always `.yaml`.
+            assert_eq!(find(version_base, "model/resnet"), None, "{version_base:?}");
+            assert_eq!(
+                find(version_base, "model/vit"),
+                Some(fixture.path("conf/model/vit.yaml")),
+                "{version_base:?}"
+            );
+        }
     }
 
     #[test]

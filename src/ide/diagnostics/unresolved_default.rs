@@ -14,6 +14,8 @@ pub struct UnresolvedDefault {
     pub config_path: String,
     /// The path of its group from the root. Empty for a config at the root.
     pub group_path: String,
+    /// Why the config is not found.
+    pub hint: Option<&'static str>,
 }
 
 impl UnresolvedDefault {
@@ -27,11 +29,16 @@ impl UnresolvedDefault {
         let Self {
             config_path,
             group_path,
+            hint,
             ..
         } = self;
-        format!(
+        let message = format!(
             "Could not find the config `{config_path}`: the config group `{group_path}` has no such option"
-        )
+        );
+        match hint {
+            Some(hint) => format!("{message}. {hint}"),
+            None => message,
+        }
     }
 }
 
@@ -61,6 +68,7 @@ pub fn unresolved_defaults(
         .flat_map(|entry| resolve_default(db, search_path, open, parent_group, entry))
         .filter(|resolved| resolved.resolution == Resolution::MissingOption)
         .map(|resolved| UnresolvedDefault {
+            hint: search_path.version_base().yml_hint(&resolved.config_path),
             range: resolved.range,
             config_path: resolved.config_path,
             group_path: resolved.group_path,
@@ -76,7 +84,9 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::{app_fixture, defaults, pairs, resolutions};
-    use crate::compose::{ConfigDocument, ConfigSearchPath, NoOpenDocuments, SearchPathRoot};
+    use crate::compose::{
+        ConfigDocument, ConfigSearchPath, NoOpenDocuments, SearchPathRoot, VersionBase,
+    };
     use crate::database::HydraDatabase;
     use crate::python::environment::PythonConfig;
     use crate::python::test_support::test_db;
@@ -130,6 +140,46 @@ mod tests {
         let rule = crate::rules::DiagnosticRule::UnresolvedDefault;
         assert_eq!(UnresolvedDefault::CODE, rule.as_code());
         assert_eq!(UnresolvedDefault::DEFAULT_SEVERITY, rule.default_severity());
+    }
+
+    /// `- db: sqlite.yml` names a `.yml` file. Hydra loads it only below
+    /// `version_base="1.2"`.
+    #[test]
+    fn a_yml_option_is_missing_only_from_version_base_1_2() {
+        let fixture = app_fixture();
+        fixture.write("conf/db/sqlite.yml", "");
+        let db = test_db();
+        let content = "defaults:\n  - db: sqlite.yml\n  - db: sqlite\n";
+        let search_path = |version_base| {
+            fixture
+                .search_path(&["conf"])
+                .with_version_base(version_base)
+        };
+
+        for version_base in [VersionBase::Unknown, VersionBase::Compat] {
+            assert_eq!(
+                unresolved(&db, &search_path(version_base), "", content),
+                [("db/sqlite".to_string(), range(2, 8, 14))],
+                "{version_base:?}"
+            );
+        }
+        let current = search_path(VersionBase::Current);
+        assert_eq!(
+            unresolved(&db, &current, "", content),
+            [
+                ("db/sqlite.yml".to_string(), range(1, 8, 18)),
+                ("db/sqlite".to_string(), range(2, 8, 14)),
+            ]
+        );
+        let found = unresolved_defaults(&db, &current, &NoOpenDocuments, "", &defaults(content));
+        assert_eq!(
+            found[0].message(),
+            "Could not find the config `db/sqlite.yml`: the config group `db` has no such option. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`"
+        );
+        assert_eq!(
+            found[1].message(),
+            "Could not find the config `db/sqlite`: the config group `db` has no such option"
+        );
     }
 
     #[test]

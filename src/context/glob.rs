@@ -1,5 +1,4 @@
-//! Glob patterns of the project file. A pattern is tested against one path; it never lists
-//! a directory.
+//! Glob patterns of the project file.
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 

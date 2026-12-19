@@ -1,7 +1,7 @@
 //! The language server: LSP over stdin/stdout.
 //!
 //! Reached as `hydrust server`. Normally launched by an editor, which may
-//! append transport flags of its own; see `ServerCommand` in `cli.rs` for why
+//! append transport flags of its own; see `ServerCommand` in `cli/args.rs` for why
 //! those are ignored rather than rejected.
 
 use tower_lsp::{LspService, Server};
@@ -11,7 +11,7 @@ use super::pools::MAX_CONCURRENT_REQUESTS;
 
 /// Initialise tracing for the language server.
 ///
-/// Separate from `hydrust check`'s init (`cli.rs`, ANSI on, level from
+/// Separate from `hydrust check`'s init (`cli/main.rs`, ANSI on, level from
 /// `--verbosity`) because only one subscriber is allowed per process, so each
 /// subcommand installs its own. Here the writer is stderr and ANSI is off.
 /// salsa logs every query ty runs at info level, so it is kept to warnings.

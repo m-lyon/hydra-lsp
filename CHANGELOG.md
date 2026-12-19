@@ -2,10 +2,9 @@
 
 ## [Unreleased]
 
-- A config can now be checked in the context it runs in: one Hydra launch, with a primary config, a search path and overrides. State a context in a project file (`hydrust.toml`, or `[tool.hydrust]` in `pyproject.toml`, with `[[context]]` blocks), in a `# hydrust: run[...]` header directive, or with flags on `hydrust check`.
-- `hydrust check` takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides. An argument that contains `=`, or starts with `+` or `~`, is an override and not a path.
-- Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has. It is reported for a file that has a context.
-- The server reads the project file at the workspace root, and reads it again when it changes on disk.
+- A config can now be checked in the context it runs in.
+- `hydrust check` takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides.
+- Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.
 - Added the `missing-value` diagnostic.
@@ -27,6 +26,7 @@
 - Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
 - Fix: Definitions under `if sys.version_info` and `if sys.platform` branches now resolve, and imports under them are followed, according to the environment's Python version and the host platform.
 - Fix: A method or nested class no longer stands in for a name that the module binds itself, such as through `from x import Name`. Before, `pkg.Name` could resolve to a method `Name` in some class of `pkg`.
+- Fix: A config named with its `.yml` extension, such as `- model: resnet.yml`, `model=resnet.yml` or `config_name="config.yml"`, is no longer reported as missing when Hydra loads it.
 
 ## [0.8.0]
 

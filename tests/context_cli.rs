@@ -549,3 +549,42 @@ fn test_unresolved_default_can_be_suppressed() {
         ]
     );
 }
+
+const UNRESOLVED_YML: &str = "conf/yml.yaml:2:9: warning: [unresolved-default] Could not find the config `db/sqlite.yml`: the config group `db` has no such option. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`";
+
+/// A workspace whose primary config `yml` selects the `.yml` file `db/sqlite.yml`.
+fn yml_workspace() -> TempDir {
+    let dir = workspace();
+    write(dir.path(), "conf/db/sqlite.yml", "file: db\n");
+    write(
+        dir.path(),
+        "conf/yml.yaml",
+        "defaults:\n  - db: sqlite.yml\n",
+    );
+    dir
+}
+
+#[test]
+fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
+    let dir = yml_workspace();
+
+    // With no `@hydra.main`, a `.yml` name is accepted.
+    let result = check_in(dir.path(), &["-cp", "conf", "-cn", "yml"]);
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+
+    // The decorator of `app.cli:main` has `version_base=None`.
+    let result = check_in(dir.path(), &["--main", "app.cli:main", "-cn", "yml"]);
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [UNRESOLVED_YML]);
+
+    // Without `version_base`, Hydra keeps a `.yml` name.
+    write(
+        dir.path(),
+        "app/compat.py",
+        "import hydra\n\n\n@hydra.main(config_path=\"../conf\", config_name=\"yml\")\ndef main(cfg):\n    pass\n",
+    );
+    let result = check_in(dir.path(), &["--main", "app.compat:main"]);
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}

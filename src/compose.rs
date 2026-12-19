@@ -4,12 +4,14 @@
 mod defaults;
 mod search_path;
 mod source;
+mod version_base;
 
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
 pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments};
+pub use version_base::{VersionBase, YML_EXTENSION};
 
 /// Fixtures for the tests of config composition and of the checks that use it.
 #[cfg(test)]

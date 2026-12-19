@@ -1,4 +1,4 @@
-//! Hydra command-line overrides, parsed into typed form. The values are not applied here.
+//! Hydra command-line overrides, parsed into typed form.
 
 use std::fmt;
 
@@ -15,11 +15,6 @@ pub enum OverrideKind {
     Delete,
 }
 
-/// One override: `group=option`, `+group=option`, `~group`, `group@package=option`,
-/// `key=value`, `+key=value` or `++key=value`.
-///
-/// Hydra reads `key=value` as a config group only when the search path has that group, so
-/// the same type holds both. [`Override::config_path`] gives the reading as a group.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Override {
     pub kind: OverrideKind,
@@ -108,7 +103,6 @@ impl Override {
         choices
     }
 
-    /// Whether the value is a comma list, which Hydra runs as one launch per choice.
     pub fn is_sweep(&self) -> bool {
         self.choices().len() > 1
     }

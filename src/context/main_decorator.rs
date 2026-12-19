@@ -1,4 +1,4 @@
-//! Reading `config_path` and `config_name` from the `@hydra.main(...)` decorator of a
+//! Reading `config_path`, `config_name` and `version_base` from the `@hydra.main(...)` decorator of a
 //! Python function.
 
 use std::fmt;
@@ -7,7 +7,7 @@ use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::{self as ast, Expr, Stmt};
 
 use super::launch::search_path_root;
-use crate::compose::SearchPathRoot;
+use crate::compose::{SearchPathRoot, VersionBase};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 use crate::python::reachable::parsed_file_for_config;
@@ -16,6 +16,7 @@ const HYDRA_MODULE: &str = "hydra";
 const MAIN: &str = "main";
 const CONFIG_PATH: &str = "config_path";
 const CONFIG_NAME: &str = "config_name";
+const VERSION_BASE: &str = "version_base";
 
 /// What the `@hydra.main` decorator of a function declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub struct HydraMain {
     /// decorator gives none.
     pub config_path: Option<String>,
     pub config_name: Option<String>,
+    /// Unknown when the argument is not a literal.
+    pub version_base: VersionBase,
 }
 
 impl HydraMain {
@@ -187,7 +190,31 @@ pub fn hydra_main(
         file: path,
         config_path: argument(CONFIG_PATH, 0)?,
         config_name: argument(CONFIG_NAME, 1)?,
+        version_base: version_base(&decorator.expression),
     })
+}
+
+/// The `version_base` argument of the decorator. It is the third positional argument.
+/// A value that is not a literal gives [`VersionBase::Unknown`]: it does not make the
+/// decorator unreadable, because only the `.yml` rule depends on it.
+fn version_base(decorator: &Expr) -> VersionBase {
+    let Expr::Call(call) = decorator else {
+        // `@hydra.main` with no call is not valid Hydra, and gives no argument.
+        return VersionBase::from_argument(None);
+    };
+    let value = call
+        .arguments
+        .find_keyword(VERSION_BASE)
+        .map(|keyword| &keyword.value)
+        .or_else(|| call.arguments.find_positional(2));
+    match value {
+        None => VersionBase::from_argument(None),
+        Some(Expr::NoneLiteral(_)) => VersionBase::from_argument(Some(None)),
+        Some(Expr::StringLiteral(literal)) => {
+            VersionBase::from_argument(Some(Some(literal.value.to_str())))
+        }
+        Some(_) => VersionBase::Unknown,
+    }
 }
 
 fn callee(decorator: &Expr) -> &Expr {
@@ -300,6 +327,24 @@ mod tests {
             arguments("import hydra\n\n@hydra.main(version_base='1.3')\ndef main(cfg): ...\n"),
             (None, None)
         );
+    }
+
+    #[test]
+    fn reads_the_version_base() {
+        let version_base = |arguments: &str| {
+            let source = format!("import hydra\n\n@hydra.main({arguments})\ndef main(cfg): ...\n");
+            read(&source, "app.cli:main").unwrap().version_base
+        };
+        assert_eq!(version_base(""), VersionBase::Compat);
+        assert_eq!(version_base("config_name='x'"), VersionBase::Compat);
+        assert_eq!(version_base("version_base='1.1'"), VersionBase::Compat);
+        assert_eq!(version_base("version_base='1.2'"), VersionBase::Current);
+        assert_eq!(version_base("version_base='1.3'"), VersionBase::Current);
+        assert_eq!(version_base("version_base=None"), VersionBase::Current);
+        assert_eq!(version_base("'conf', 'config', '1.1'"), VersionBase::Compat);
+        assert_eq!(version_base("'conf', 'config', None"), VersionBase::Current);
+        // A value that is not a literal does not make the decorator unreadable.
+        assert_eq!(version_base("version_base=BASE"), VersionBase::Unknown);
     }
 
     #[test]
