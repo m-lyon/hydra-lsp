@@ -317,6 +317,47 @@ async fn test_the_project_file_is_watched() {
     );
 }
 
+/// The project file search goes up from the workspace root, so the server watches the
+/// project file names in each ancestor directory.
+#[tokio::test]
+async fn test_the_project_file_is_watched_above_the_workspace() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize_with_relative_watchers().await;
+
+    let (id, params) = ctx.recv_request("client/registerCapability").await;
+    ctx.reply_ok(id).await;
+
+    let params: RegistrationParams = serde_json::from_value(params).unwrap();
+    let bases: Vec<Url> = params
+        .registrations
+        .iter()
+        .filter_map(|registration| {
+            serde_json::from_value::<DidChangeWatchedFilesRegistrationOptions>(
+                registration.register_options.clone()?,
+            )
+            .ok()
+        })
+        .flat_map(|options| options.watchers)
+        .filter_map(|watcher| match watcher.glob_pattern {
+            GlobPattern::Relative(RelativePattern {
+                base_uri: OneOf::Right(base),
+                pattern,
+            }) if pattern == "{hydrust.toml,pyproject.toml}" => Some(base),
+            _ => None,
+        })
+        .collect();
+
+    for ancestor in ctx.workspace.path().ancestors().skip(1) {
+        let base = Url::from_directory_path(ancestor).unwrap();
+        assert!(
+            bases.contains(&base),
+            "{base} is not watched, got {bases:?}"
+        );
+    }
+    let workspace = Url::from_directory_path(ctx.workspace.path()).unwrap();
+    assert!(!bases.contains(&workspace), "got {bases:?}");
+}
+
 /// Edits arrive while the diagnostics job of the last edit reads open documents. The
 /// server must keep answering.
 #[tokio::test]

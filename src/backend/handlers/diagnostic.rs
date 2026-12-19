@@ -105,7 +105,7 @@ impl HydraLspBackend {
         };
         let docs = self.documents();
         move |db| {
-            let open = OpenBuffers { docs: &docs, db };
+            let open = OpenBuffers::new(&docs, db);
             document_diagnostics(db, doc, &rule_levels, defaults, python_config, &open)
         }
     }

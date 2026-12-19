@@ -194,17 +194,34 @@ fn parsed_project_file(db: &dyn ruff_db::Db, file: File) -> ParsedProjectFile {
     }
 }
 
-/// The project file in the directory `root`: `hydrust.toml`, else the `[tool.hydrust]`
-/// table of `pyproject.toml`. `Ok(None)` when the directory has neither. `Err` holds the
-/// message for a file that cannot be read.
+/// The closest project file to the directory `root`: the search starts at `root` and
+/// goes up through its ancestors. The first directory with a `hydrust.toml`, or a
+/// `pyproject.toml` with a `[tool.hydrust]` table, gives the project file. `Ok(None)`
+/// when no ancestor has a project file. `Err` holds the message for the first file that
+/// cannot be read, also when it is above `root`.
 ///
 /// The files are read through `ruff_db` files, so the result follows `File::sync_path`.
 pub fn load_project_file(
     db: &dyn ruff_db::Db,
     root: &SystemPath,
 ) -> Result<Option<ProjectFile>, String> {
+    let root = SystemPath::absolute(root, db.system().current_directory());
+    for directory in root.ancestors() {
+        if let Some(project) = project_file_in(db, directory)? {
+            return Ok(Some(project));
+        }
+    }
+    Ok(None)
+}
+
+/// The project file in `directory` only: `hydrust.toml`, else the `[tool.hydrust]`
+/// table of `pyproject.toml`.
+fn project_file_in(
+    db: &dyn ruff_db::Db,
+    directory: &SystemPath,
+) -> Result<Option<ProjectFile>, String> {
     for name in PROJECT_FILE_NAMES {
-        let Ok(file) = system_path_to_file(db, root.join(name)) else {
+        let Ok(file) = system_path_to_file(db, directory.join(name)) else {
             continue;
         };
         match &*parsed_project_file(db, file).inner {
@@ -449,7 +466,13 @@ impl BlockLaunch<'_> {
                             ..item.clone()
                         }
                     } else {
-                        item.with_value(&config_path[group.len() + 1..])
+                        let Some(option) = config_path
+                            .get(group.len() + 1..)
+                            .filter(|option| !option.is_empty())
+                        else {
+                            continue;
+                        };
+                        item.with_value(option)
                     };
                     for primary in &primaries {
                         contexts.push(self.context(primary.clone(), overrides.clone()));
@@ -636,6 +659,11 @@ overrides = [[], ["predictor=baseline"]]
                 "+experiment/sub=n",
             ),
             ("+**=*", "configs/experiment/e.yaml", "+experiment=e"),
+            (
+                "+experiment=**",
+                "configs/experiment/sub/n.yaml",
+                "+experiment=sub/n",
+            ),
         ] {
             fixture.write(
                 "hydrust.toml",
@@ -650,6 +678,17 @@ overrides = [[], ["predictor=baseline"]]
                 "{pattern} for {path}"
             );
         }
+
+        // `**` matches no component, so `experiment/**` matches the root-level
+        // `experiment.yaml`. It leaves no option, so the file is no selected config.
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-dir = \"configs\"\noverrides = [\"+experiment=**\"]\n",
+        );
+        assert_eq!(
+            contexts(&fixture, "configs/experiment.yaml"),
+            (FileStatus::Fragment, Vec::new())
+        );
     }
 
     #[test]
@@ -735,6 +774,59 @@ overrides = [[], ["predictor=baseline"]]
     fn a_pyproject_with_no_hydrust_table_is_no_project_file() {
         let fixture = Fixture::new();
         fixture.write("pyproject.toml", "[project]\nname = \"app\"\n");
+        let (db, _) = env(&fixture);
+        assert_eq!(load(&fixture, &db), Ok(None));
+    }
+
+    #[test]
+    fn the_search_goes_up_from_the_root() {
+        let fixture = Fixture::new();
+        let parent = fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"conf\"\n");
+        fixture.write("app/main.py", "");
+        let db = test_db();
+
+        let project = load_project_file(&db, &fixture.path("app"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(project.path, parent);
+        // Relative paths start at the directory of the file, not at the root.
+        assert_eq!(*project.directory(), *fixture.path("."));
+    }
+
+    #[test]
+    fn the_closest_project_file_wins() {
+        let fixture = Fixture::new();
+        fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"outer\"\n");
+        // A `pyproject.toml` closer to the root wins over a `hydrust.toml` above it.
+        let inner = fixture.write(
+            "app/pyproject.toml",
+            "[[tool.hydrust.context]]\nconfig-path = \"inner\"\n",
+        );
+        let db = test_db();
+
+        let project = load_project_file(&db, &fixture.path("app"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(project.path, inner);
+    }
+
+    #[test]
+    fn a_pyproject_with_no_hydrust_table_does_not_stop_the_search() {
+        let fixture = Fixture::new();
+        let outer = fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"conf\"\n");
+        fixture.write("app/pyproject.toml", "[project]\nname = \"app\"\n");
+        let db = test_db();
+
+        let project = load_project_file(&db, &fixture.path("app"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(project.path, outer);
+    }
+
+    #[test]
+    fn a_project_file_below_the_root_is_not_read() {
+        let fixture = Fixture::new();
+        fixture.write("app/hydrust.toml", "[[context]]\nconfig-path = \"conf\"\n");
         let (db, _) = env(&fixture);
         assert_eq!(load(&fixture, &db), Ok(None));
     }

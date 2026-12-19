@@ -51,7 +51,8 @@ impl WatchedKind {
     }
 }
 
-/// The glob for the project file at the root of each workspace folder.
+/// The glob for the project file names, for the workspace folders and each of their
+/// ancestor directories.
 pub(super) fn watched_project_file_glob() -> String {
     format!("{{{}}}", PROJECT_FILE_NAMES.join(","))
 }

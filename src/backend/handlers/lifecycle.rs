@@ -82,6 +82,17 @@ impl HydraLspBackend {
             // directories; both are accepted limitations. Do NOT re-canonicalize
             // roots here, or watched paths would diverge from interned keys.
             if self.client_features().relative_patterns {
+                for ancestor in self.workspace_ancestors() {
+                    if let Ok(base_uri) = Url::from_directory_path(&ancestor) {
+                        watchers.push(FileSystemWatcher {
+                            glob_pattern: GlobPattern::Relative(RelativePattern {
+                                base_uri: OneOf::Right(base_uri),
+                                pattern: watched_project_file_glob(),
+                            }),
+                            kind: None,
+                        });
+                    }
+                }
                 for root in self.out_of_workspace_search_roots() {
                     if let Ok(base_uri) = Url::from_directory_path(&root) {
                         watchers.push(FileSystemWatcher {

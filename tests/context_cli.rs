@@ -379,6 +379,24 @@ fn test_project_file_is_read_at_the_workspace_root() {
     assert_eq!(as_workspace.lines(), [UNRESOLVED_ORACLE]);
 }
 
+/// The search for the project file goes up from the workspace root, as ty does. Paths
+/// in the file start at its own directory.
+#[test]
+fn test_project_file_is_found_above_the_workspace_root() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+    );
+
+    let result = check_in(&dir.path().join("app"), &["../conf"]);
+    // A file outside the current directory is shown with its absolute path.
+    let lines = result.lines();
+    assert_eq!(lines.len(), 1, "got {lines:?}");
+    assert!(lines[0].ends_with(UNRESOLVED_ORACLE), "got {lines:?}");
+}
+
 #[test]
 fn test_bad_project_file_is_fatal() {
     for contents in [

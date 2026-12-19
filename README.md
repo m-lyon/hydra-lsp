@@ -127,7 +127,7 @@ hydrust check --main my_app.cli:main
 
 Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context.
 
-**A project file** at the workspace root: `hydrust.toml`, or the `[tool.hydrust]` table of `pyproject.toml`, with `hydrust.toml` taking precedence if both are present.
+**A project file**: `hydrust.toml`, or the `[tool.hydrust]` table of `pyproject.toml`, with `hydrust.toml` taking precedence if both are present.
 
 ```toml
 # pyproject.toml. In hydrust.toml, write [[context]].
