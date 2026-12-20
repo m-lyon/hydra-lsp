@@ -13,6 +13,7 @@ mod reach;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
+pub(crate) use expand::is_group_key;
 pub(crate) use glob::has_wildcard;
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};

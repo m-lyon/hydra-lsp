@@ -6,14 +6,14 @@
 - Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides.
 - `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
 - Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has.
-- A wildcard option in the `overrides` of the project file, such as `+experiment=*`, now gives every other file of the block, such as the primary config, one runtime context for each config file of the group. `hydrust` lists only the directory of that group, and follows the files that are added to it and removed from it. A block gives at most 128 launches for one file.
+- A wildcard option in the `overrides` of the project file, such as `+experiment=*`, now gives every other file of the block, such as the primary config, one runtime context for each config file of the group. `hydrust` lists only the directory of that group, and follows the files that are added to it and removed from it. Each runtime context of a block gives at most 128 launches. A pattern that matches no file is skipped on its own, and an override with a dotted key, such as `data.glob=*.csv`, sets a value and is not a pattern.
 - A runtime context is now composed as Hydra composes it: the defaults lists in Hydra's order, each config at its package, the merge, and the overrides.
 - Added the `invalid-launch` diagnostic, an error for a launch that Hydra rejects: an override or an `override` entry for a config group that no defaults list selects, a config group that is selected twice, an override that selects a config that does not exist, a `group: ???` entry with no option, and a `key=value`, `+key=value` or `~key` override that Hydra does not accept. It is on the defaults-list entry or the `run` directive that causes it. For a launch of the project file or of `hydrust check call`, it is on the first line of the file.
 - Added the `unsupported-override` diagnostic, an information for an override with a sweep function such as `range()`, `choice()` or `glob()`. `hydrust` does not compose that launch.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.
 - Added the `missing-value` diagnostic.
-- A YAML file with a top-level `defaults` list now counts as a Hydra file, as one with a `_target_` key does.
+- A YAML file with a top-level `defaults` list now counts as a Hydra file, as one with a `_target_` key does. `_target_` counts only as a key, not inside another key such as `deploy_target_env` or in a comment.
 - Fix: a file that holds only comments, such as a lone `# @hydra` line, no longer makes the YAML parser panic.
 - Each rule's severity is now configurable: the `rules` setting maps a rule code to `error`, `warning`, `information`, `hint` or `off`, and takes precedence over `disabledRules` for the codes it names.
 - `hydrust check` takes `--error`, `--warn`, `--info`, `--hint` and `--ignore` to set a rule's level.

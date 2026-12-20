@@ -16,9 +16,10 @@ use super::{CONFIG_EXTENSION, Context, Override, OverrideKind};
 use crate::compose::{OpenDocuments, YML_EXTENSION};
 use crate::python::environment::PythonConfig;
 
-/// The most launches that the wildcard options of one context give. The composition
-/// cache holds 256 launches, so the launches of one file never evict each other, and
-/// two overrides with wildcards multiply.
+/// The most launches that the wildcard options of one context give. Two overrides with
+/// wildcards multiply. The limit is for each context: the contexts of one file can give
+/// more launches than the 256 that the composition cache holds, and these then evict
+/// each other.
 pub(crate) const MAX_EXPANDED_LAUNCHES: usize = 128;
 
 /// A wildcard option of an override, as a directory of the search path and a pattern for
@@ -40,6 +41,9 @@ impl OptionPattern {
             return None;
         }
         item.config_path()?;
+        if !is_group_key(&item.key) {
+            return None;
+        }
         let group = item.key.trim_matches('/');
         let value = item.value.as_deref()?;
         let (prefix, name) = match value.rfind('/') {
@@ -69,8 +73,8 @@ struct ExpansionKey<'db> {
     loads_yml: bool,
 }
 
-/// The options that each pattern of `key` matches, in the order of the patterns. `None`
-/// when a pattern matches no file, or when the patterns give too many launches.
+/// The options that each pattern of `key` matches, in the order of the patterns. A pattern
+/// that matches no file has no options. `None` when the patterns give too many launches.
 ///
 /// Each directory is read through `ruff_db`, so the result follows `File::sync_path` for
 /// a file that is created in it or deleted from it.
@@ -83,10 +87,7 @@ fn matched_options<'db>(
     let mut matched = Vec::new();
     for pattern in key.patterns(db) {
         let options = options_of(db, key.roots(db), pattern, *key.loads_yml(db));
-        if options.is_empty() {
-            return None;
-        }
-        launches = launches.saturating_mul(options.len());
+        launches = launches.saturating_mul(options.len().max(1));
         matched.push(options);
     }
     if launches > MAX_EXPANDED_LAUNCHES {
@@ -132,9 +133,10 @@ fn options_of(
 /// The launches of `context`: one for each combination of the config files that its
 /// wildcard options match. A context with no wildcard option is one launch.
 ///
-/// `context` comes back with its wildcard options, and marked so, when a pattern matches
-/// no file in the roots whose directory is known, or when there are more than
-/// [`MAX_EXPANDED_LAUNCHES`] combinations. The composition then skips those overrides.
+/// A pattern that matches no file in the roots whose directory is known keeps its
+/// wildcard, and the launches are marked so. All patterns keep their wildcards when there
+/// are more than [`MAX_EXPANDED_LAUNCHES`] combinations. The composition then skips those
+/// overrides.
 pub(super) fn expand_wildcards(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -164,6 +166,7 @@ pub(super) fn expand_wildcards(
     for (index, options) in indexes
         .into_iter()
         .zip(matched.iter().flat_map(|all| all.iter()))
+        .filter(|(_, options)| !options.is_empty())
     {
         launches = launches
             .into_iter()
@@ -180,9 +183,15 @@ pub(super) fn expand_wildcards(
         launch.unexpanded_wildcards = launch
             .overrides
             .iter()
-            .any(|item| item.value.as_deref().is_some_and(has_wildcard));
+            .any(|item| is_group_key(&item.key) && item.value.as_deref().is_some_and(has_wildcard));
     }
     launches
+}
+
+/// Whether `key` can name a config group. A group path has no `.`, so `data.glob=*.csv`
+/// sets a value.
+pub(crate) fn is_group_key(key: &str) -> bool {
+    !key.contains('.')
 }
 
 #[cfg(test)]
@@ -511,6 +520,45 @@ mod tests {
         assert_eq!(
             launches(&product, "conf/config.yaml").len(),
             MAX_EXPANDED_LAUNCHES
+        );
+    }
+
+    /// A value override is not a pattern, and a pattern with no match does not stop the
+    /// other patterns from expanding.
+    #[test]
+    fn each_pattern_expands_on_its_own() {
+        let fixture =
+            project("overrides = [\"+experiment=*\", \"data.glob=*.csv\", \"db.prot=1\"]\n");
+        let (db, python) = env(&fixture);
+        let primary = found(&fixture, &db, python, "conf/config.yaml");
+        assert_eq!(
+            launches_in(&fixture, &db, python, "conf/config.yaml"),
+            [
+                "+experiment=baseline data.glob=*.csv db.prot=1",
+                "+experiment=large data.glob=*.csv db.prot=1"
+            ]
+        );
+        for context in &primary.contexts {
+            assert!(!context.unexpanded_wildcards);
+            let composition = compose(&db, python, &OpenSet::default(), context);
+            assert_ne!(composition.errors, []);
+        }
+
+        let fixture = project("overrides = [\"+experiment=*\", \"scheduler=*\"]\n");
+        let (db, python) = env(&fixture);
+        let primary = found(&fixture, &db, python, "conf/config.yaml");
+        assert_eq!(
+            launches_in(&fixture, &db, python, "conf/config.yaml"),
+            [
+                "+experiment=baseline scheduler=*",
+                "+experiment=large scheduler=*"
+            ]
+        );
+        assert!(
+            primary
+                .contexts
+                .iter()
+                .all(|context| context.unexpanded_wildcards)
         );
     }
 

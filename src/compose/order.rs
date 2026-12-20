@@ -16,7 +16,7 @@ use super::search_path::ResolvedSearchPath;
 use super::source::OpenDocuments;
 use super::tree::ConfigId;
 use super::value::split_top_level;
-use crate::context::{Override, OverrideKind, has_wildcard};
+use crate::context::{Override, OverrideKind, has_wildcard, is_group_key};
 use crate::yaml::document::ParsedYaml;
 use crate::yaml::{
     DefaultKind, DefaultOptions, DefaultsEntry, MISSING, PackageHeader, normalize_config_path,
@@ -367,7 +367,7 @@ pub(super) fn merge_order(
         let value = item.value.as_deref();
         // A pattern of the project file that was not expanded into launches: the option
         // of this launch is not known, and the group can be one that no root has.
-        if unexpanded_wildcards && value.is_some_and(has_wildcard) {
+        if unexpanded_wildcards && is_group_key(group) && value.is_some_and(has_wildcard) {
             builder.complete = false;
             continue;
         }

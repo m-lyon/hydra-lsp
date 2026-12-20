@@ -174,7 +174,7 @@ Each block defines its own runtime contexts. A file that several blocks match is
 - Every other file of the block, such as the primary config, is checked once for each file of the group. A diagnostic that several launches give is reported once, and it shows the override as the project file writes it.
 - `hydrust` reads only the directory that the override names: `experiment/` in each directory of the config search path. It does not read the rest of the project. A file that is added to the directory or removed from it changes the launches.
 - A problem that an entry of one experiment file causes is reported in that file, not in the primary config.
-- A block is limited to 128 launches for one file. Two wildcard options multiply. Above the limit, when the pattern matches no file, or when no directory of the search path has the group, `hydrust` does not know the option: it skips the override and reports nothing for it.
+- Each runtime context of a block is limited to 128 launches. Two wildcard options multiply. Above the limit, `hydrust` skips every wildcard override of the context. When a pattern matches no file, or when no directory of the search path has the group, `hydrust` skips that override. It does not know the option and reports nothing for it.
 - The wildcard is a pattern only in the project file. A `run` directive and `hydrust check call` state one launch, and `hydrust` reports nothing for a `*` there.
 
 **What a runtime context checks.** `hydrust` builds the config of each launch as Hydra does: it reads the defaults lists in Hydra's order, places each config at its package, merges the configs, and applies the overrides. It then reports a launch that Hydra rejects, with the rule `invalid-launch` (an error by default):
