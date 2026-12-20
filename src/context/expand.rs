@@ -188,7 +188,6 @@ pub(super) fn expand_wildcards(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use ruff_db::files::File;
 
@@ -262,10 +261,12 @@ mod tests {
         launches_in(fixture, &db, python, path)
     }
 
-    /// Let the clock of the file system pass a tick, so that a change to a directory
-    /// gives it a new modification time.
-    fn next_tick() {
-        std::thread::sleep(Duration::from_millis(50));
+    /// Give the group directory of `fixture` a new modification time, after a file in it
+    /// is created or deleted.
+    fn group_changed(fixture: &Fixture) {
+        crate::python::test_support::advance_modified(
+            fixture.path("conf/experiment").as_std_path(),
+        );
     }
 
     #[test]
@@ -432,8 +433,8 @@ mod tests {
             ["+experiment=baseline", "+experiment=large"]
         );
 
-        next_tick();
         let created = fixture.write("conf/experiment/tiny.yaml", "a: 0\n");
+        group_changed(&fixture);
         File::sync_path(&mut db, &created);
         assert_eq!(
             launches_in(&fixture, &db, python, primary),
@@ -444,10 +445,10 @@ mod tests {
             ]
         );
 
-        next_tick();
         for name in ["baseline", "tiny"] {
             let deleted = fixture.path(&format!("conf/experiment/{name}.yaml"));
             std::fs::remove_file(deleted.as_std_path()).unwrap();
+            group_changed(&fixture);
             File::sync_path(&mut db, &deleted);
         }
         assert_eq!(
@@ -456,9 +457,9 @@ mod tests {
         );
 
         // With no file left, the wildcard stays, and the composition skips it.
-        next_tick();
         let last = fixture.path("conf/experiment/large.yaml");
         std::fs::remove_file(last.as_std_path()).unwrap();
+        group_changed(&fixture);
         File::sync_path(&mut db, &last);
         assert_eq!(
             launches_in(&fixture, &db, python, primary),

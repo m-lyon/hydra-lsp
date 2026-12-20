@@ -18,6 +18,33 @@ const PRIMARY: &str = "# hydrust: run[-cp . -cn config db.port=7]\ndefaults:\n  
 
 const NO_PORT: &str = "0: invalid-launch: Hydra rejects the override `db.port=7`: Could not override `db.port`: the config has no such key. To add the key, use `+db.port=7`";
 
+/// Set the modification time of `path`, a file or a directory, to a later time that no
+/// earlier call gave it.
+///
+/// The server sees a change on disk through the modification time. A change inside
+/// one tick of the file system clock keeps the time, so a test that changes a
+/// directory sets the time itself and does not wait for the clock.
+fn advance_modified(path: &Path) {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let step = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let current = std::fs::metadata(path)
+        .and_then(|data| data.modified())
+        .expect("read the modification time");
+    let mut options = std::fs::File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS: Windows opens a directory only with it.
+        options.write(true).custom_flags(0x0200_0000);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options
+        .open(path)
+        .and_then(|file| file.set_modified(current + std::time::Duration::from_secs(step)))
+        .expect("set the modification time");
+}
+
 fn write(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -274,12 +301,13 @@ async fn test_a_wildcard_option_follows_the_files_of_the_group() {
     assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
 
     // The launch of the new file has no `seed` key.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let group = ctx.workspace.path().join("conf/experiment");
     write(
         ctx.workspace.path(),
         "conf/experiment/unseeded.yaml",
         "# @package _global_\nname: unseeded\n",
     );
+    advance_modified(&group);
     notify_watched(
         &mut ctx,
         "conf/experiment/unseeded.yaml",
@@ -291,8 +319,8 @@ async fn test_a_wildcard_option_follows_the_files_of_the_group() {
         [NO_SEED]
     );
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    fs::remove_file(ctx.workspace.path().join("conf/experiment/unseeded.yaml")).unwrap();
+    fs::remove_file(group.join("unseeded.yaml")).unwrap();
+    advance_modified(&group);
     notify_watched(
         &mut ctx,
         "conf/experiment/unseeded.yaml",
