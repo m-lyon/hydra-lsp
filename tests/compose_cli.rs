@@ -330,3 +330,98 @@ fn test_a_file_with_no_context_gets_no_launch_diagnostics() {
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), Vec::<&str>::new());
 }
+
+const EXPERIMENTS: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n";
+
+/// The primary config is checked once for each file of `experiment/`. A diagnostic that
+/// every launch has is reported once.
+#[test]
+fn test_a_wildcard_option_checks_the_primary_config_for_each_file_of_the_group() {
+    let dir = workspace();
+    write(dir.path(), "hydrust.toml", EXPERIMENTS);
+    write(
+        dir.path(),
+        "conf/experiment/large.yaml",
+        "# @package _global_\nname: large\n",
+    );
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: mysql\n  - db@backup: oracle\n  - experiment: baseline\n",
+    );
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:1:1: error: [invalid-launch] Hydra rejects the override `+experiment=*`: The defaults list selects the config group `experiment` more than once. To change its option, use `experiment=*`",
+            "conf/config.yaml:3:16: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option",
+        ]
+    );
+}
+
+/// One launch has an error that an entry of the experiment file causes. It is reported in
+/// that file, and not on the first line of the primary config.
+#[test]
+fn test_an_error_of_one_launch_is_not_reported_on_the_primary_config() {
+    let dir = workspace();
+    write(dir.path(), "hydrust.toml", EXPERIMENTS);
+    // With no `# @package _global_`, the entry overrides `db` at the package of this file.
+    write(
+        dir.path(),
+        "conf/experiment/nested.yaml",
+        "defaults:\n  - override /db: postgres\n",
+    );
+
+    let primary = check_in(dir.path(), &["conf/config.yaml"]);
+    assert_eq!(primary.code, 0, "got: {}", primary.stderr);
+    assert_eq!(primary.lines(), Vec::<&str>::new());
+
+    let all = check_in(dir.path(), &["conf"]);
+    assert_eq!(all.code, 1, "got: {}", all.stderr);
+    assert_eq!(
+        all.lines(),
+        [
+            "conf/experiment/nested.yaml:2:5: error: [invalid-launch] Hydra rejects this launch: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+        ]
+    );
+}
+
+#[test]
+fn test_a_sweep_function_beside_a_wildcard_option_is_reported_once() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"db.port=range(1,3)\"]\n",
+    );
+    write(
+        dir.path(),
+        "conf/experiment/large.yaml",
+        "# @package _global_\nname: large\n",
+    );
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,3)` calls the sweep function `range()`, which hydrust does not read: this launch is not composed"
+        ]
+    );
+}
+
+/// `hydrust check call` states one launch: its `*` is not a pattern, and nothing is
+/// reported for it.
+#[test]
+fn test_check_call_does_not_expand_a_wildcard_option() {
+    let dir = workspace();
+
+    let result = call_in(dir.path(), &["+experiment=*", "nme=other"]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}

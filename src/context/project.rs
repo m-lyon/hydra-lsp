@@ -8,14 +8,15 @@ use ruff_db::source::source_text;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde::Deserialize;
 
+use super::expand::expand_wildcards;
 use super::glob::{
     has_wildcard, matches_absolute, matches_path, matching_ancestors, normalize, relative_from,
 };
 use super::launch::{root_directory, search_path_root, strip_extension};
 use super::main_decorator::project_main;
 use super::overrides::{Override, expand_sweeps};
-use super::{CONFIG_EXTENSION, Context, FileContexts, FileStatus};
-use crate::compose::{ConfigSearchPath, SearchPathRoot, VersionBase, YML_EXTENSION};
+use super::{CONFIG_EXTENSION, Context, ContextOrigin, FileContexts, FileStatus};
+use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, YML_EXTENSION};
 use crate::python::environment::PythonConfig;
 
 const HYDRUST_TOML: &str = "hydrust.toml";
@@ -264,16 +265,27 @@ impl ProjectFile {
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
+        open: &dyn OpenDocuments,
         path: &SystemPath,
     ) -> FileContexts {
         let mut inside = false;
         let mut contexts: Vec<Context> = Vec::new();
+        let mut origins: Vec<ContextOrigin> = Vec::new();
         for block in &self.blocks {
             let found = block.match_file(db, python, self.directory(), path);
             inside |= found.inside;
             for context in found.contexts {
-                if !contexts.contains(&context) {
-                    contexts.push(context);
+                let written = context.overrides.clone();
+                let launches = expand_wildcards(db, python, open, context);
+                let expanded = launches.len() != 1 || launches[0].overrides != written;
+                for launch in launches {
+                    if !contexts.contains(&launch) {
+                        contexts.push(launch);
+                        origins.push(ContextOrigin {
+                            directive: None,
+                            pattern: expanded.then(|| written.clone()),
+                        });
+                    }
                 }
             }
         }
@@ -286,7 +298,7 @@ impl ProjectFile {
         };
         FileContexts {
             status,
-            directives: vec![None; contexts.len()],
+            origins,
             contexts,
             errors: Vec::new(),
         }
@@ -425,6 +437,7 @@ impl BlockLaunch<'_> {
             overrides,
             base_directory: self.base.to_path_buf(),
             version_base: self.version_base,
+            unexpanded_wildcards: false,
         }
     }
 
@@ -516,6 +529,7 @@ mod tests {
     use ruff_db::files::File;
 
     use super::*;
+    use crate::compose::NoOpenDocuments;
     use crate::compose::test_support::Fixture;
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
@@ -887,7 +901,7 @@ overrides = [[], ["predictor=baseline"]]
     fn contexts(fixture: &Fixture, path: &str) -> (FileStatus, Vec<String>) {
         let (db, python) = env(fixture);
         let project = load(fixture, &db).unwrap().unwrap();
-        let found = project.file_contexts(&db, python, &fixture.path(path));
+        let found = project.file_contexts(&db, python, &NoOpenDocuments, &fixture.path(path));
         let root = fixture.path(".");
         let described = found
             .contexts
@@ -961,7 +975,14 @@ overrides = [[], ["predictor=baseline"]]
             assert_eq!(
                 described(argument),
                 [
-                    runnable("config.yml | conf | model=*"),
+                    // The primary config has one launch for each file of the group.
+                    (
+                        FileStatus::Runnable,
+                        vec![
+                            "config.yml | conf | model=resnet.yml".to_string(),
+                            "config.yml | conf | model=vit".to_string(),
+                        ]
+                    ),
                     runnable("config.yml | conf | model=resnet.yml"),
                     runnable("config.yml | conf | model=vit"),
                 ],

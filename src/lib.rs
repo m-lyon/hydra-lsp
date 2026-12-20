@@ -18,8 +18,8 @@ pub use compose::{
     Source, compose,
 };
 pub use context::{
-    Context, ContextBlock, DirectiveError, FileContexts, FileStatus, HydraMain, HydraMainError,
-    Launch, LaunchError, Override, OverrideError, OverrideKind, ProjectFile, Reach,
+    Context, ContextBlock, ContextOrigin, DirectiveError, FileContexts, FileStatus, HydraMain,
+    HydraMainError, Launch, LaunchError, Override, OverrideError, OverrideKind, ProjectFile, Reach,
     is_override_argument, load_project_file, long_flag, reach,
 };
 pub use database::HydraDatabase;

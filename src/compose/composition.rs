@@ -437,7 +437,14 @@ fn compose_on(
         return Composition::not_composed(NotComposed::PrimaryNotFound, complete);
     }
 
-    let mut merged = merge_order(db, search_path, open, primary, &context.overrides);
+    let mut merged = merge_order(
+        db,
+        search_path,
+        open,
+        primary,
+        &context.overrides,
+        context.unexpanded_wildcards,
+    );
     let mut root = empty_root();
     for id in &merged.order {
         let config = &merged.configs[id.index()];
@@ -642,6 +649,7 @@ pub(crate) mod test_support {
                 .collect(),
             base_directory: fixture.path("."),
             version_base: VersionBase::Current,
+            unexpanded_wildcards: false,
         }
     }
 

@@ -249,3 +249,55 @@ async fn test_an_open_buffer_is_composed_in_place_of_its_file() {
         Vec::<String>::new()
     );
 }
+
+/// A project file writes `+experiment=*`: the primary config is checked once for each
+/// file of the group, and a file that is created in the group or deleted from it changes
+/// the launches.
+#[tokio::test]
+async fn test_a_wildcard_option_follows_the_files_of_the_group() {
+    const NO_SEED: &str = "0: invalid-launch: Hydra rejects the override `seed=1`: Could not override `seed`: the config has no such key. To add the key, use `+seed=1`";
+
+    let mut ctx = context();
+    write(
+        ctx.workspace.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
+    );
+    write(
+        ctx.workspace.path(),
+        "conf/experiment/baseline.yaml",
+        "# @package _global_\nseed: 0\n",
+    );
+    ctx.initialize().await;
+    ctx.open_document("conf/config.yaml", "defaults:\n  - db: mysql\n".to_string())
+        .await;
+    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+
+    // The launch of the new file has no `seed` key.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    write(
+        ctx.workspace.path(),
+        "conf/experiment/unseeded.yaml",
+        "# @package _global_\nname: unseeded\n",
+    );
+    notify_watched(
+        &mut ctx,
+        "conf/experiment/unseeded.yaml",
+        FileChangeType::CREATED,
+    )
+    .await;
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_SEED]
+    );
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fs::remove_file(ctx.workspace.path().join("conf/experiment/unseeded.yaml")).unwrap();
+    notify_watched(
+        &mut ctx,
+        "conf/experiment/unseeded.yaml",
+        FileChangeType::DELETED,
+    )
+    .await;
+    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+}

@@ -310,6 +310,7 @@ pub(super) fn merge_order(
     open: &dyn OpenDocuments,
     primary: &str,
     overrides: &[Override],
+    unexpanded_wildcards: bool,
 ) -> MergeOrder {
     let mut builder = Builder {
         db,
@@ -333,6 +334,12 @@ pub(super) fn merge_order(
             continue;
         }
         let value = item.value.as_deref();
+        // A pattern of the project file that was not expanded into launches: the option
+        // of this launch is not known, and the group can be one that no root has.
+        if unexpanded_wildcards && value.is_some_and(has_wildcard) {
+            builder.complete = false;
+            continue;
+        }
         let is_dict = value.is_some_and(|value| value.trim_start().starts_with('{'));
         if is_dict || !search_path.has_group(db, group) {
             // With a package, Hydra reads a group that only `ConfigStore` can have.
@@ -343,8 +350,9 @@ pub(super) fn merge_order(
             }
             continue;
         }
-        // A project file writes `+experiment=*` for one launch for each option. hydrust
-        // does not list them, so the option of this launch is not known.
+        // A `run` directive or the command line states one launch, so its `*` is not a
+        // pattern. Hydra looks for a config with that name and finds none. hydrust
+        // reports nothing and reads the option as not known.
         if value.is_some_and(has_wildcard) {
             builder.complete = false;
             continue;

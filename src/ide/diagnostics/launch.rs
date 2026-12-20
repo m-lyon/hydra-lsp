@@ -54,12 +54,15 @@ pub(super) fn launch_diagnostics(
 
     let contexts = document.contexts;
     for (index, context) in contexts.contexts.iter().enumerate() {
-        let declared_at = contexts
-            .directives
-            .get(index)
-            .copied()
-            .flatten()
+        let origin = contexts.origins.get(index);
+        let declared_at = origin
+            .and_then(|origin| origin.directive)
             .unwrap_or_default();
+        // The launches of a wildcard option get one message, with the override as the
+        // project file writes it.
+        let overrides = origin
+            .and_then(|origin| origin.pattern.as_deref())
+            .unwrap_or(&context.overrides);
         let composition = compose(db, python, document.open, context);
         if let Some(NotComposed::SweepFunction { index, function }) = &composition.not_composed {
             report(
@@ -67,7 +70,7 @@ pub(super) fn launch_diagnostics(
                 unsupported,
                 format!(
                     "The override `{}` calls the sweep function `{function}()`, which hydrust does not read: this launch is not composed",
-                    context.overrides[*index]
+                    overrides[*index]
                 ),
             );
         }
@@ -82,7 +85,7 @@ pub(super) fn launch_diagnostics(
                 Cause::Entry { .. } => continue,
                 Cause::Override(_) | Cause::Primary => declared_at,
             };
-            report(range, invalid, error.message(&context.overrides));
+            report(range, invalid, error.message(overrides));
         }
     }
     diagnostics

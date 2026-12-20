@@ -2,6 +2,7 @@
 //! path and overrides. The project file, the `run` header directive and the flags of
 //! `hydrust check call` define the contexts.
 
+mod expand;
 mod glob;
 mod launch;
 mod main_decorator;
@@ -37,6 +38,11 @@ pub struct Context {
     pub overrides: Vec<Override>,
     pub base_directory: SystemPathBuf,
     pub version_base: VersionBase,
+    /// Whether a `*` or `?` in the option of an override is a pattern that was not
+    /// expanded into launches. It is set for a context of the project file, when the
+    /// files that the pattern matches could not be listed. The option of that override
+    /// is then not known. In every other context, the launch is concrete.
+    pub unexpanded_wildcards: bool,
 }
 
 impl Context {
@@ -127,10 +133,21 @@ pub struct DirectiveError {
 pub struct FileContexts {
     pub status: FileStatus,
     pub contexts: Vec<Context>,
-    /// For each context, the range of the `run` directive that declares it. `None` for
-    /// a context of the project file or of the command line.
-    pub directives: Vec<Option<Range>>,
+    /// For each context, what declares it.
+    pub origins: Vec<ContextOrigin>,
     pub errors: Vec<DirectiveError>,
+}
+
+/// What declares a context of a file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextOrigin {
+    /// The range of the `run` directive that declares the context. `None` for a context
+    /// of the project file or of the command line.
+    pub directive: Option<Range>,
+    /// The overrides as the project file writes them, when the context is one of the
+    /// launches of a wildcard option such as `+experiment=*`. An override has the same
+    /// index here as in the context.
+    pub pattern: Option<Vec<Override>>,
 }
 
 impl FileContexts {
@@ -138,7 +155,7 @@ impl FileContexts {
         Self {
             status: FileStatus::Unknown,
             contexts: Vec::new(),
-            directives: Vec::new(),
+            origins: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -147,7 +164,7 @@ impl FileContexts {
     pub fn explicit(contexts: Vec<Context>) -> Self {
         Self {
             status: FileStatus::Runnable,
-            directives: vec![None; contexts.len()],
+            origins: vec![ContextOrigin::default(); contexts.len()],
             contexts,
             errors: Vec::new(),
         }
@@ -169,7 +186,7 @@ pub fn file_contexts(
     run_directives: &[RunDirective],
 ) -> FileContexts {
     let mut found = match project {
-        Some(project) => project.file_contexts(db, python, path),
+        Some(project) => project.file_contexts(db, python, open, path),
         None => FileContexts::unknown(),
     };
     let directory = path.parent().unwrap_or(path);
@@ -179,11 +196,16 @@ pub fn file_contexts(
                 for context in contexts {
                     match found.contexts.iter().position(|known| *known == context) {
                         Some(index) => {
-                            found.directives[index].get_or_insert(directive.range);
+                            found.origins[index]
+                                .directive
+                                .get_or_insert(directive.range);
                         }
                         None => {
                             found.contexts.push(context);
-                            found.directives.push(Some(directive.range));
+                            found.origins.push(ContextOrigin {
+                                directive: Some(directive.range),
+                                pattern: None,
+                            });
                         }
                     }
                 }
@@ -326,7 +348,11 @@ mod tests {
         assert_eq!(messages(&found), Vec::<&str>::new());
         assert_eq!(found.contexts.len(), 2);
         assert_eq!(
-            found.directives,
+            found
+                .origins
+                .iter()
+                .map(|origin| origin.directive)
+                .collect::<Vec<_>>(),
             [
                 Some(Range::new(Position::new(0, 11), Position::new(0, 61))),
                 Some(Range::new(Position::new(1, 11), Position::new(1, 59))),
@@ -400,9 +426,9 @@ mod tests {
             .map(|context| context.overrides[0].to_string())
             .collect();
         assert_eq!(overrides, ["db=mysql", "db=postgres"]);
-        assert_eq!(both.directives[0], None);
+        assert_eq!(both.origins[0], ContextOrigin::default());
         assert_eq!(
-            both.directives[1].map(|range| range.start),
+            both.origins[1].directive.map(|range| range.start),
             Some(Position::new(0, 11))
         );
     }

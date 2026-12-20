@@ -163,10 +163,19 @@ overrides = [[], ["predictor=baseline"]]
 | `config-path` | Overrides the `config_path` of `main` (`-cp`): the directory or `pkg://` package of the primary config. A relative directory is resolved from the directory of the project file. |
 | `config-name` | Overrides the `config_name` of `main` (`-cn`): the primary config. Can be one name or a list. A name can be a glob and can contain `..`. |
 | `config-dir` | Adds an additional config directory to the config search path (`-cd`). A relative directory is resolved from the directory of the project file. It can be a glob; `**` matches any number of directories. |
-| `overrides` | The overrides of the launch. A comma separated list, such as `db=mysql,postgres`, provides one runtime context per element. |
+| `overrides` | The overrides of the launch. A comma separated list, such as `db=mysql,postgres`, provides one runtime context per element. A wildcard option, such as `+experiment=*`, provides one runtime context per config file of the group. |
 | `exclude` | Files and directories the block does not apply to. One glob or a list, resolved from the directory of the project file; `**` matches any number of directories. A glob that matches a directory excludes every file under it. |
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
+
+**A wildcard option**, such as `overrides = ["+experiment=*"]`, means one launch for each config file of the group `experiment`. `*` matches any run of characters in the file name and `?` matches one, so `+experiment=nightly_*` selects some of the files.
+
+- A file of the group, such as `experiment/baseline.yaml`, is checked in its own launch, `+experiment=baseline`.
+- Every other file of the block, such as the primary config, is checked once for each file of the group. A diagnostic that several launches give is reported once, and it shows the override as the project file writes it.
+- `hydrust` reads only the directory that the override names: `experiment/` in each directory of the config search path. It does not read the rest of the project. A file that is added to the directory or removed from it changes the launches.
+- A problem that an entry of one experiment file causes is reported in that file, not in the primary config.
+- A block is limited to 128 launches for one file. Two wildcard options multiply. Above the limit, when the pattern matches no file, or when no directory of the search path has the group, `hydrust` does not know the option: it skips the override and reports nothing for it.
+- The wildcard is a pattern only in the project file. A `run` directive and `hydrust check call` state one launch, and `hydrust` reports nothing for a `*` there.
 
 **What a runtime context checks.** `hydrust` builds the config of each launch as Hydra does: it reads the defaults lists in Hydra's order, places each config at its package, merges the configs, and applies the overrides. It then reports a launch that Hydra rejects, with the rule `invalid-launch` (an error by default):
 
