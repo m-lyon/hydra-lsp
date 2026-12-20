@@ -8,7 +8,8 @@ use clap::{ArgMatches, Args, Parser, Subcommand, ValueEnum};
 use tracing::Level;
 
 use hydrust::{
-    ConvertMode, DiagnosticRule, Launch, RuleLevel, RuleSeverities, is_override_argument,
+    ConvertMode, DiagnosticRule, Launch, RuleLevel, RuleSeverities, SearchPathRoot,
+    is_override_argument,
 };
 
 #[derive(Parser)]
@@ -233,8 +234,12 @@ pub(crate) fn launch_and_paths(args: &CheckCommand) -> anyhow::Result<(Launch, V
     ];
     for (flag, value) in flags {
         if let Some(value) = value {
+            let value = match flag {
+                "--config-path" | "--config-dir" => canonical_directory_flag(value),
+                _ => value.clone(),
+            };
             launch_arguments.push(flag.to_string());
-            launch_arguments.push(value.clone());
+            launch_arguments.push(value);
         }
     }
     let mut paths = Vec::new();
@@ -247,6 +252,18 @@ pub(crate) fn launch_and_paths(args: &CheckCommand) -> anyhow::Result<(Launch, V
     }
     let launch = Launch::parse(&launch_arguments).map_err(|error| anyhow::anyhow!("{error}"))?;
     Ok((launch, paths))
+}
+
+/// The text of a `-cp` or `-cd` flag, with a directory that exists made canonical.
+fn canonical_directory_flag(text: &str) -> String {
+    let SearchPathRoot::Directory(directory) = SearchPathRoot::parse(text) else {
+        return text.to_string();
+    };
+    std::fs::canonicalize(directory.as_std_path())
+        .ok()
+        .filter(|path| path.is_dir())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_else(|| text.to_string())
 }
 
 /// Accepts any rule code, and lists them all in the usage error otherwise.

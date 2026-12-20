@@ -226,6 +226,51 @@ async fn test_an_open_buffer_wins_over_the_disk() {
     assert_eq!(pull(&mut ctx, "conf/config.yaml").await, [ORACLE]);
 }
 
+/// The next diagnostics published for `path`, skipping those of other documents.
+async fn next_publish_for(ctx: &mut TestContext, path: &str) -> Vec<String> {
+    let uri = ctx.doc_uri(path);
+    loop {
+        let published = next_publish(ctx).await;
+        if published.uri == uri {
+            return described(&published.diagnostics);
+        }
+    }
+}
+
+/// A push client is not told to re-pull, so opening or closing a config that another
+/// open document reads must republish that document.
+#[tokio::test]
+async fn test_opening_and_closing_a_buffer_republishes_the_others() {
+    let mut ctx = context();
+    write(ctx.workspace.path(), "hydrust.toml", PROJECT);
+    ctx.initialize().await;
+    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
+        .await;
+    assert_eq!(
+        next_publish_for(&mut ctx, "conf/config.yaml").await,
+        [ORACLE]
+    );
+
+    // A buffer with no file on disk yet supplies the option.
+    ctx.open_document("conf/db/oracle.yaml", "port: 1521\n".to_string())
+        .await;
+    assert_eq!(
+        next_publish_for(&mut ctx, "conf/config.yaml").await,
+        Vec::<String>::new()
+    );
+
+    ctx.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier {
+            uri: ctx.doc_uri("conf/db/oracle.yaml"),
+        },
+    })
+    .await;
+    assert_eq!(
+        next_publish_for(&mut ctx, "conf/config.yaml").await,
+        [ORACLE]
+    );
+}
+
 #[tokio::test]
 async fn test_an_open_primary_config_supplies_its_search_path() {
     let mut ctx = context();

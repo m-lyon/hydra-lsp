@@ -1,6 +1,6 @@
 use ruff_db::files::File;
 use ruff_db::system::SystemPath;
-use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType, Url};
+use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType};
 
 use crate::backend::HydraLspBackend;
 use crate::context::{PROJECT_FILE_NAMES, is_project_file_name};
@@ -165,23 +165,8 @@ impl HydraLspBackend {
             return;
         }
 
-        let docs = self.documents();
-        let open_uris: Vec<Url> = self
-            .with_session("did_change_watched_files", |s| {
-                let db = s.db.lock();
-                docs.iter()
-                    // Soft-closed docs have empty text.
-                    .filter(|(_, doc)| !doc.text(&*db).is_empty())
-                    .map(|(uri, _)| uri.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        futures::future::join_all(
-            open_uris
-                .iter()
-                .map(|uri| self.publish_diagnostics_if_needed(uri)),
-        )
-        .await;
+        self.publish_open_documents("did_change_watched_files")
+            .await;
     }
 }
 

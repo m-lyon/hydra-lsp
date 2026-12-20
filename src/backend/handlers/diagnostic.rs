@@ -13,6 +13,7 @@ use crate::ide::diagnostics::report::{
 };
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
+use crate::yaml::is_yaml_path;
 
 /// What to do with the result of the diagnostics validation task.
 #[derive(Debug, PartialEq, Eq)]
@@ -145,6 +146,44 @@ impl HydraLspBackend {
         if self.settings.read().features.diagnostics {
             self.publish_diagnostics_if_needed(uri).await;
         }
+    }
+
+    /// After a config file is opened or closed: publish the diagnostics of every open
+    /// document, for a push client and while diagnostics are enabled.
+    pub(super) async fn refresh_after_open_or_close(&self, uri: &Url) {
+        if !self.settings.read().features.diagnostics || self.negotiated().pull_diagnostics {
+            return;
+        }
+        let is_config = uri.to_file_path().is_ok_and(|path| is_yaml_path(&path));
+        if is_config {
+            self.publish_open_documents("refresh_after_open_or_close")
+                .await;
+        } else {
+            // Only this document can have changed.
+            self.publish_diagnostics_for_document(uri).await;
+        }
+    }
+
+    /// Publish the diagnostics of every open document. For a push client only.
+    pub(super) async fn publish_open_documents(&self, caller: &'static str) {
+        debug_assert!(!self.negotiated().pull_diagnostics);
+        let docs = self.documents();
+        let open_uris: Vec<Url> = self
+            .with_session(caller, |s| {
+                let db = s.db.lock();
+                docs.iter()
+                    // Soft-closed docs have empty text.
+                    .filter(|(_, doc)| !doc.text(&*db).is_empty())
+                    .map(|(uri, _)| uri.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        futures::future::join_all(
+            open_uris
+                .iter()
+                .map(|uri| self.publish_diagnostics_for_document(uri)),
+        )
+        .await;
     }
 
     /// Publish diagnostics for a document (push fallback for non-pull clients).

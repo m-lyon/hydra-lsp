@@ -80,7 +80,8 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `diagnostic` (pull) | snapshot → **worker pool** |
-| `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push |
+| `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. A `did_open` of a config pushes for every open document |
+| `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then push diagnostics for every open document, if the client uses push |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
@@ -255,6 +256,8 @@ Limitations left in place on purpose. Change one only with the reason it exists 
 The outbox helps a little: logging is a plain call, so the only `.await` in `did_change` is the push diagnostics job, after the input update.
 
 **Cold pushes can fill every handler slot.** For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
+
+**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, opening or closing a config pushes for every open document, and so does a change on disk. An *edit* to an open buffer pushes only for that buffer: fanning out would recompute every open document on each keystroke. So when a push client adds `hydra.searchpath` to an open primary config, the other open documents update only at their next edit, or when the buffer is opened, closed or saved to disk. The open and close fan-out also holds the handler slot until every push is done, which adds to the cold-push gap above when many configs are restored at startup.
 
 ## Where this lives in the code
 

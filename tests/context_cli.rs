@@ -107,6 +107,28 @@ fn test_flags_alone_check_the_primary_config() {
     }
 }
 
+/// A search root reached through a symlink still holds the canonical targets: an
+/// absolute root through a symlinked directory, and a relative root that is a symlink.
+#[cfg(unix)]
+#[test]
+fn test_a_symlinked_search_root_holds_the_target() {
+    let dir = workspace();
+    let linked = TempDir::new().unwrap();
+    let link = linked.path().join("project");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("conf"), dir.path().join("conf_link")).unwrap();
+
+    let absolute = format!("{}/conf", link.display());
+    for root in [absolute.as_str(), "conf_link"] {
+        let result = check_in(
+            dir.path(),
+            &["-cp", root, "-cn", "config", "conf/config.yaml"],
+        );
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{root}");
+    }
+}
+
 #[test]
 fn test_arguments_split_into_paths_and_overrides() {
     let dir = workspace();
