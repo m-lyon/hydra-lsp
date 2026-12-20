@@ -18,7 +18,7 @@ use hydrust::{
     validate_document_in_contexts,
 };
 
-use crate::args::{CheckCommand, launch_and_paths};
+use crate::args::CheckOptions;
 use crate::output::emit;
 use crate::targets::{CheckTarget, collect_targets, display_path, resolve_workspace_root};
 
@@ -51,8 +51,6 @@ enum ContextSource<'a> {
     CommandLine {
         launch: &'a Launch,
         base: &'a SystemPath,
-        /// Whether `-cn` or `--main` names the primary config.
-        names_primary: bool,
     },
     /// The `run` directives of the file, else the project file.
     Declared(Option<&'a ProjectFile>),
@@ -66,11 +64,11 @@ fn primary_target(
     base: &SystemPath,
 ) -> anyhow::Result<CheckTarget> {
     let contexts = launch
-        .contexts(db, python_config, base, None)
+        .contexts(db, python_config, base)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let context = contexts.first().expect("a launch has a context");
     let Some(primary) = &context.primary_config else {
-        anyhow::bail!("No path to check: give a path, or a primary config with -cn or --main");
+        anyhow::bail!("No primary config: give one with -cn or --main");
     };
     let search_path = context.resolve(db, python_config, &NoOpenDocuments);
     let Some(file) = context.primary_file(db, &NoOpenDocuments, &search_path) else {
@@ -85,16 +83,33 @@ fn primary_target(
     })
 }
 
-pub(crate) fn run(args: &CheckCommand, rule_levels: &RuleSeverities) -> anyhow::Result<i32> {
-    let (launch, paths) = launch_and_paths(args)?;
-    if paths.is_empty() && launch.config_name.is_none() && launch.main.is_none() {
-        anyhow::bail!("No path to check: give a path, or a primary config with -cn or --main");
-    }
-    let mut targets = collect_targets(&paths)?;
+/// What to check.
+pub(crate) enum Input {
+    /// `hydrust check`: files and directories, in their declared contexts.
+    Paths(Vec<PathBuf>),
+    /// `hydrust check call`: the primary config of a launch.
+    Launch(Launch),
+}
+
+pub(crate) fn run(
+    args: &CheckOptions,
+    input: &Input,
+    rule_levels: &RuleSeverities,
+) -> anyhow::Result<i32> {
+    let paths: &[PathBuf] = match input {
+        Input::Paths(paths) => paths,
+        Input::Launch(launch) => {
+            if launch.config_name.is_none() && launch.main.is_none() {
+                anyhow::bail!("No primary config: give one with -cn or --main");
+            }
+            &[]
+        }
+    };
+    let mut targets = collect_targets(paths)?;
     // Resolved before the empty check so that a bad `--workspace` is a usage
     // error regardless of what happens to be on disk.
     let workspace_root = resolve_workspace_root(args)?;
-    if targets.is_empty() && !paths.is_empty() {
+    if targets.is_empty() && matches!(input, Input::Paths(_)) {
         eprintln!(
             "{}: no YAML files found in the given path(s)",
             "warning".yellow().bold()
@@ -143,31 +158,25 @@ pub(crate) fn run(args: &CheckCommand, rule_levels: &RuleSeverities) -> anyhow::
         anyhow::anyhow!("The current directory is not UTF-8: {}", path.display())
     })?;
     let project;
-    let source = if launch.is_empty() {
-        project =
-            load_project_file(&db, &workspace_path).map_err(|error| anyhow::anyhow!(error))?;
-        ContextSource::Declared(project.as_ref())
-    } else {
-        // Read `--main` once, so that a function that cannot be read is a usage error.
-        let contexts = launch
-            .contexts(&db, python_config, &current_directory, None)
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        ContextSource::CommandLine {
-            launch: &launch,
-            base: &current_directory,
-            names_primary: contexts
-                .iter()
-                .any(|context| context.primary_config.is_some()),
+    let source = match input {
+        Input::Paths(_) => {
+            project =
+                load_project_file(&db, &workspace_path).map_err(|error| anyhow::anyhow!(error))?;
+            ContextSource::Declared(project.as_ref())
+        }
+        Input::Launch(launch) => {
+            targets.push(primary_target(
+                launch,
+                &db,
+                python_config,
+                &current_directory,
+            )?);
+            ContextSource::CommandLine {
+                launch,
+                base: &current_directory,
+            }
         }
     };
-    if paths.is_empty() {
-        targets.push(primary_target(
-            &launch,
-            &db,
-            python_config,
-            &current_directory,
-        )?);
-    }
     info!("Checking {} file(s)", targets.len());
 
     let mut reports = Vec::with_capacity(targets.len());
@@ -240,7 +249,7 @@ fn target_contexts(
         ContextSource::Declared(project) => {
             document_file_contexts(db, python_config, &NoOpenDocuments, *project, doc)
         }
-        ContextSource::CommandLine { launch, base, .. } => {
+        ContextSource::CommandLine { launch, base } => {
             Some(launch.file_contexts(db, python_config, &NoOpenDocuments, base, path))
         }
     }
@@ -249,7 +258,7 @@ fn target_contexts(
 /// Check a single file.
 fn check_target(
     target: &CheckTarget,
-    args: &CheckCommand,
+    args: &CheckOptions,
     db: &HydraDatabase,
     python_config: PythonConfig,
     rule_levels: &RuleSeverities,
@@ -295,15 +304,7 @@ fn check_target(
     let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
     let doc = Document::new(db, content, 0, path);
     let contexts = target_contexts(doc, db, python_config, source);
-    let self_primary = !target.explicit
-        && matches!(
-            source,
-            ContextSource::CommandLine {
-                names_primary: false,
-                ..
-            }
-        );
-    let reached = !self_primary && contexts.as_ref().is_some_and(FileContexts::is_runnable);
+    let reached = contexts.as_ref().is_some_and(FileContexts::is_runnable);
     if !is_hydra && !reached {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);
@@ -313,14 +314,6 @@ fn check_target(
         eprintln!(
             "{}: {} does not contain Hydra markers (# @hydra, # @package) or _target_ keys",
             "Warning".yellow().bold(),
-            target.display
-        );
-    }
-    if matches!(source, ContextSource::CommandLine { .. })
-        && !contexts.as_ref().is_some_and(FileContexts::is_runnable)
-    {
-        warn!(
-            "{} is not on the config search path of the launch; checking it alone",
             target.display
         );
     }

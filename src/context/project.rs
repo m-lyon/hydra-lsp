@@ -42,15 +42,18 @@ pub struct ContextBlock {
     /// `module:function`, whose `@hydra.main` decorator gives the defaults of
     /// `config-path` and `config-name`.
     pub main: Option<String>,
-    /// The directory or `pkg://` package of the primary config.
+    /// The directory or `pkg://` package of the primary config. Overrides the
+    /// `config_path` of `main`.
     pub config_path: Option<String>,
     /// The primary configs. A name can be a glob and can contain `..`.
     pub config_names: Vec<String>,
-    /// An extra search path directory. It can be a glob; each match is the search path of
+    /// An additional config directory, added to the config search path. It can be a glob; each match is the search path of
     /// the files under it.
     pub config_dir: Option<String>,
     /// The overrides of each launch. One empty list when the block gives none.
     pub overrides: Vec<Vec<Override>>,
+    /// Globs of the files and directories the block does not apply to.
+    pub exclude: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +64,7 @@ struct RawBlock {
     config_name: Option<OneOrMany>,
     config_dir: Option<String>,
     overrides: Option<RawOverrides>,
+    exclude: Option<OneOrMany>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +72,15 @@ struct RawBlock {
 enum OneOrMany {
     One(String),
     Many(Vec<String>),
+}
+
+impl OneOrMany {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(text) => vec![text],
+            Self::Many(texts) => texts,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -79,11 +92,8 @@ enum RawOverrides {
 
 impl ContextBlock {
     fn from_raw(raw: RawBlock) -> Result<Self, String> {
-        let config_names = match raw.config_name {
-            None => Vec::new(),
-            Some(OneOrMany::One(name)) => vec![name],
-            Some(OneOrMany::Many(names)) => names,
-        };
+        let config_names = raw.config_name.map(OneOrMany::into_vec).unwrap_or_default();
+        let exclude = raw.exclude.map(OneOrMany::into_vec).unwrap_or_default();
         let launches = match raw.overrides {
             None => vec![Vec::new()],
             Some(RawOverrides::One(launch)) => vec![launch],
@@ -109,6 +119,7 @@ impl ContextBlock {
             config_names,
             config_dir: raw.config_dir,
             overrides,
+            exclude,
         })
     }
 }
@@ -247,8 +258,8 @@ impl ProjectFile {
         self.path.parent().unwrap_or(&self.path)
     }
 
-    /// The contexts of the config file `path`: those of the first block that makes it
-    /// runnable.
+    /// The contexts of the config file `path`: those of every block that makes it
+    /// runnable, in the order of the blocks.
     pub fn file_contexts(
         &self,
         db: &dyn ty_python_semantic::Db,
@@ -256,30 +267,42 @@ impl ProjectFile {
         path: &SystemPath,
     ) -> FileContexts {
         let mut inside = false;
+        let mut contexts: Vec<Context> = Vec::new();
         for block in &self.blocks {
             let found = block.match_file(db, python, self.directory(), path);
-            if !found.contexts.is_empty() {
-                return FileContexts {
-                    status: FileStatus::Runnable,
-                    contexts: found.contexts,
-                    errors: Vec::new(),
-                };
-            }
             inside |= found.inside;
+            for context in found.contexts {
+                if !contexts.contains(&context) {
+                    contexts.push(context);
+                }
+            }
         }
+        let status = if !contexts.is_empty() {
+            FileStatus::Runnable
+        } else if inside {
+            FileStatus::Fragment
+        } else {
+            FileStatus::Unknown
+        };
         FileContexts {
-            status: if inside {
-                FileStatus::Fragment
-            } else {
-                FileStatus::Unknown
-            },
-            contexts: Vec::new(),
+            status,
+            contexts,
             errors: Vec::new(),
         }
     }
 }
 
 impl ContextBlock {
+    /// Whether an `exclude` glob matches `path` or one of its directories. A relative
+    /// glob starts at `directory`.
+    fn excludes(&self, directory: &SystemPath, path: &SystemPath) -> bool {
+        self.exclude.iter().any(|pattern| {
+            let pattern = normalize(&SystemPath::absolute(pattern, directory));
+            path.ancestors()
+                .any(|candidate| matches_absolute(&pattern, candidate))
+        })
+    }
+
     fn match_file(
         &self,
         db: &dyn ty_python_semantic::Db,
@@ -287,6 +310,9 @@ impl ContextBlock {
         directory: &SystemPath,
         path: &SystemPath,
     ) -> BlockMatch {
+        if self.excludes(directory, path) {
+            return BlockMatch::default();
+        }
         let main = match &self.main {
             Some(main) => match project_main(db, python, main) {
                 Some(main) => Some(main),
@@ -1057,21 +1083,59 @@ overrides = [[], ["predictor=baseline"]]
     }
 
     #[test]
-    fn the_first_block_that_matches_wins() {
+    fn every_block_that_matches_adds_its_contexts() {
         let fixture = Fixture::new();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres,sqlite\"]\n",
+            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres,sqlite\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n",
+        );
+
+        // The third block repeats the first, so its context is not added again.
+        assert_eq!(
+            contexts(&fixture, "conf/train.yaml").1,
+            [
+                "train | conf | db=mysql",
+                "train | conf | db=postgres",
+                "train | conf | db=sqlite"
+            ]
+        );
+        // A comma list is one context per choice.
+        assert_eq!(
+            contexts(&fixture, "conf/eval.yaml").1,
+            ["eval | conf | db=postgres", "eval | conf | db=sqlite"]
+        );
+    }
+
+    /// `exclude` takes files out of a block: a specific block then acts as an exception
+    /// to a broad one. A glob that matches a directory excludes the files under it.
+    #[test]
+    fn exclude_takes_files_out_of_a_block() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres\"]\nexclude = \"conf/train.yaml\"\n\n[[context]]\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\"]\nexclude = [\"extra/experiment/old\", \"**/draft_*.yaml\"]\n",
         );
 
         assert_eq!(
             contexts(&fixture, "conf/train.yaml").1,
             ["train | conf | db=mysql"]
         );
-        // A comma list is one context per choice.
         assert_eq!(
             contexts(&fixture, "conf/eval.yaml").1,
-            ["eval | conf | db=postgres", "eval | conf | db=sqlite"]
+            ["eval | conf | db=postgres"]
+        );
+        assert_eq!(
+            contexts(&fixture, "extra/experiment/a.yaml").1,
+            ["- | extra | +experiment=a"]
+        );
+        // An excluded file is not a fragment of the block either.
+        assert_eq!(
+            contexts(&fixture, "extra/experiment/old/b.yaml"),
+            (FileStatus::Unknown, Vec::new())
+        );
+        assert_eq!(
+            contexts(&fixture, "extra/experiment/draft_c.yaml"),
+            (FileStatus::Unknown, Vec::new())
         );
     }
 

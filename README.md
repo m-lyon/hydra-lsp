@@ -92,10 +92,6 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 | `--ignore <RULE>` | Turn a rule off; may be repeated or comma-separated. `--disable-rule` is an alias |
 | `--default-convert <MODE>` | `_convert_` for nodes that set none: none (default), partial, all, object |
 | `--default-recursive <BOOL>` | `_recursive_` for nodes that set none (default: true) |
-| `-cp, --config-path <PATH>` | The directory or `pkg://` package of the primary config, as in Hydra |
-| `-cn, --config-name <NAME>` | The primary config, as in Hydra |
-| `-cd, --config-dir <DIR>` | An extra config search path directory, as in Hydra |
-| `--main <MODULE:FUNCTION>` | Read the config path and name from the `@hydra.main` decorator of this function |
 
 When `--workspace` is omitted, `hydrust` resolves Python modules against the current directory.
 
@@ -103,26 +99,39 @@ When `--workspace` is omitted, `hydrust` resolves Python modules against the cur
 
 Hydra constructs the parameters passed to a Python function from a primary config, a config search path, and overrides. We call this the **runtime context** of a Hydra launch. This runtime context can be made available to `hydrust`, so that it can check a config file as if it were run in that context, not just in isolation.
 
-There are three ways to provide runtime contexts to `hydrust`, in order of precedence:
+There are three ways to provide runtime contexts to `hydrust`:
 
-**Flags on `hydrust check`**, using Hydra's CLI arguments
+- **`hydrust check call`**, with Hydra's command line arguments.
+- **`run` directives** in the header comments of a `yaml` file.
+- **A project file**: `hydrust.toml` or `[tool.hydrust]` in `pyproject.toml`.
+
+**The three ways are independent.** `hydrust check call` is used in isolation, whilst the run directives and project files are collected when checking a file or directory. If multiple runtime contexts are provided, e.g. through providing both project files and run directives, `hydrust` checks the config in each context.
+
+**`hydrust check call`**, with Hydra's command line arguments. It checks the primary config of one launch.
 
 ```bash
 # Check the primary config of a launch
-hydrust check -cp conf -cn config
+hydrust check call -cp conf -cn config
 
-# The same launch, for a file that an override selects
-hydrust check -cp pkg://my_app.conf -cn config -cd configs +experiment=baseline configs/experiment/baseline.yaml
+# The same launch, with an extra config directory and overrides
+hydrust check call -cp pkg://my_app.conf -cn config -cd configs +experiment=baseline
 
 # Read the config path and name from @hydra.main
-hydrust check --main my_app.cli:main
+hydrust check call --main my_app.cli:main
 ```
+
+| Option | Description |
+| ------ | ----------- |
+| `-cp, --config-path <PATH>` | Overrides the `config_path` of `@hydra.main`: the directory or `pkg://` package of the primary config. A relative directory is resolved from the current directory |
+| `-cn, --config-name <NAME>` | Overrides the `config_name` of `@hydra.main`: the primary config |
+| `-cd, --config-dir <DIR>` | Adds an additional config directory to the config search path. A relative directory is resolved from the current directory |
+| `--main <MODULE:FUNCTION>` | Read the config path and name from the `@hydra.main` decorator of this function. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra |
 
 **A `run` directive** in the header comments of a `yaml` file.
 
 ```yaml
 # hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc]
-# hydrust: run[predictor=baseline]
+# hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc predictor=baseline]
 ```
 
 Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context.
@@ -149,11 +158,14 @@ overrides = [[], ["predictor=baseline"]]
 
 | Key | Meaning |
 | --- | ------- |
-| `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals. |
-| `config-path` | The directory or `pkg://` package of the primary config (`-cp`). |
-| `config-name` | The primary config (`-cn`). Can be one name or a list. A name can be a glob and can contain `..`. |
-| `config-dir` | An extra search path directory (`-cd`). It can be a glob; `**` matches any number of directories. |
+| `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra. |
+| `config-path` | Overrides the `config_path` of `main` (`-cp`): the directory or `pkg://` package of the primary config. A relative directory is resolved from the directory of the project file. |
+| `config-name` | Overrides the `config_name` of `main` (`-cn`): the primary config. Can be one name or a list. A name can be a glob and can contain `..`. |
+| `config-dir` | Adds an additional config directory to the config search path (`-cd`). A relative directory is resolved from the directory of the project file. It can be a glob; `**` matches any number of directories. |
 | `overrides` | The overrides of the launch. A comma separated list, such as `db=mysql,postgres`, provides one runtime context per element. |
+| `exclude` | Files and directories the block does not apply to. One glob or a list, resolved from the directory of the project file; `**` matches any number of directories. A glob that matches a directory excludes every file under it. |
+
+Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
 
 #### Continuous integration
 

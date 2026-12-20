@@ -1,11 +1,11 @@
 //! A Hydra launch as it is written on a command line: `-cp`, `-cn`, `-cd`, `--main` and
-//! overrides. The `run` directive and `hydrust check` both read it with [`Launch::parse`].
+//! overrides. The `run` directive and `hydrust check call` both read it with [`Launch::parse`].
 
 use std::fmt;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
-use super::glob::{normalize, relative_from};
+use super::glob::normalize;
 use super::main_decorator::{HydraMainError, hydra_main};
 use super::overrides::{Override, OverrideError, expand_sweeps};
 use super::{CONFIG_EXTENSION, Context, FileContexts};
@@ -30,11 +30,12 @@ enum Flag {
 /// The arguments of one launch, as written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Launch {
-    /// `-cp`: the directory or `pkg://` package of the primary config.
+    /// `-cp`: the directory or `pkg://` package of the primary config. Overrides the
+    /// `config_path` of `--main`.
     pub config_path: Option<String>,
-    /// `-cn`: the primary config.
+    /// `-cn`: the primary config. Overrides the `config_name` of `--main`.
     pub config_name: Option<String>,
-    /// `-cd`: an extra search path directory.
+    /// `-cd`: an additional config directory, added to the config search path.
     pub config_dir: Option<String>,
     /// `--main`: `module:function`, whose `@hydra.main` decorator gives the defaults of
     /// `-cp` and `-cn`.
@@ -80,7 +81,7 @@ impl From<HydraMainError> for LaunchError {
     }
 }
 
-/// Whether a positional argument of `hydrust check` is an override and not a path.
+/// Whether a positional argument of `hydrust check call` is an override and not a path.
 pub fn is_override_argument(argument: &str) -> bool {
     argument.contains('=') || argument.starts_with(['+', '~'])
 }
@@ -183,14 +184,12 @@ impl Launch {
     /// comma lists.
     ///
     /// A relative directory starts at `base`. Where `-cp` or `-cn` is not given, the
-    /// `@hydra.main` decorator of `--main` supplies it. Where that does not either, `file`
-    /// does: its directory is the config path and the file is the primary config.
+    /// `@hydra.main` decorator of `--main` supplies it. As in Hydra, nothing else does.
     pub fn contexts(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         base: &SystemPath,
-        file: Option<&SystemPath>,
     ) -> Result<Vec<Context>, LaunchError> {
         let main = match &self.main {
             Some(main) => Some(hydra_main(db, python, main)?),
@@ -198,27 +197,14 @@ impl Launch {
         };
         let primary_root = match (&self.config_path, &main) {
             (Some(config_path), _) => Some(search_path_root(config_path, base)),
-            (None, Some(main)) if main.config_path.is_some() => main.config_root(),
-            _ => file
-                .and_then(SystemPath::parent)
-                .map(|directory| SearchPathRoot::Directory(directory.to_path_buf())),
-        };
-        let config_name = self
-            .config_name
-            .clone()
-            .or_else(|| main.as_ref().and_then(|main| main.config_name.clone()));
-        let primary = match (config_name, file) {
-            (Some(name), _) => Some(strip_extension(&name).to_string()),
-            (None, Some(file)) => {
-                let directory = primary_root
-                    .as_ref()
-                    .and_then(|root| root_directory(db, python, root, base));
-                directory.map(|directory| {
-                    relative_from(SystemPath::new(strip_extension(file.as_str())), &directory)
-                })
-            }
+            (None, Some(main)) => main.config_root(),
             (None, None) => None,
         };
+        let primary = self
+            .config_name
+            .as_deref()
+            .or_else(|| main.as_ref().and_then(|main| main.config_name.as_deref()))
+            .map(|name| strip_extension(name).to_string());
 
         let mut roots: Vec<SearchPathRoot> = primary_root.into_iter().collect();
         if let Some(config_dir) = &self.config_dir {
@@ -252,7 +238,7 @@ impl Launch {
         path: &SystemPath,
     ) -> FileContexts {
         let contexts: Vec<Context> = self
-            .contexts(db, python, base, Some(path))
+            .contexts(db, python, base)
             .unwrap_or_default()
             .into_iter()
             .filter(|context| {
@@ -371,45 +357,56 @@ mod tests {
     }
 
     #[test]
-    fn the_file_supplies_what_the_launch_leaves_out() {
+    fn only_the_flags_and_main_give_the_config_path_and_name() {
         let fixture = Fixture::new();
+        fixture.write(
+            "app.py",
+            "import hydra\n\n@hydra.main(config_path='conf', config_name='config')\ndef main(cfg): ...\n",
+        );
+        fixture.write(
+            "bare.py",
+            "import hydra\n\n@hydra.main(version_base=None)\ndef main(cfg): ...\n\n@hydra.main()\ndef compat(cfg): ...\n",
+        );
         let db = test_db();
         let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        let file = fixture.path("conf/exp/a.yaml");
-        let base = fixture.path("conf/exp");
-        let contexts = |text: &str| {
-            launch(text)
-                .contexts(&db, python, &base, Some(&file))
-                .unwrap()
-        };
+        let base = fixture.path("exp");
+        let contexts = |text: &str| launch(text).contexts(&db, python, &base).unwrap();
         let directory = |path: &str| SearchPathRoot::Directory(fixture.path(path));
 
-        let own = contexts("");
-        assert_eq!(own.len(), 1);
-        assert_eq!(own[0].primary_config.as_deref(), Some("a"));
-        assert_eq!(own[0].search_path.roots(), [directory("conf/exp")]);
-        assert!(own[0].overrides.is_empty());
+        let empty = contexts("");
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].primary_config, None);
+        assert!(empty[0].search_path.roots().is_empty());
 
         let named = contexts("-cn config");
         assert_eq!(named[0].primary_config.as_deref(), Some("config"));
-        assert_eq!(named[0].search_path.roots(), [directory("conf/exp")]);
+        assert!(named[0].search_path.roots().is_empty());
 
-        let moved = contexts("-cp .. -cd ../../extra");
-        assert_eq!(moved[0].primary_config.as_deref(), Some("exp/a"));
+        let moved = contexts("-cp .. -cd ../extra -cn config.yaml");
+        assert_eq!(moved[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
             moved[0].search_path.roots(),
-            [directory("conf"), directory("extra")]
+            [directory("."), directory("extra")]
         );
 
-        let outside = contexts("-cp ../other");
-        assert_eq!(outside[0].primary_config.as_deref(), Some("../exp/a"));
-
-        let package = contexts("-cp pkg://app.conf -cn config.yaml");
-        assert_eq!(package[0].primary_config.as_deref(), Some("config"));
+        let package = contexts("-cp pkg://app.conf -cn config");
         assert_eq!(
             package[0].search_path.roots(),
             [SearchPathRoot::Package("app.conf".to_string())]
         );
+
+        let from_main = contexts("--main app:main");
+        assert_eq!(from_main[0].primary_config.as_deref(), Some("config"));
+        assert_eq!(from_main[0].search_path.roots(), [directory("conf")]);
+
+        // From `version_base="1.2"`, a decorator with no `config_path` gives no directory.
+        let bare_main = contexts("--main bare:main -cn config");
+        assert_eq!(bare_main[0].primary_config.as_deref(), Some("config"));
+        assert!(bare_main[0].search_path.roots().is_empty());
+
+        // Below 1.2, it gives the directory of the Python file.
+        let compat_main = contexts("--main bare:compat -cn config");
+        assert_eq!(compat_main[0].search_path.roots(), [directory(".")]);
     }
 
     #[test]
@@ -418,7 +415,7 @@ mod tests {
         let db = test_db();
         let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
         let contexts = launch("-cp conf -cn config db=mysql,postgres")
-            .contexts(&db, python, &fixture.path("."), None)
+            .contexts(&db, python, &fixture.path("."))
             .unwrap();
 
         let overrides: Vec<String> = contexts
@@ -429,12 +426,12 @@ mod tests {
     }
 
     #[test]
-    fn no_file_and_no_name_gives_no_primary() {
+    fn no_name_gives_no_primary() {
         let fixture = Fixture::new();
         let db = test_db();
         let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
         let contexts = launch("-cd conf")
-            .contexts(&db, python, &fixture.path("."), None)
+            .contexts(&db, python, &fixture.path("."))
             .unwrap();
         assert_eq!(contexts[0].primary_config, None);
     }

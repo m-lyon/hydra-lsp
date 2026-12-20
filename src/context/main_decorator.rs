@@ -26,6 +26,8 @@ pub struct HydraMain {
     /// As written: a directory relative to `file`, or a `pkg://` package. `None` when the
     /// decorator gives none.
     pub config_path: Option<String>,
+    /// Whether the decorator writes `config_path`, also as `None`.
+    pub config_path_given: bool,
     pub config_name: Option<String>,
     /// Unknown when the argument is not a literal.
     pub version_base: VersionBase,
@@ -33,10 +35,21 @@ pub struct HydraMain {
 
 impl HydraMain {
     /// The search path root of `config_path`. A relative directory starts at the
-    /// directory of the Python file.
+    /// directory of the Python file. Where the decorator does not write `config_path`,
+    /// Hydra below `version_base="1.2"` uses the directory of the Python file, and from
+    /// 1.2 no directory.
     pub fn config_root(&self) -> Option<SearchPathRoot> {
-        let config_path = self.config_path.as_deref()?;
-        Some(search_path_root(config_path, self.file.parent()?))
+        let directory = self.file.parent()?;
+        match (&self.config_path, self.config_path_given, self.version_base) {
+            (Some(config_path), ..) => Some(search_path_root(config_path, directory)),
+            (None, true, _) | (None, false, VersionBase::Current) => None,
+            (None, false, VersionBase::Compat) => {
+                Some(SearchPathRoot::Directory(directory.to_path_buf()))
+            }
+            (None, false, VersionBase::Unknown) => Some(SearchPathRoot::Unsupported(
+                "the default `config_path` of `@hydra.main`".to_string(),
+            )),
+        }
     }
 }
 
@@ -153,17 +166,18 @@ pub fn hydra_main(
             function: function.to_string(),
         })?;
 
+    let written = |name: &'static str, position: usize| -> Option<&Expr> {
+        let Expr::Call(call) = &decorator.expression else {
+            return None;
+        };
+        call.arguments
+            .find_keyword(name)
+            .map(|keyword| &keyword.value)
+            .or_else(|| call.arguments.find_positional(position))
+    };
     let argument =
         |name: &'static str, position: usize| -> Result<Option<String>, HydraMainError> {
-            let Expr::Call(call) = &decorator.expression else {
-                return Ok(None);
-            };
-            let value = call
-                .arguments
-                .find_keyword(name)
-                .map(|keyword| &keyword.value)
-                .or_else(|| call.arguments.find_positional(position));
-            match value {
+            match written(name, position) {
                 None | Some(Expr::NoneLiteral(_)) => Ok(None),
                 Some(Expr::StringLiteral(literal)) => Ok(Some(literal.value.to_str().to_string())),
                 Some(_) => Err(HydraMainError::NotLiteral {
@@ -189,6 +203,7 @@ pub fn hydra_main(
     Ok(HydraMain {
         file: path,
         config_path: argument(CONFIG_PATH, 0)?,
+        config_path_given: written(CONFIG_PATH, 0).is_some(),
         config_name: argument(CONFIG_NAME, 1)?,
         version_base: version_base(&decorator.expression),
     })
@@ -390,6 +405,32 @@ mod tests {
             package.config_root(),
             Some(SearchPathRoot::Package("app.conf".to_string()))
         );
+    }
+
+    /// Below `version_base="1.2"`, a decorator that does not write `config_path` uses
+    /// the directory of the Python file. From 1.2, and for a written `None`, there is no
+    /// directory. An unknown version base gives a root hydrust cannot read.
+    #[test]
+    fn the_default_config_path_follows_the_version_base() {
+        let root = |arguments: &str| {
+            let source = format!("import hydra\n\n@hydra.main({arguments})\ndef main(cfg): ...\n");
+            let main = read(&source, "app.cli:main").unwrap();
+            let directory = main.file.parent().unwrap().to_path_buf();
+            (main.config_root(), directory)
+        };
+        let (compat, directory) = root("config_name='x'");
+        assert_eq!(compat, Some(SearchPathRoot::Directory(directory)));
+        assert!(matches!(
+            root("version_base='1.1'").0,
+            Some(SearchPathRoot::Directory(_))
+        ));
+        assert_eq!(root("version_base='1.2'").0, None);
+        assert_eq!(root("version_base=None").0, None);
+        assert_eq!(root("config_path=None").0, None);
+        assert!(matches!(
+            root("version_base=BASE").0,
+            Some(SearchPathRoot::Unsupported(_))
+        ));
     }
 
     #[test]

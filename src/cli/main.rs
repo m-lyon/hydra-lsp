@@ -1,8 +1,4 @@
-//! The `hydrust` binary: `hydrust check` and `hydrust server`.
-//!
-//! `check` parses Hydra YAML files and outputs diagnostics to help debug
-//! issues with `_target_` resolution and parameter validation. `server` runs
-//! the same analysis as a language server (`backend/server.rs`).
+//! The `hydrust` binary.
 
 mod args;
 mod check;
@@ -21,14 +17,19 @@ use tracing_subscriber::prelude::*;
 
 use hydrust::long_flag;
 
-use crate::args::{Cli, Command, Verbosity, rule_levels};
-use crate::check::run;
+use crate::args::{CheckSubcommand, Cli, Command, Verbosity, launch, rule_levels};
+use crate::check::{Input, run};
 
-/// The command line with Hydra's `-cp`, `-cn` and `-cd` of `hydrust check` in their long
-/// form. clap reads `-cp` as the short flags `-c` and `-p`.
-fn with_long_hydra_flags(arguments: impl Iterator<Item = OsString>) -> Vec<OsString> {
-    let arguments: Vec<OsString> = arguments.collect();
-    if arguments.get(1).and_then(|command| command.to_str()) != Some("check") {
+/// Whether the command line is `hydrust check call`.
+fn is_check_call(arguments: &[OsString]) -> bool {
+    arguments.get(1).is_some_and(|argument| argument == "check")
+        && arguments.get(2).is_some_and(|argument| argument == "call")
+}
+
+/// The command line with Hydra's `-cp`, `-cn` and `-cd` of `hydrust check call` in their
+/// long form. clap reads `-cp` as the short flags `-c` and `-p`.
+fn with_long_hydra_flags(arguments: Vec<OsString>) -> Vec<OsString> {
+    if !is_check_call(&arguments) {
         return arguments;
     }
     let mut options_ended = false;
@@ -44,11 +45,76 @@ fn with_long_hydra_flags(arguments: impl Iterator<Item = OsString>) -> Vec<OsStr
         .collect()
 }
 
+/// The first Hydra launch flag given to `hydrust check` with paths, which belongs to
+/// `hydrust check call`, and whether a `call` comes before it.
+fn launch_flag_of_check(arguments: &[OsString]) -> Option<(String, bool)> {
+    if arguments.get(1).is_none_or(|argument| argument != "check") || is_check_call(arguments) {
+        return None;
+    }
+    let mut call_before = false;
+    for argument in arguments
+        .iter()
+        .skip(2)
+        .take_while(|argument| *argument != "--")
+    {
+        let Some(argument) = argument.to_str() else {
+            continue;
+        };
+        call_before |= argument == "call";
+        let name = argument.split_once('=').map_or(argument, |(name, _)| name);
+        if long_flag(name).is_some()
+            || ["--config-path", "--config-name", "--config-dir", "--main"].contains(&name)
+        {
+            return Some((argument.to_string(), call_before));
+        }
+    }
+    None
+}
+
 fn main() {
-    let matches = Cli::command().get_matches_from(with_long_hydra_flags(std::env::args_os()));
+    let arguments: Vec<OsString> = std::env::args_os().collect();
+    match launch_flag_of_check(&arguments) {
+        Some((_, true)) => {
+            eprintln!(
+                "{}: write the options of `hydrust check call` after `call`, such as \
+                 `hydrust check call -cp conf -cn config -w .`",
+                "Error".red().bold()
+            );
+            process::exit(2);
+        }
+        Some((flag, false)) => {
+            eprintln!(
+                "{}: `hydrust check` does not take `{flag}`. To check the primary config of a \
+                 Hydra launch, use `hydrust check call`. To check files in a launch, use a `run` \
+                 directive or a project file",
+                "Error".red().bold()
+            );
+            process::exit(2);
+        }
+        None => {}
+    }
+    let matches = Cli::command().get_matches_from(with_long_hydra_flags(arguments));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let args = match &cli.command {
-        Command::Check(args) => args,
+    let (args, input, option_matches) = match &cli.command {
+        Command::Check(check) => {
+            let check_matches = matches
+                .subcommand_matches("check")
+                .expect("parsed as the check subcommand");
+            match &check.call {
+                None => (
+                    &check.options,
+                    Ok(Input::Paths(check.paths.clone())),
+                    check_matches,
+                ),
+                Some(CheckSubcommand::Call(call)) => (
+                    &call.options,
+                    launch(call).map(Input::Launch),
+                    check_matches
+                        .subcommand_matches("call")
+                        .expect("parsed as the call subcommand"),
+                ),
+            }
+        }
         Command::Server(server) => {
             if !server.ignored.is_empty() {
                 // stderr, never stdout: stdout is the LSP transport.
@@ -79,15 +145,12 @@ fn main() {
         .init();
 
     info!("hydrust starting");
-    debug!("Arguments: {:?}", args);
+    debug!("Arguments: {:?}", cli.command);
 
-    let check_matches = matches
-        .subcommand_matches("check")
-        .expect("parsed as the check subcommand");
-    let rule_levels = rule_levels(check_matches);
+    let rule_levels = rule_levels(option_matches);
 
     // Run the main logic and handle errors
-    match run(args, &rule_levels) {
+    match input.and_then(|input| run(args, &input, &rule_levels)) {
         Ok(exit_code) => process::exit(exit_code),
         Err(e) => {
             error!("Fatal error: {}", e);

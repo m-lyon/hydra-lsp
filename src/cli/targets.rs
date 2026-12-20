@@ -9,7 +9,7 @@ use tracing::warn;
 
 use hydrust::is_yaml_path;
 
-use crate::args::CheckCommand;
+use crate::args::CheckOptions;
 
 /// A file selected for checking, plus whether it was explicitly selected, or
 /// discovered by walking a directory.
@@ -189,7 +189,7 @@ pub(crate) fn display_path(path: &Path, bases: &[PathBuf]) -> String {
 
 /// Pick the root used for Python module resolution: `--workspace` if given,
 /// otherwise the current directory.
-pub(crate) fn resolve_workspace_root(args: &CheckCommand) -> anyhow::Result<PathBuf> {
+pub(crate) fn resolve_workspace_root(args: &CheckOptions) -> anyhow::Result<PathBuf> {
     if let Some(ref ws) = args.workspace {
         return ws
             .canonicalize()

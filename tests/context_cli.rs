@@ -1,5 +1,6 @@
-//! End-to-end tests for the contexts of `hydrust check`: the Hydra flags, the project
-//! file, the `run` directive and the `unresolved-default` rule they make possible.
+//! End-to-end tests for contexts: the Hydra flags of `hydrust check call`, the project file and
+//! the `run` directive of `hydrust check`, and the `unresolved-default` rule they make
+//! possible.
 
 use std::fs;
 use std::path::Path;
@@ -33,14 +34,18 @@ impl CheckOutput {
 }
 
 fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
-    check_at_verbosity(dir, args, "error")
+    run_in(dir, &["check"], args)
 }
 
-fn check_at_verbosity(dir: &Path, args: &[&str], verbosity: &str) -> CheckOutput {
+fn call_in(dir: &Path, args: &[&str]) -> CheckOutput {
+    run_in(dir, &["check", "call"], args)
+}
+
+fn run_in(dir: &Path, subcommand: &[&str], args: &[&str]) -> CheckOutput {
     let output = Command::new(HYDRUST)
-        .arg("check")
+        .args(subcommand)
         .args(args)
-        .args(["--verbosity", verbosity, "--output-format", "compact"])
+        .args(["--verbosity", "error", "--output-format", "compact"])
         .current_dir(dir)
         .output()
         .unwrap();
@@ -101,7 +106,7 @@ fn test_flags_alone_check_the_primary_config() {
         ["--config-path", "conf", "--config-name", "config"],
         ["--config-path=conf", "--config-name=config.yaml", "-w", "."],
     ] {
-        let result = check_in(dir.path(), &args);
+        let result = call_in(dir.path(), &args);
         assert_eq!(result.code, 0, "got: {}", result.stderr);
         assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{args:?}");
     }
@@ -120,22 +125,17 @@ fn test_a_symlinked_search_root_holds_the_target() {
 
     let absolute = format!("{}/conf", link.display());
     for root in [absolute.as_str(), "conf_link"] {
-        let result = check_in(
-            dir.path(),
-            &["-cp", root, "-cn", "config", "conf/config.yaml"],
-        );
+        let result = call_in(dir.path(), &["-cp", root, "-cn", "config"]);
         assert_eq!(result.code, 0, "got: {}", result.stderr);
         assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{root}");
     }
 }
 
 #[test]
-fn test_arguments_split_into_paths_and_overrides() {
+fn test_cli_takes_overrides_and_no_paths() {
     let dir = workspace();
 
-    // `+experiment=baseline` and `db=mysql` are overrides; the file is a path. The
-    // file is on the search path through `-cd`, so its entry resolves against `conf`.
-    let result = check_in(
+    let result = call_in(
         dir.path(),
         &[
             "-cp",
@@ -145,75 +145,103 @@ fn test_arguments_split_into_paths_and_overrides() {
             "-cd",
             "extra",
             "+experiment=baseline",
-            "extra/experiment/baseline.yaml",
             "db=mysql",
         ],
     );
-
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), [UNRESOLVED_SQLITE]);
-}
-
-#[test]
-fn test_a_path_with_no_flags_and_an_override_is_its_own_primary() {
-    let dir = workspace();
-
-    let result = check_in(dir.path(), &["conf/config.yaml", "~db"]);
-
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
+
+    let result = call_in(
+        dir.path(),
+        &["-cp", "conf", "-cn", "config", "conf/config.yaml"],
+    );
+    assert_eq!(result.code, 2);
+    assert!(
+        result
+            .stderr
+            .contains("`conf/config.yaml` is not an override"),
+        "got: {}",
+        result.stderr
+    );
+    assert_eq!(result.stdout, "");
 }
 
+/// `call` is a subcommand of `check`, so a directory named `call` is written `./call`.
+/// `help` is not a subcommand: it is a path.
 #[test]
-fn test_a_path_off_the_search_path_is_checked_alone() {
+fn test_a_directory_named_call_is_written_with_a_dot() {
     let dir = workspace();
-    write(dir.path(), "other/config.yaml", PRIMARY);
+    write(dir.path(), "call/config.yaml", "_target_: builtins.dict\n");
 
-    // `other` is not a root of the launch, so the file keeps the single-file check.
-    let result = check_in(
-        dir.path(),
-        &["-cp", "conf", "-cn", "config", "other/config.yaml"],
-    );
-
+    let result = check_in(dir.path(), &["./call"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), Vec::<&str>::new());
     assert!(
         result.stdout.contains("across 1 file(s)"),
         "got: {}",
         result.stdout
     );
-}
 
-/// A walked file that is skipped as not Hydra gets no warning about the search path.
-/// A checked file off the search path still gets it.
-#[test]
-fn test_only_a_checked_file_is_warned_off_the_search_path() {
-    let dir = workspace();
-    write(dir.path(), "mkdocs.yml", "site_name: docs\n");
-    write(dir.path(), "other/config.yaml", PRIMARY);
+    // An option before `call` makes `call` look like a path.
+    let result = check_in(
+        dir.path(),
+        &["-w", ".", "call", "-cp", "conf", "-cn", "config"],
+    );
+    assert_eq!(result.code, 2);
+    assert!(
+        result.stderr.contains("after `call`"),
+        "got: {}",
+        result.stderr
+    );
 
-    let result = check_at_verbosity(dir.path(), &["-cp", "conf", "-cn", "config", "."], "warn");
-
+    // After a path, `call` is a path too.
+    let result = check_in(dir.path(), &["conf/config.yaml", "call"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    let warned = |file: &str| {
-        result
-            .stderr
-            .lines()
-            .any(|line| line.contains(file) && line.contains("is not on the config search path"))
-    };
-    assert!(!warned("mkdocs.yml"), "got: {}", result.stderr);
-    assert!(warned("other"), "got: {}", result.stderr);
+    assert!(
+        result.stdout.contains("across 2 file(s)"),
+        "got: {}",
+        result.stdout
+    );
+
+    let result = check_in(dir.path(), &["help"]);
+    assert_eq!(result.code, 2);
+    assert!(
+        result.stderr.contains("Path not found: help"),
+        "got: {}",
+        result.stderr
+    );
 }
 
-/// A launch that names no primary config does not make every walked file its own
-/// primary: a walked file that is not Hydra text is still skipped.
+/// `check` takes no Hydra flags and no overrides: those belong to `check call`.
 #[test]
-fn test_a_launch_without_a_primary_skips_walked_files_that_are_not_hydra() {
+fn test_check_takes_only_paths() {
     let dir = workspace();
     write(dir.path(), "broken.yaml", "a: [\n");
 
-    let result = check_in(dir.path(), &["-cp", "conf", "."]);
+    for args in [
+        &["-cn", "config", "."][..],
+        &["--config-path=conf", "."],
+        &[".", "--main", "app.cli:main"],
+    ] {
+        let result = check_in(dir.path(), args);
+        assert_eq!(result.code, 2, "{args:?}");
+        assert!(
+            result.stderr.contains("use `hydrust check call`"),
+            "got: {}",
+            result.stderr
+        );
+        assert_eq!(result.stdout, "", "{args:?}");
+    }
 
+    let result = check_in(dir.path(), &["conf/config.yaml", "~db"]);
+    assert_eq!(result.code, 2);
+    assert!(
+        result.stderr.contains("Path not found: ~db"),
+        "got: {}",
+        result.stderr
+    );
+
+    // A walked file that is not Hydra text is skipped, so it cannot fail to parse.
+    let result = check_in(dir.path(), &["."]);
     assert_eq!(result.code, 0, "got: {}{}", result.stdout, result.stderr);
     assert!(
         !result.stdout.contains("broken.yaml"),
@@ -226,7 +254,7 @@ fn test_a_launch_without_a_primary_skips_walked_files_that_are_not_hydra() {
 fn test_a_bad_override_is_a_usage_error() {
     let dir = workspace();
 
-    let result = check_in(dir.path(), &["conf/config.yaml", "+db"]);
+    let result = call_in(dir.path(), &["-cp", "conf", "-cn", "config", "+db"]);
 
     assert_eq!(result.code, 2);
     assert!(
@@ -243,10 +271,23 @@ fn test_no_path_and_no_primary_is_a_usage_error() {
     let dir = workspace();
 
     for args in [&["db=mysql"][..], &["-cd", "extra"], &[]] {
-        let result = check_in(dir.path(), args);
+        let result = call_in(dir.path(), args);
         assert_eq!(result.code, 2, "{args:?}");
     }
-    let result = check_in(dir.path(), &["-cp", "conf", "-cn", "train"]);
+    assert_eq!(check_in(dir.path(), &[]).code, 2);
+
+    // With no config path, the search path is empty, as in Hydra.
+    let result = call_in(dir.path(), &["-cn", "config"]);
+    assert_eq!(result.code, 2);
+    assert!(
+        result
+            .stderr
+            .contains("Could not find the primary config `config`"),
+        "got: {}",
+        result.stderr
+    );
+
+    let result = call_in(dir.path(), &["-cp", "conf", "-cn", "train"]);
     assert_eq!(result.code, 2);
     assert!(
         result
@@ -262,7 +303,7 @@ fn test_short_flags_do_not_clash() {
     let dir = workspace();
 
     // `-p` and `-w` keep their meaning beside `-cp`.
-    let result = check_in(
+    let result = call_in(
         dir.path(),
         &["-cp", "conf", "-cn", "config", "-w", ".", "-p", "python3"],
     );
@@ -275,13 +316,13 @@ fn test_short_flags_do_not_clash() {
 fn test_main_supplies_the_config_path_and_name() {
     let dir = workspace();
 
-    let result = check_in(dir.path(), &["--main", "app.cli:main"]);
+    let result = call_in(dir.path(), &["--main", "app.cli:main"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
 
     // An explicit flag wins over the decorator.
     write(dir.path(), "conf/train.yaml", "defaults:\n  - db: mysql\n");
-    let result = check_in(dir.path(), &["--main", "app.cli:main", "-cn", "train"]);
+    let result = call_in(dir.path(), &["--main", "app.cli:main", "-cn", "train"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), Vec::<&str>::new());
 }
@@ -309,7 +350,7 @@ fn test_main_that_cannot_be_read_is_a_usage_error() {
             "`config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
         ),
     ] {
-        let result = check_in(dir.path(), &["--main", main, "conf/config.yaml"]);
+        let result = call_in(dir.path(), &["--main", main]);
         assert_eq!(result.code, 2, "{main}");
         assert!(result.stderr.contains(message), "got: {}", result.stderr);
         assert_eq!(result.stdout, "", "{main}");
@@ -513,31 +554,37 @@ fn test_a_tool_table_is_reported_in_hydrust_toml_only() {
     assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
 }
 
+/// The project file and the `run` directive do not combine: each gives contexts of its
+/// own, and the file is checked in all of them.
 #[test]
-fn test_flags_win_over_the_header_and_the_project_file() {
+fn test_run_directive_adds_a_context_to_the_project_file() {
     let dir = workspace();
-    // Both would make `db: oracle` unresolved against `conf`.
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\nconfig-dir = \"other\"\n",
     );
+    write(dir.path(), "other/db/oracle.yaml", "");
+
+    // `other` holds `db/oracle` for the project context.
+    let project_only = check_in(dir.path(), &["conf/config.yaml"]);
+    assert_eq!(project_only.code, 0, "got: {}", project_only.stderr);
+    assert_eq!(project_only.lines(), Vec::<&str>::new());
+
+    // The directive does not take `config-dir` from the project file.
     write(
         dir.path(),
         "conf/config.yaml",
-        &format!("# hydrust: run[]\n{PRIMARY}"),
+        &format!("# hydrust: run[-cp . -cn config]\n{PRIMARY}"),
     );
-    write(dir.path(), "other/config.yaml", "");
-    write(dir.path(), "other/db/oracle.yaml", "");
-    write(dir.path(), "other/db/mysql.yaml", "");
-
-    let declared = check_in(dir.path(), &["conf/config.yaml"]);
-    assert_eq!(declared.lines().len(), 1, "got: {}", declared.stdout);
-
-    // The flags make `other` a root too, where the option exists.
-    let explicit = check_in(dir.path(), &["conf/config.yaml", "-cd", "other"]);
-    assert_eq!(explicit.code, 0, "got: {}", explicit.stderr);
-    assert_eq!(explicit.lines(), Vec::<&str>::new());
+    let both = check_in(dir.path(), &["conf/config.yaml"]);
+    assert_eq!(both.code, 0, "got: {}", both.stderr);
+    assert_eq!(
+        both.lines(),
+        [
+            "conf/config.yaml:4:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option"
+        ]
+    );
 }
 
 #[test]
@@ -592,13 +639,13 @@ fn test_unresolved_default_can_be_suppressed() {
     let flags = ["-cp", "conf", "-cn", "config"];
     let lines = |extra: &[&str]| {
         let args: Vec<&str> = flags.iter().chain(extra).copied().collect();
-        let result = check_in(dir.path(), &args);
+        let result = call_in(dir.path(), &args);
         result.lines().len()
     };
     assert_eq!(lines(&[]), 1);
     assert_eq!(lines(&["--ignore", "unresolved-default"]), 0);
 
-    let escalated = check_in(
+    let escalated = call_in(
         dir.path(),
         &[
             "-cp",
@@ -623,7 +670,7 @@ fn test_unresolved_default_can_be_suppressed() {
         "conf/config.yaml",
         "defaults:\n  - db: mysql\n  - db: oracle  # hydrust: ignore[unresolved-default]\n  - db: sqlite\n",
     );
-    let inline = check_in(dir.path(), &flags);
+    let inline = call_in(dir.path(), &flags);
     assert_eq!(
         inline.lines(),
         [
@@ -651,12 +698,12 @@ fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
     let dir = yml_workspace();
 
     // With no `@hydra.main`, a `.yml` name is accepted.
-    let result = check_in(dir.path(), &["-cp", "conf", "-cn", "yml"]);
+    let result = call_in(dir.path(), &["-cp", "conf", "-cn", "yml"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), Vec::<&str>::new());
 
     // The decorator of `app.cli:main` has `version_base=None`.
-    let result = check_in(dir.path(), &["--main", "app.cli:main", "-cn", "yml"]);
+    let result = call_in(dir.path(), &["--main", "app.cli:main", "-cn", "yml"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_YML]);
 
@@ -666,7 +713,7 @@ fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
         "app/compat.py",
         "import hydra\n\n\n@hydra.main(config_path=\"../conf\", config_name=\"yml\")\ndef main(cfg):\n    pass\n",
     );
-    let result = check_in(dir.path(), &["--main", "app.compat:main"]);
+    let result = call_in(dir.path(), &["--main", "app.compat:main"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), Vec::<&str>::new());
 }

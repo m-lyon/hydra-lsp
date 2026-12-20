@@ -1,7 +1,6 @@
 //! The command line of `hydrust`: the clap definitions, and their translation into
 //! the library's launch and rule severities.
 
-use std::fmt;
 use std::path::PathBuf;
 
 use clap::{ArgMatches, Args, Parser, Subcommand, ValueEnum};
@@ -21,7 +20,7 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 pub(crate) enum Command {
     /// Check Hydra YAML configuration files for diagnostics.
     Check(Box<CheckCommand>),
@@ -34,7 +33,7 @@ pub(crate) enum Command {
 ///
 /// Takes no options of its own. `ignored` is a catch-all to prevent provided arguments
 /// from erroring out.
-#[derive(Args)]
+#[derive(Args, Debug)]
 pub(crate) struct ServerCommand {
     #[arg(
         trailing_var_arg = true,
@@ -45,30 +44,56 @@ pub(crate) struct ServerCommand {
     pub(crate) ignored: Vec<String>,
 }
 
-#[derive(Args)]
+/// `hydrust check`: files and directories, in the contexts of their `run` directives
+/// and the project file. `hydrust check call` checks one launch instead.
+#[derive(Args, Debug)]
+#[command(
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true,
+    disable_help_subcommand = true
+)]
 pub(crate) struct CheckCommand {
-    /// Files or directories to check, and Hydra overrides. Directories are
-    /// searched recursively for `.yaml` and `.yml` files, following symlinks,
-    /// honouring `.gitignore` and `.ignore` files and skipping hidden files and
-    /// directories. An argument that contains `=`, or starts with `+` or `~`, is
-    /// an override of the launch, such as `+experiment=baseline`. With no path,
-    /// the primary config of the launch is checked.
-    #[arg(
-        required_unless_present_any = ["config_path", "config_name", "config_dir", "main"],
-        value_name = "PATH|OVERRIDE"
-    )]
-    pub(crate) arguments: Vec<String>,
+    #[command(subcommand)]
+    pub(crate) call: Option<CheckSubcommand>,
 
-    /// The directory or `pkg://` package of the primary config, as Hydra's `-cp`
-    /// (also written `-cp`). A relative directory starts at the current directory.
+    /// Files or directories to check. Directories are searched recursively for
+    /// `.yaml` and `.yml` files, following symlinks, honouring `.gitignore` and
+    /// `.ignore` files and skipping hidden files and directories.
+    #[arg(required = true, value_name = "PATH")]
+    pub(crate) paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    pub(crate) options: CheckOptions,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum CheckSubcommand {
+    /// Check the primary config of a Hydra launch, given with Hydra's command line flags.
+    Call(Box<CallCommand>),
+}
+
+/// `hydrust check call`: the primary config of one Hydra launch, as Hydra's command line
+/// gives it.
+#[derive(Args, Debug)]
+pub(crate) struct CallCommand {
+    /// Hydra overrides of the launch, such as `db=mysql` or `+experiment=baseline`
+    #[arg(value_name = "OVERRIDE")]
+    pub(crate) overrides: Vec<String>,
+
+    /// Overrides the `config_path` of `@hydra.main`: the directory or `pkg://`
+    /// package of the primary config, as Hydra's `-cp` (also written `-cp`). A
+    /// relative directory is resolved from the current directory.
     #[arg(long, value_name = "PATH", help_heading = "Hydra launch")]
     pub(crate) config_path: Option<String>,
 
-    /// The primary config, as Hydra's `-cn` (also written `-cn`)
+    /// Overrides the `config_name` of `@hydra.main`: the primary config, as Hydra's
+    /// `-cn` (also written `-cn`)
     #[arg(long, value_name = "NAME", help_heading = "Hydra launch")]
     pub(crate) config_name: Option<String>,
 
-    /// An extra config search path directory, as Hydra's `-cd` (also written `-cd`)
+    /// Adds an additional config directory to the config search path, as Hydra's
+    /// `-cd` (also written `-cd`). A relative directory is resolved from the current
+    /// directory.
     #[arg(long, value_name = "DIR", help_heading = "Hydra launch")]
     pub(crate) config_dir: Option<String>,
 
@@ -77,6 +102,13 @@ pub(crate) struct CheckCommand {
     #[arg(long, value_name = "MODULE:FUNCTION", help_heading = "Hydra launch")]
     pub(crate) main: Option<String>,
 
+    #[command(flatten)]
+    pub(crate) options: CheckOptions,
+}
+
+/// The options that `hydrust check` and `hydrust check call` share.
+#[derive(Args, Debug)]
+pub(crate) struct CheckOptions {
     /// Working directory for resolving Python modules (defaults to current directory)
     #[arg(short, long)]
     pub(crate) workspace: Option<PathBuf>,
@@ -148,42 +180,6 @@ pub(crate) struct CheckCommand {
     pub(crate) recursive: bool,
 }
 
-struct OptionalPath<'a>(Option<&'a PathBuf>);
-
-impl fmt::Debug for OptionalPath<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Some(p) => write!(f, "\"{}\"", p.display()),
-            None => write!(f, "None"),
-        }
-    }
-}
-
-impl fmt::Debug for CheckCommand {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CheckCommand")
-            .field("arguments", &self.arguments)
-            .field("config_path", &self.config_path)
-            .field("config_name", &self.config_name)
-            .field("config_dir", &self.config_dir)
-            .field("main", &self.main)
-            .field("workspace", &OptionalPath(self.workspace.as_ref()))
-            .field("python", &OptionalPath(self.python.as_ref()))
-            .field("verbosity", &self.verbosity)
-            .field("format", &self.format)
-            .field("trace_resolution", &self.trace_resolution)
-            .field("error", &self.error)
-            .field("warn", &self.warn)
-            .field("info", &self.info)
-            .field("hint", &self.hint)
-            .field("ignore", &self.ignore)
-            .field("disable_rules", &self.disable_rules)
-            .field("convert", &self.convert)
-            .field("recursive", &self.recursive)
-            .finish()
-    }
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Verbosity {
     /// Only show errors
@@ -222,9 +218,8 @@ pub(crate) enum OutputFormat {
     Github,
 }
 
-/// The Hydra launch that the flags and overrides of the command line state, and the
-/// paths to check.
-pub(crate) fn launch_and_paths(args: &CheckCommand) -> anyhow::Result<(Launch, Vec<PathBuf>)> {
+/// The Hydra launch that the flags and overrides of `hydrust check call` state.
+pub(crate) fn launch(args: &CallCommand) -> anyhow::Result<Launch> {
     let mut launch_arguments: Vec<String> = Vec::new();
     let flags = [
         ("--config-path", &args.config_path),
@@ -242,16 +237,16 @@ pub(crate) fn launch_and_paths(args: &CheckCommand) -> anyhow::Result<(Launch, V
             launch_arguments.push(value);
         }
     }
-    let mut paths = Vec::new();
-    for argument in &args.arguments {
-        if is_override_argument(argument) {
-            launch_arguments.push(argument.clone());
-        } else {
-            paths.push(PathBuf::from(argument));
+    for argument in &args.overrides {
+        if !is_override_argument(argument) {
+            anyhow::bail!(
+                "`{argument}` is not an override: `hydrust check call` checks the primary config of \
+                 the launch and takes no paths. To check files, give them to `hydrust check`"
+            );
         }
+        launch_arguments.push(argument.clone());
     }
-    let launch = Launch::parse(&launch_arguments).map_err(|error| anyhow::anyhow!("{error}"))?;
-    Ok((launch, paths))
+    Launch::parse(&launch_arguments).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 /// The text of a `-cp` or `-cd` flag, with a directory that exists made canonical.

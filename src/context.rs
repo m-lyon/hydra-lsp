@@ -1,6 +1,6 @@
 //! The context a config runs in. A context is one Hydra launch: a primary config, a search
 //! path and overrides. The project file, the `run` header directive and the flags of
-//! `hydrust check` define the contexts.
+//! `hydrust check call` define the contexts.
 
 mod glob;
 mod launch;
@@ -138,7 +138,7 @@ impl FileContexts {
         }
     }
 
-    /// Make a runnable file from the contexts that the flags of `hydrust check` give.
+    /// Make a runnable file from the contexts that the flags of `hydrust check call` give.
     pub fn explicit(contexts: Vec<Context>) -> Self {
         Self {
             status: FileStatus::Runnable,
@@ -152,7 +152,8 @@ impl FileContexts {
     }
 }
 
-/// Find the contexts that the config file `path` runs in, and its status.
+/// Find the contexts that the config file `path` runs in, and its status: those of the
+/// project file and those of the `run` directives of the file, together.
 pub fn file_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -161,33 +162,30 @@ pub fn file_contexts(
     path: &SystemPath,
     run_directives: &[RunDirective],
 ) -> FileContexts {
-    if run_directives.is_empty() {
-        return match project {
-            Some(project) => project.file_contexts(db, python, path),
-            None => FileContexts::unknown(),
-        };
-    }
-    let mut contexts = Vec::new();
-    let mut errors = Vec::new();
+    let mut found = match project {
+        Some(project) => project.file_contexts(db, python, path),
+        None => FileContexts::unknown(),
+    };
     let directory = path.parent().unwrap_or(path);
     for directive in run_directives {
         match directive_contexts(db, python, open, directory, path, &directive.text) {
-            Ok(found) => contexts.extend(found),
-            Err(message) => errors.push(DirectiveError {
+            Ok(contexts) => {
+                for context in contexts {
+                    if !found.contexts.contains(&context) {
+                        found.contexts.push(context);
+                    }
+                }
+            }
+            Err(message) => found.errors.push(DirectiveError {
                 range: directive.range,
                 message,
             }),
         }
     }
-    FileContexts {
-        status: if contexts.is_empty() {
-            FileStatus::Unknown
-        } else {
-            FileStatus::Runnable
-        },
-        contexts,
-        errors,
+    if !found.contexts.is_empty() {
+        found.status = FileStatus::Runnable;
     }
+    found
 }
 
 fn directive_contexts(
@@ -200,9 +198,7 @@ fn directive_contexts(
 ) -> Result<Vec<Context>, String> {
     let invalid = |error: LaunchError| format!("Invalid 'run' directive: {error}");
     let launch = Launch::parse_line(text).map_err(invalid)?;
-    let contexts = launch
-        .contexts(db, python, directory, Some(path))
-        .map_err(invalid)?;
+    let contexts = launch.contexts(db, python, directory).map_err(invalid)?;
     for context in &contexts {
         match reach(db, python, open, context, path) {
             Reach::Reached | Reach::Uncertain => {}
@@ -216,9 +212,14 @@ fn directive_contexts(
                 return Err(message);
             }
             Reach::NotReached => {
-                return Err(
-                    "Invalid 'run' directive: the launch does not reach this file".to_string(),
-                );
+                let mut message =
+                    "Invalid 'run' directive: the launch does not reach this file".to_string();
+                if context.primary_config.is_none() {
+                    message.push_str(
+                        ": it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`",
+                    );
+                }
+                return Err(message);
             }
         }
     }
@@ -277,23 +278,26 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_run_is_the_launch_of_the_file_itself() {
+    fn a_run_directive_with_no_config_path_does_not_use_the_file() {
         let fixture = Fixture::new();
         fixture.write("conf/config.yaml", "# hydrust: run[]\na: 1\n");
+        fixture.write("conf/named.yaml", "# hydrust: run[-cn named]\na: 1\n");
 
-        let found = contexts_of(&fixture, "conf/config.yaml");
-
-        assert_eq!(found.status, FileStatus::Runnable);
-        assert_eq!(messages(&found), Vec::<&str>::new());
-        assert_eq!(found.contexts.len(), 1);
-        assert_eq!(found.contexts[0].primary_config.as_deref(), Some("config"));
+        let empty = contexts_of(&fixture, "conf/config.yaml");
         assert_eq!(
-            found.contexts[0].search_path.roots(),
-            [crate::compose::SearchPathRoot::Directory(
-                fixture.path("conf")
-            )]
+            messages(&empty),
+            [
+                "Invalid 'run' directive: the launch does not reach this file: it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`"
+            ]
         );
-        assert!(found.contexts[0].overrides.is_empty());
+        assert_eq!(empty.status, FileStatus::Unknown);
+
+        let named = contexts_of(&fixture, "conf/named.yaml");
+        assert_eq!(
+            messages(&named),
+            ["Invalid 'run' directive: could not find the primary config `named`"]
+        );
+        assert_eq!(named.status, FileStatus::Unknown);
     }
 
     #[test]
@@ -302,7 +306,7 @@ mod tests {
         fixture.write("conf/benchmark/config.yaml", "");
         fixture.write(
             "conf/full/benchmark/sbc.yaml",
-            "# hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc]\n# hydrust: run[predictor=baseline]\na: 1\n",
+            "# hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc]\n# hydrust: run[-cp .. -cn benchmark/sbc predictor=baseline]\na: 1\n",
         );
 
         let found = contexts_of(&fixture, "conf/full/benchmark/sbc.yaml");
@@ -319,7 +323,16 @@ mod tests {
                 fixture.path("conf/benchmark")
             )]
         );
-        assert_eq!(found.contexts[1].primary_config.as_deref(), Some("sbc"));
+        assert_eq!(
+            found.contexts[1].primary_config.as_deref(),
+            Some("benchmark/sbc")
+        );
+        assert_eq!(
+            found.contexts[1].search_path.roots(),
+            [crate::compose::SearchPathRoot::Directory(
+                fixture.path("conf/full")
+            )]
+        );
         assert_eq!(
             found.contexts[1].overrides[0].to_string(),
             "predictor=baseline"
@@ -327,14 +340,17 @@ mod tests {
     }
 
     #[test]
-    fn a_run_directive_replaces_the_project_file() {
+    fn a_run_directive_adds_to_the_contexts_of_the_project_file() {
         let fixture = Fixture::new();
         fixture.write(
             "hydrust.toml",
             "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=mysql\"]\n",
         );
         fixture.write("conf/plain.yaml", "a: 1\n");
-        fixture.write("conf/config.yaml", "# hydrust: run[db=postgres]\na: 1\n");
+        fixture.write(
+            "conf/config.yaml",
+            "# hydrust: run[-cp . -cn config db=postgres]\na: 1\n",
+        );
         let (db, python) = env(&fixture);
         let project = load_project_file(&db, &fixture.path(".")).unwrap().unwrap();
         let contexts = |path: &str| {
@@ -357,12 +373,14 @@ mod tests {
             "db=mysql"
         );
 
-        let from_header = contexts("conf/config.yaml");
-        assert_eq!(from_header.contexts.len(), 1);
-        assert_eq!(
-            from_header.contexts[0].overrides[0].to_string(),
-            "db=postgres"
-        );
+        let both = contexts("conf/config.yaml");
+        assert_eq!(both.status, FileStatus::Runnable);
+        let overrides: Vec<String> = both
+            .contexts
+            .iter()
+            .map(|context| context.overrides[0].to_string())
+            .collect();
+        assert_eq!(overrides, ["db=mysql", "db=postgres"]);
     }
 
     #[test]
@@ -537,7 +555,7 @@ mod tests {
         let primary_file = |text: &str| {
             let context = Launch::parse_line(text)
                 .unwrap()
-                .contexts(&db, python, &fixture.path("."), None)
+                .contexts(&db, python, &fixture.path("."))
                 .unwrap()
                 .remove(0);
             let search_path = context.resolve(&db, python, &NoOpenDocuments);
@@ -559,7 +577,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write(
             "conf/config.yaml",
-            "# hydrust: run[]\nhydra:\n  searchpath:\n    - file://../shared\n",
+            "# hydrust: run[-cp . -cn config]\nhydra:\n  searchpath:\n    - file://../shared\n",
         );
         fixture.write("shared/db/mysql.yaml", "");
         let (db, python) = env(&fixture);

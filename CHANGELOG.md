@@ -3,7 +3,8 @@
 ## [Unreleased]
 
 - A config can now be checked in the context it runs in.
-- `hydrust check` takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides.
+- Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides.
+- `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
 - Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.

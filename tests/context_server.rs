@@ -181,7 +181,7 @@ async fn test_run_directive_gives_a_context_and_reports_its_errors() {
     let mut ctx = context();
     ctx.initialize_with_pull_support().await;
 
-    let primary = format!("# hydrust: run[]\n{PRIMARY}");
+    let primary = format!("# hydrust: run[-cp . -cn config]\n{PRIMARY}");
     ctx.open_document("conf/config.yaml", primary).await;
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
