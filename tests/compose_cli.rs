@@ -1,0 +1,332 @@
+//! End-to-end tests for the composition of a launch through `hydrust check` and
+//! `hydrust check call`: the `invalid-launch` and `unsupported-override` rules.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use tempfile::TempDir;
+
+const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
+
+struct CheckOutput {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl CheckOutput {
+    /// The diagnostics of the compact format, one per line.
+    fn lines(&self) -> Vec<&str> {
+        self.stdout
+            .lines()
+            .filter(|line| !line.starts_with("OK - "))
+            .collect()
+    }
+}
+
+fn run_in(dir: &Path, subcommand: &[&str], args: &[&str]) -> CheckOutput {
+    let output = Command::new(HYDRUST)
+        .args(subcommand)
+        .args(args)
+        .args(["--verbosity", "error", "--output-format", "compact"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+
+    CheckOutput {
+        code: output.status.code().unwrap(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
+    run_in(dir, &["check"], args)
+}
+
+/// `hydrust check call -cp conf -cn config`, with `overrides`.
+fn call_in(dir: &Path, overrides: &[&str]) -> CheckOutput {
+    let args: Vec<&str> = ["-cp", "conf", "-cn", "config"]
+        .iter()
+        .chain(overrides)
+        .copied()
+        .collect();
+    run_in(dir, &["check", "call"], &args)
+}
+
+fn write(dir: &Path, path: &str, contents: &str) {
+    let path = dir.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+const PRIMARY: &str = "defaults:\n  - db: mysql\nname: app\n";
+
+/// A config root `conf` with a primary config, the group `db` and the group `experiment`.
+fn workspace() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "conf/config.yaml", PRIMARY);
+    write(dir.path(), "conf/db/mysql.yaml", "port: 3306\n");
+    write(dir.path(), "conf/db/postgres.yaml", "port: 5432\n");
+    write(
+        dir.path(),
+        "conf/experiment/baseline.yaml",
+        "# @package _global_\ndefaults:\n  - override /db: postgres\nname: baseline\n",
+    );
+    dir
+}
+
+const NO_EXPERIMENT: &str = "Hydra rejects the override `experiment=baseline`: Could not override `experiment`: no defaults list selects this config group. To add the group, use `+experiment=baseline`";
+const DB_TWICE: &str = "Hydra rejects the override `+db=postgres`: The defaults list selects the config group `db` more than once. To change its option, use `db=postgres`";
+const NO_ORACLE: &str = "Hydra rejects the override `db=oracle`: Could not find the config `db/oracle`: the config group `db` has no such option";
+
+#[test]
+fn test_check_call_reports_a_launch_that_hydra_rejects() {
+    let dir = workspace();
+
+    for (overrides, message) in [
+        (vec!["experiment=baseline"], NO_EXPERIMENT),
+        (vec!["+db=postgres"], DB_TWICE),
+        (vec!["db=oracle"], NO_ORACLE),
+        (
+            vec!["nme=other"],
+            "Hydra rejects the override `nme=other`: Could not override `nme`: the config has no such key. To add the key, use `+nme=other`",
+        ),
+    ] {
+        let result = call_in(dir.path(), &overrides);
+
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+        assert_eq!(
+            result.lines(),
+            [format!(
+                "conf/config.yaml:1:1: error: [invalid-launch] {message}"
+            )],
+            "{overrides:?}"
+        );
+    }
+}
+
+#[test]
+fn test_check_call_is_silent_for_a_launch_that_hydra_accepts() {
+    let dir = workspace();
+
+    for overrides in [
+        vec![],
+        vec!["db=postgres"],
+        vec!["+experiment=baseline", "name=other", "+seed=1"],
+        vec!["~db", "++db.port=1"],
+        vec!["hydra.run.dir=out", "hydra/launcher=joblib"],
+    ] {
+        let result = call_in(dir.path(), &overrides);
+
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
+    }
+}
+
+/// A config that `ConfigStore` can supply makes the launch not fully read, so an override
+/// that it could make valid is not reported.
+#[test]
+fn test_check_call_is_silent_where_config_store_can_make_the_launch_valid() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - base_schema\n  - db: mysql\n",
+    );
+
+    let result = call_in(
+        dir.path(),
+        &["optimizer=adam", "~scheduler", "model.depth=3"],
+    );
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_invalid_launch_can_be_turned_off_and_lowered() {
+    let dir = workspace();
+
+    let ignored = call_in(dir.path(), &["db=oracle", "--ignore", "invalid-launch"]);
+    assert_eq!(ignored.code, 0, "got: {}", ignored.stderr);
+    assert_eq!(ignored.lines(), Vec::<&str>::new());
+
+    let lowered = call_in(dir.path(), &["db=oracle", "--warn", "invalid-launch"]);
+    assert_eq!(lowered.code, 0, "got: {}", lowered.stderr);
+    assert_eq!(
+        lowered.lines(),
+        [format!(
+            "conf/config.yaml:1:1: warning: [invalid-launch] {NO_ORACLE}"
+        )]
+    );
+}
+
+#[test]
+fn test_a_sweep_function_is_reported_once_and_the_file_is_still_checked() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: oracle\nmodel:\n  _target_: missing_package.Model\n",
+    );
+
+    let result = call_in(dir.path(), &["db.port=range(1,5)", "nme=choice(a,b)"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this launch is not composed",
+            "conf/config.yaml:2:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option",
+            "conf/config.yaml:4:13: error: [unresolved-import] Could not resolve module: 'missing_package'",
+        ]
+    );
+
+    let ignored = call_in(
+        dir.path(),
+        &[
+            "db.port=range(1,5)",
+            "--ignore",
+            "unsupported-override",
+            "--ignore",
+            "unresolved-import",
+        ],
+    );
+    assert_eq!(ignored.lines().len(), 1, "got: {}", ignored.stdout);
+}
+
+#[test]
+fn test_a_run_directive_gets_the_errors_of_its_launch() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config experiment=baseline]\n# hydrust: run[-cp . -cn config +db=postgres]\n# hydrust: run[-cp . -cn config db=oracle]\n# hydrust: run[-cp . -cn config +experiment=baseline]\n# hydrust: run[-cp . -cn config db=glob(*)]\ndefaults:\n  - db: mysql\nname: app\n",
+    );
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            format!("conf/config.yaml:1:12: error: [invalid-launch] {NO_EXPERIMENT}"),
+            format!("conf/config.yaml:2:12: error: [invalid-launch] {DB_TWICE}"),
+            format!("conf/config.yaml:3:12: error: [invalid-launch] {NO_ORACLE}"),
+            "conf/config.yaml:5:12: info: [unsupported-override] The override `db=glob(*)` calls the sweep function `glob()`, which hydrust does not read: this launch is not composed".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn test_a_defaults_list_entry_gets_the_error_it_causes() {
+    let dir = workspace();
+    // Each problem is in both launches. It is reported once.
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\n# hydrust: run[-cp . -cn config name=other]\ndefaults:\n  - db: mysql\n  - db: postgres\n  - cache: ???\n  - override experiment: baseline\nname: app\n",
+    );
+    write(dir.path(), "conf/cache/redis.yaml", "ttl: 60\n");
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:5:5: error: [invalid-launch] Hydra rejects this launch: The defaults list selects the config group `db` more than once. To change its option, use an `override` entry, or give the second one another package",
+            "conf/config.yaml:6:5: error: [invalid-launch] Hydra rejects this launch: No option is selected for `cache`: add `cache=<option>` to the launch",
+            "conf/config.yaml:7:5: error: [invalid-launch] Hydra rejects this launch: Could not override `experiment`: no defaults list selects this config group",
+        ]
+    );
+
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - db: postgres  # hydrust: ignore[invalid-launch]\n  - cache: ???\n",
+    );
+    let inline = check_in(dir.path(), &["conf/config.yaml"]);
+    assert_eq!(
+        inline.lines(),
+        [
+            "conf/config.yaml:5:5: error: [invalid-launch] Hydra rejects this launch: No option is selected for `cache`: add `cache=<option>` to the launch"
+        ]
+    );
+
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config], ignore[invalid-launch]\ndefaults:\n  - db: mysql\n  - db: postgres\n",
+    );
+    let header = check_in(dir.path(), &["conf/config.yaml"]);
+    assert_eq!(header.code, 0, "got: {}", header.stderr);
+    assert_eq!(header.lines(), Vec::<&str>::new());
+}
+
+/// The error of an entry is reported in the file of the entry, when that file has the
+/// launch as a context of its own.
+#[test]
+fn test_an_entry_of_a_fragment_is_reported_in_the_fragment() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - experiment: nested\n",
+    );
+    // With no `# @package _global_`, the entry overrides `db` at the package of this file.
+    write(
+        dir.path(),
+        "conf/experiment/nested.yaml",
+        "# hydrust: run[-cp .. -cn config]\ndefaults:\n  - override /db: postgres\n",
+    );
+
+    let result = check_in(dir.path(), &["conf"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/experiment/nested.yaml:3:5: error: [invalid-launch] Hydra rejects this launch: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+        ]
+    );
+}
+
+/// A project file writes `+experiment=*` for one launch for each file of the group. For
+/// the primary config, the option is not known, and nothing is reported for it.
+#[test]
+fn test_a_project_context_reports_at_the_start_of_the_file() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[\"+experiment=*\"], [\"db=oracle\"]]\n",
+    );
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [format!(
+            "conf/config.yaml:1:1: error: [invalid-launch] {NO_ORACLE}"
+        )]
+    );
+}
+
+#[test]
+fn test_a_file_with_no_context_gets_no_launch_diagnostics() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: mysql\n  - db: postgres\n  - override experiment: baseline\n",
+    );
+
+    let result = check_in(dir.path(), &["conf"]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}

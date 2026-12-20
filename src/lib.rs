@@ -11,8 +11,11 @@ mod yaml;
 
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
 pub use compose::{
-    ConfigDocument, ConfigFile, ConfigLocation, ConfigSearchPath, NoOpenDocuments, OpenDocuments,
-    Resolution, ResolvedDefault, ResolvedSearchPath, SearchPathRoot,
+    Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedEntry, ComposedKind,
+    ComposedMapping, ComposedNode, ComposedTarget, Composition, ConfigDocument, ConfigFile,
+    ConfigId, ConfigLocation, ConfigSearchPath, Inclusion, NoOpenDocuments, NotComposed,
+    OpenDocuments, OpenSet, Resolution, ResolvedDefault, ResolvedSearchPath, SearchPathRoot,
+    Source, compose,
 };
 pub use context::{
     Context, ContextBlock, DirectiveError, FileContexts, FileStatus, HydraMain, HydraMainError,

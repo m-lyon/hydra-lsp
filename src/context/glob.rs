@@ -2,7 +2,7 @@
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
-pub(super) fn has_wildcard(text: &str) -> bool {
+pub(crate) fn has_wildcard(text: &str) -> bool {
     text.contains(['*', '?'])
 }
 

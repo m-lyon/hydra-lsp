@@ -12,6 +12,7 @@ mod reach;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
+pub(crate) use glob::has_wildcard;
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
 pub use overrides::{Override, OverrideError, OverrideKind};
@@ -29,7 +30,7 @@ use crate::yaml::RunDirective;
 pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
 
 /// One Hydra launch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Context {
     pub primary_config: Option<String>,
     pub search_path: ConfigSearchPath,
@@ -126,6 +127,9 @@ pub struct DirectiveError {
 pub struct FileContexts {
     pub status: FileStatus,
     pub contexts: Vec<Context>,
+    /// For each context, the range of the `run` directive that declares it. `None` for
+    /// a context of the project file or of the command line.
+    pub directives: Vec<Option<Range>>,
     pub errors: Vec<DirectiveError>,
 }
 
@@ -134,6 +138,7 @@ impl FileContexts {
         Self {
             status: FileStatus::Unknown,
             contexts: Vec::new(),
+            directives: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -142,6 +147,7 @@ impl FileContexts {
     pub fn explicit(contexts: Vec<Context>) -> Self {
         Self {
             status: FileStatus::Runnable,
+            directives: vec![None; contexts.len()],
             contexts,
             errors: Vec::new(),
         }
@@ -171,8 +177,14 @@ pub fn file_contexts(
         match directive_contexts(db, python, open, directory, path, &directive.text) {
             Ok(contexts) => {
                 for context in contexts {
-                    if !found.contexts.contains(&context) {
-                        found.contexts.push(context);
+                    match found.contexts.iter().position(|known| *known == context) {
+                        Some(index) => {
+                            found.directives[index].get_or_insert(directive.range);
+                        }
+                        None => {
+                            found.contexts.push(context);
+                            found.directives.push(Some(directive.range));
+                        }
                     }
                 }
             }
@@ -314,6 +326,13 @@ mod tests {
         assert_eq!(messages(&found), Vec::<&str>::new());
         assert_eq!(found.contexts.len(), 2);
         assert_eq!(
+            found.directives,
+            [
+                Some(Range::new(Position::new(0, 11), Position::new(0, 61))),
+                Some(Range::new(Position::new(1, 11), Position::new(1, 59))),
+            ]
+        );
+        assert_eq!(
             found.contexts[0].primary_config.as_deref(),
             Some("../full/benchmark/sbc")
         );
@@ -381,6 +400,11 @@ mod tests {
             .map(|context| context.overrides[0].to_string())
             .collect();
         assert_eq!(overrides, ["db=mysql", "db=postgres"]);
+        assert_eq!(both.directives[0], None);
+        assert_eq!(
+            both.directives[1].map(|range| range.start),
+            Some(Position::new(0, 11))
+        );
     }
 
     #[test]

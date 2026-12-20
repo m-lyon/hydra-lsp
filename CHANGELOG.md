@@ -6,6 +6,9 @@
 - Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides.
 - `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
 - Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has.
+- A runtime context is now composed as Hydra composes it: the defaults lists in Hydra's order, each config at its package, the merge, and the overrides.
+- Added the `invalid-launch` diagnostic, an error for a launch that Hydra rejects: an override or an `override` entry for a config group that no defaults list selects, a config group that is selected twice, an override that selects a config that does not exist, a `group: ???` entry with no option, and a `key=value`, `+key=value` or `~key` override that Hydra does not accept. It is on the defaults-list entry or the `run` directive that causes it. For a launch of the project file or of `hydrust check call`, it is on the first line of the file.
+- Added the `unsupported-override` diagnostic, an information for an override with a sweep function such as `range()`, `choice()` or `glob()`. `hydrust` does not compose that launch.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.
 - Added the `missing-value` diagnostic.

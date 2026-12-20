@@ -286,6 +286,7 @@ impl ProjectFile {
         };
         FileContexts {
             status,
+            directives: vec![None; contexts.len()],
             contexts,
             errors: Vec::new(),
         }

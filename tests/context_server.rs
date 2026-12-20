@@ -14,7 +14,7 @@ use tower_lsp::lsp_types::*;
 use crate::common::*;
 
 /// A primary config that selects one option that exists and one that does not.
-const PRIMARY: &str = "defaults:\n  - db: mysql\n  - db: oracle\n";
+const PRIMARY: &str = "defaults:\n  - db@main: mysql\n  - db: oracle\n";
 
 const PROJECT: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
 
@@ -419,7 +419,7 @@ async fn test_edits_during_diagnostics_do_not_block_the_server() {
             &format!("conf/db/option{index}.yaml"),
             "defaults:\n  - /db: mysql\n",
         );
-        primary.push_str(&format!("  - db: option{index}\n"));
+        primary.push_str(&format!("  - db@copy{index}: option{index}\n"));
     }
     primary.push_str("  - db: oracle\n");
     ctx.initialize_with_pull_support().await;

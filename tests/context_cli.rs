@@ -11,7 +11,7 @@ use tempfile::TempDir;
 const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
 
 /// A primary config that selects one option that exists and one that does not.
-const PRIMARY: &str = "defaults:\n  - db: mysql\n  - db: oracle\n";
+const PRIMARY: &str = "defaults:\n  - db@main: mysql\n  - db: oracle\n";
 
 const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option";
 

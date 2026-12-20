@@ -6,7 +6,7 @@ use tower_lsp::lsp_types::*;
 use super::{
     DocumentContexts, create_diagnostic, document_file_contexts, validate_document_in_contexts,
 };
-use crate::compose::OpenDocuments;
+use crate::compose::OpenSet;
 use crate::context::{FileContexts, load_project_file};
 use crate::database::HydraDatabase;
 use crate::python::environment::PythonConfig;
@@ -21,7 +21,7 @@ pub(crate) fn document_diagnostics(
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
-    open: &dyn OpenDocuments,
+    open: &OpenSet,
 ) -> Vec<Diagnostic> {
     let contexts = doc.path(db).and_then(|_| {
         // A project file that cannot be read is logged where it is parsed.

@@ -1,17 +1,30 @@
 //! Config composition: the search path Hydra looks for configs in, where the text of a
 //! config comes from, and the resolution of defaults-list entries to config files.
 
+mod composition;
 mod defaults;
+mod order;
 mod search_path;
 mod source;
+mod tree;
+mod value;
 mod version_base;
 
+pub use composition::{
+    Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedTarget, Composition, Inclusion,
+    NotComposed, compose,
+};
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
-pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments};
+pub(crate) use source::same_path;
+pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet};
+pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
 pub use version_base::{VersionBase, YML_EXTENSION};
+
+#[cfg(test)]
+mod tests;
 
 /// Fixtures for the tests of config composition and of the checks that use it.
 #[cfg(test)]

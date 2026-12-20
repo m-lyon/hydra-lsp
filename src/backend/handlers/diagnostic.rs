@@ -6,7 +6,7 @@ use tower_lsp::lsp_types::*;
 
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
-use crate::backend::session::{OpenBuffers, SessionSnapshot};
+use crate::backend::session::{SessionSnapshot, open_set};
 use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
@@ -106,7 +106,7 @@ impl HydraLspBackend {
         };
         let docs = self.documents();
         move |db| {
-            let open = OpenBuffers::new(&docs, db);
+            let open = open_set(&docs, db);
             document_diagnostics(db, doc, &rule_levels, defaults, python_config, &open)
         }
     }

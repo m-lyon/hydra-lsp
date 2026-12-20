@@ -19,6 +19,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Basic `_target_` format validation
   - OmegaConf missing values (`???`)
   - Missing defaults-list entries, when the [runtime context](#runtime-context) is provided
+  - Launches that Hydra rejects, such as an override of a config group that is not in the defaults list, when the [runtime context](#runtime-context) is provided
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
   - Class, function and method names
@@ -166,6 +167,26 @@ overrides = [[], ["predictor=baseline"]]
 | `exclude` | Files and directories the block does not apply to. One glob or a list, resolved from the directory of the project file; `**` matches any number of directories. A glob that matches a directory excludes every file under it. |
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
+
+**What a runtime context checks.** `hydrust` builds the config of each launch as Hydra does: it reads the defaults lists in Hydra's order, places each config at its package, merges the configs, and applies the overrides. It then reports a launch that Hydra rejects, with the rule `invalid-launch` (an error by default):
+
+| Hydra rejects | Example |
+| ------------- | ------- |
+| An override of a config group that no defaults list selects | `experiment=baseline`, when the launch needs `+experiment=baseline`. Also an `override /db: postgres` entry in a config that has no `# @package _global_` header |
+| A config group that is selected twice | `+db=postgres`, when the defaults list has `db: mysql` |
+| An override that selects a config that does not exist | `db=oracle`, when `db/oracle.yaml` is not on the config search path |
+| The deletion of a config group that no defaults list selects | `~experiment` |
+| A `group: ???` entry with no override that selects an option | |
+| An `override` entry above another entry of its defaults list | |
+| A `key=value` override of a key that is not in the config, a `+key=value` override of a key that is, or a `~key` override of a key that is not | `db.prot=3307` |
+
+The diagnostic is on the defaults-list entry that causes the problem, when the entry is in the checked file. When an override causes it, the diagnostic is on the `run` directive that declares the launch. For a launch of the project file or of `hydrust check call`, it is on the first line of the file.
+
+`hydrust` does not read the `hydra` config group, configs from `ConfigStore`, or a defaults-list entry with an interpolation. A launch that uses one of these gets no `invalid-launch` diagnostic that the part `hydrust` did not read could make wrong.
+
+An override with a sweep function, such as `db=glob(*)` or `lr=range(1,5)`, gives one launch for each value. `hydrust` does not build these launches. It reports this once, with the rule `unsupported-override` (an information by default), and still checks the file on its own. A comma list, such as `db=mysql,postgres`, is supported: it gives one runtime context for each value.
+
+Both rules can be turned off or set to another level, as any other rule: with `# hydrust: ignore[invalid-launch]` in the header or on the line of the entry, with `--ignore invalid-launch`, or with the `rules` setting.
 
 #### Continuous integration
 

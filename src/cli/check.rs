@@ -13,7 +13,7 @@ use tracing::{debug, error, info, warn};
 
 use hydrust::{
     Document, DocumentContexts, FileContexts, HydraDatabase, InstantiateDefaults, Launch,
-    NoOpenDocuments, ProjectFile, PythonConfig, ResolveError, RuleSeverities,
+    NoOpenDocuments, OpenSet, ProjectFile, PythonConfig, ResolveError, RuleSeverities,
     document_file_contexts, format_params_brief, is_hydra_text, load_project_file, parsed_yaml,
     validate_document_in_contexts,
 };
@@ -319,9 +319,10 @@ fn check_target(
     }
 
     debug!("Parsing and validating YAML content...");
+    let open = OpenSet::default();
     let document = contexts.as_ref().map(|contexts| DocumentContexts {
         contexts,
-        open: &NoOpenDocuments,
+        open: &open,
     });
     let validated = validate_document_in_contexts(
         db,
