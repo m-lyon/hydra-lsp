@@ -51,6 +51,8 @@ enum ContextSource<'a> {
     CommandLine {
         launch: &'a Launch,
         base: &'a SystemPath,
+        /// Whether `-cn` or `--main` names the primary config.
+        names_primary: bool,
     },
     /// The `run` directives of the file, else the project file.
     Declared(Option<&'a ProjectFile>),
@@ -147,12 +149,15 @@ pub(crate) fn run(args: &CheckCommand, rule_levels: &RuleSeverities) -> anyhow::
         ContextSource::Declared(project.as_ref())
     } else {
         // Read `--main` once, so that a function that cannot be read is a usage error.
-        launch
+        let contexts = launch
             .contexts(&db, python_config, &current_directory, None)
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         ContextSource::CommandLine {
             launch: &launch,
             base: &current_directory,
+            names_primary: contexts
+                .iter()
+                .any(|context| context.primary_config.is_some()),
         }
     };
     if paths.is_empty() {
@@ -235,7 +240,7 @@ fn target_contexts(
         ContextSource::Declared(project) => {
             document_file_contexts(db, python_config, &NoOpenDocuments, *project, doc)
         }
-        ContextSource::CommandLine { launch, base } => {
+        ContextSource::CommandLine { launch, base, .. } => {
             Some(launch.file_contexts(db, python_config, &NoOpenDocuments, base, path))
         }
     }
@@ -290,8 +295,16 @@ fn check_target(
     let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
     let doc = Document::new(db, content, 0, path);
     let contexts = target_contexts(doc, db, python_config, source);
-    // A file that a context reaches counts as a Hydra file.
-    if !is_hydra && !contexts.as_ref().is_some_and(FileContexts::is_runnable) {
+    let self_primary = !target.explicit
+        && matches!(
+            source,
+            ContextSource::CommandLine {
+                names_primary: false,
+                ..
+            }
+        );
+    let reached = !self_primary && contexts.as_ref().is_some_and(FileContexts::is_runnable);
+    if !is_hydra && !reached {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);
             return CheckOutcome::NotHydra;

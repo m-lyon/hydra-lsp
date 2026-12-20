@@ -129,6 +129,8 @@ Multiple `run` directives can be specified, and each `run` directive corresponds
 
 **A project file**: `hydrust.toml`, or the `[tool.hydrust]` table of `pyproject.toml`, with `hydrust.toml` taking precedence if both are present.
 
+`hydrust` looks for the project file in the workspace root, then in each parent directory. The workspace root is `--workspace`, else the current directory, for `hydrust check`, and the workspace folder in the editor.
+
 ```toml
 # pyproject.toml. In hydrust.toml, write [[context]].
 

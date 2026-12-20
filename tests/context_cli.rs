@@ -205,6 +205,23 @@ fn test_only_a_checked_file_is_warned_off_the_search_path() {
     assert!(warned("other"), "got: {}", result.stderr);
 }
 
+/// A launch that names no primary config does not make every walked file its own
+/// primary: a walked file that is not Hydra text is still skipped.
+#[test]
+fn test_a_launch_without_a_primary_skips_walked_files_that_are_not_hydra() {
+    let dir = workspace();
+    write(dir.path(), "broken.yaml", "a: [\n");
+
+    let result = check_in(dir.path(), &["-cp", "conf", "."]);
+
+    assert_eq!(result.code, 0, "got: {}{}", result.stdout, result.stderr);
+    assert!(
+        !result.stdout.contains("broken.yaml"),
+        "got: {}",
+        result.stdout
+    );
+}
+
 #[test]
 fn test_a_bad_override_is_a_usage_error() {
     let dir = workspace();
