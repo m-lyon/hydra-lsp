@@ -276,6 +276,48 @@ fn a_primary_config_in_a_group_is_placed_at_its_group() {
     );
 }
 
+/// Hydra makes a package from a group by turning each `/` into a `.`, so a config that is
+/// reached through `..` lands under empty keys unless it has a package of its own.
+#[test]
+fn a_config_above_the_root_lands_under_empty_keys() {
+    let fixture = app();
+    fixture.write("full/bench/x.yaml", "b: 2\n");
+    fixture.write("full/bench/g.yaml", "# @package _global_\nb: 2\n");
+    fixture.write("shared/base.yaml", "c: 3\n");
+    fixture.write("shared/db/mysql.yaml", "port: 3306\n");
+    fixture.write(
+        "conf/one.yaml",
+        "defaults:\n  - /../shared/base\n  - _self_\na: 1\n",
+    );
+    fixture.write(
+        "conf/two.yaml",
+        "defaults:\n  - /../shared/db: mysql\n  - _self_\na: 1\n",
+    );
+    fixture.write(
+        "conf/three.yaml",
+        "defaults:\n  - ../shared/db: mysql\n  - _self_\na: 1\n",
+    );
+
+    for (primary, expected) in [
+        (
+            "../full/bench/x",
+            r#"{"":{"":{"":{"full":{"bench":{"b":2}}}}}}"#,
+        ),
+        ("../full/bench/g", r#"{"b":2}"#),
+        ("one", r#"{"":{"":{"":{"shared":{"c":3}}}},"a":1}"#),
+        (
+            "two",
+            r#"{"":{"":{"":{"shared":{"db":{"port":3306}}}}},"a":1}"#,
+        ),
+        (
+            "three",
+            r#"{"":{"":{"":{"shared":{"db":{"port":3306}}}}},"a":1}"#,
+        ),
+    ] {
+        assert_eq!(config(&fixture, primary, &[]), expected, "{primary}");
+    }
+}
+
 /// Hydra reads `_group_` and `_name_` in a header only below `version_base="1.2"`.
 #[test]
 fn group_and_name_in_a_header_follow_the_version_base() {

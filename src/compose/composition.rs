@@ -457,11 +457,12 @@ fn compose_on(
             continue;
         };
         mapping.remove(DEFAULTS_KEY);
-        let package: Vec<&str> = config
-            .package
-            .split('.')
-            .filter(|key| !key.is_empty())
-            .collect();
+        // An empty part is an empty key, as in OmegaConf. Only the empty package has none.
+        let package: Vec<&str> = if config.package.is_empty() {
+            Vec::new()
+        } else {
+            config.package.split('.').collect()
+        };
         root.merge(node.at_package(&package, start));
     }
     if let Some(mapping) = root.mapping_mut() {

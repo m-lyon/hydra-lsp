@@ -244,12 +244,11 @@ fn absolute(parent_group: &str, path: &str) -> String {
 }
 
 /// A group path as a package: `db/engine` gives `db.engine`.
+///
+/// As in Hydra, each `/` becomes a `.` and nothing else changes. So `../shared` gives
+/// `...shared`, which places the config under three empty keys.
 fn dotted(group: &str) -> String {
-    group
-        .split('/')
-        .filter(|segment| !matches!(*segment, "" | "." | ".."))
-        .collect::<Vec<_>>()
-        .join(".")
+    group.trim_matches('/').replace('/', ".")
 }
 
 /// The defaults tree of one config: its children in merge order. A config with no
