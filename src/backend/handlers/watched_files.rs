@@ -51,9 +51,19 @@ impl WatchedKind {
     }
 }
 
-/// The glob for the project file names, for the workspace folders and each of their
-/// ancestor directories.
+/// The glob for the project file names in the workspace folders. The client matches
+/// a string glob against the absolute path of each event, so the glob needs the `**/`
+/// prefix to match the workspace root's project file. A nested project file also
+/// matches; syncing it is harmless, because `load_project_file` reads only the
+/// closest one.
 pub(super) fn watched_project_file_glob() -> String {
+    format!("**/{}", ancestor_project_file_glob())
+}
+
+/// The glob for the project file names directly in one directory, for the relative
+/// patterns based at each ancestor of the workspace root. It must not recurse: a
+/// recursive glob based at `/` would watch the whole file system.
+pub(super) fn ancestor_project_file_glob() -> String {
     format!("{{{}}}", PROJECT_FILE_NAMES.join(","))
 }
 

@@ -1,7 +1,9 @@
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
-use super::watched_files::{WATCHED_PY_GLOB, WATCHED_YAML_GLOB, watched_project_file_glob};
+use super::watched_files::{
+    WATCHED_PY_GLOB, WATCHED_YAML_GLOB, ancestor_project_file_glob, watched_project_file_glob,
+};
 use crate::backend::HydraLspBackend;
 use crate::backend::capabilities::{ClientFeatures, server_capabilities};
 
@@ -87,7 +89,7 @@ impl HydraLspBackend {
                         watchers.push(FileSystemWatcher {
                             glob_pattern: GlobPattern::Relative(RelativePattern {
                                 base_uri: OneOf::Right(base_uri),
-                                pattern: watched_project_file_glob(),
+                                pattern: ancestor_project_file_glob(),
                             }),
                             kind: None,
                         });

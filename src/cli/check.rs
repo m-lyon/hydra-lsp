@@ -225,7 +225,6 @@ enum CheckOutcome {
 
 /// The contexts of the file in `doc`, or `None` when `doc` has no path.
 fn target_contexts(
-    target: &CheckTarget,
     doc: Document,
     db: &HydraDatabase,
     python_config: PythonConfig,
@@ -237,14 +236,7 @@ fn target_contexts(
             document_file_contexts(db, python_config, &NoOpenDocuments, *project, doc)
         }
         ContextSource::CommandLine { launch, base } => {
-            let contexts = launch.file_contexts(db, python_config, &NoOpenDocuments, base, path);
-            if !contexts.is_runnable() {
-                warn!(
-                    "{} is not on the config search path of the launch; checking it alone",
-                    target.display
-                );
-            }
-            Some(contexts)
+            Some(launch.file_contexts(db, python_config, &NoOpenDocuments, base, path))
         }
     }
 }
@@ -297,7 +289,7 @@ fn check_target(
     let is_hydra = is_hydra_text(&content);
     let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
     let doc = Document::new(db, content, 0, path);
-    let contexts = target_contexts(target, doc, db, python_config, source);
+    let contexts = target_contexts(doc, db, python_config, source);
     // A file that a context reaches counts as a Hydra file.
     if !is_hydra && !contexts.as_ref().is_some_and(FileContexts::is_runnable) {
         if !target.explicit {
@@ -308,6 +300,14 @@ fn check_target(
         eprintln!(
             "{}: {} does not contain Hydra markers (# @hydra, # @package) or _target_ keys",
             "Warning".yellow().bold(),
+            target.display
+        );
+    }
+    if matches!(source, ContextSource::CommandLine { .. })
+        && !contexts.as_ref().is_some_and(FileContexts::is_runnable)
+    {
+        warn!(
+            "{} is not on the config search path of the launch; checking it alone",
             target.display
         );
     }

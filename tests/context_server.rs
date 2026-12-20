@@ -312,7 +312,7 @@ async fn test_the_project_file_is_watched() {
         .collect();
 
     assert!(
-        globs.contains(&"{hydrust.toml,pyproject.toml}".to_string()),
+        globs.contains(&"**/{hydrust.toml,pyproject.toml}".to_string()),
         "got {globs:?}"
     );
 }

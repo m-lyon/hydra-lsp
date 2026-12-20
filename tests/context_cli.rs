@@ -33,10 +33,14 @@ impl CheckOutput {
 }
 
 fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
+    check_at_verbosity(dir, args, "error")
+}
+
+fn check_at_verbosity(dir: &Path, args: &[&str], verbosity: &str) -> CheckOutput {
     let output = Command::new(HYDRUST)
         .arg("check")
         .args(args)
-        .args(["--verbosity", "error", "--output-format", "compact"])
+        .args(["--verbosity", verbosity, "--output-format", "compact"])
         .current_dir(dir)
         .output()
         .unwrap();
@@ -156,6 +160,27 @@ fn test_a_path_off_the_search_path_is_checked_alone() {
         "got: {}",
         result.stdout
     );
+}
+
+/// A walked file that is skipped as not Hydra gets no warning about the search path.
+/// A checked file off the search path still gets it.
+#[test]
+fn test_only_a_checked_file_is_warned_off_the_search_path() {
+    let dir = workspace();
+    write(dir.path(), "mkdocs.yml", "site_name: docs\n");
+    write(dir.path(), "other/config.yaml", PRIMARY);
+
+    let result = check_at_verbosity(dir.path(), &["-cp", "conf", "-cn", "config", "."], "warn");
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    let warned = |file: &str| {
+        result
+            .stderr
+            .lines()
+            .any(|line| line.contains(file) && line.contains("is not on the config search path"))
+    };
+    assert!(!warned("mkdocs.yml"), "got: {}", result.stderr);
+    assert!(warned("other"), "got: {}", result.stderr);
 }
 
 #[test]

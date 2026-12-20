@@ -207,7 +207,8 @@ impl HydraLspBackend {
 
     /// The ancestors of the workspace root, closest first. The project file search
     /// goes up through them (see `load_project_file`), and the workspace glob does not
-    /// reach them.
+    /// reach them. The workspace root itself is covered by the workspace glob
+    /// (`watched_project_file_glob`).
     pub(super) fn workspace_ancestors(&self) -> Vec<std::path::PathBuf> {
         self.with_session("workspace_ancestors", |s| {
             let db = s.db.lock();

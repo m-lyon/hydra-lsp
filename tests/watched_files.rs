@@ -133,7 +133,7 @@ async fn test_server_registers_watched_file_globs() {
         "YAML globs must be registered, got {globs:?}"
     );
     assert!(
-        globs.contains(&"{hydrust.toml,pyproject.toml}".to_string()),
+        globs.contains(&"**/{hydrust.toml,pyproject.toml}".to_string()),
         "the project file must be registered, got {globs:?}"
     );
 }
