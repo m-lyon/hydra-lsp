@@ -181,7 +181,8 @@ Each block defines its own runtime contexts. A file that several blocks match is
 
 | Hydra rejects | Example |
 | ------------- | ------- |
-| An override of a config group that no defaults list selects | `experiment=baseline`, when the launch needs `+experiment=baseline`. Also an `override /db: postgres` entry in a config that has no `# @package _global_` header |
+| An override of a config group that no defaults list selects | `experiment=baseline`, when the launch needs `+experiment=baseline` |
+| An `override` entry that names a group or a package that no defaults list selects | `override /db: postgres` in `experiment/nested.yaml` with no `# @package _global_` header |
 | A config group that is selected twice | `+db=postgres`, when the defaults list has `db: mysql` |
 | An override that selects a config that does not exist | `db=oracle`, when `db/oracle.yaml` is not on the config search path |
 | The deletion of a config group that no defaults list selects | `~experiment` |

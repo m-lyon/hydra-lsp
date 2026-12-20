@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::Range;
 
-use super::composition::{Cause, ComposeError, ComposeErrorKind, ComposedConfig, Inclusion};
+use super::composition::{
+    Cause, ComposeError, ComposeErrorKind, ComposedConfig, Inclusion, OverrideFix,
+};
 use super::defaults::{in_hydra_group, is_dynamic};
 use super::search_path::ResolvedSearchPath;
 use super::source::OpenDocuments;
@@ -72,6 +74,7 @@ struct Choice {
     options: Options,
     used: bool,
     cause: Cause,
+    fixes: Vec<OverrideFix>,
 }
 
 /// `~group` or `~group=option`.
@@ -232,6 +235,34 @@ impl Default {
             format!("{key}@{final_package}")
         }
     }
+
+    fn override_fixes(&self, header_applies: bool, legacy: bool) -> Vec<OverrideFix> {
+        let written = self.written_path();
+        let can_slash = !written.starts_with('/') && !self.parent_group.is_empty();
+        let can_header = header_applies && !self.parent_package.is_empty();
+        [(false, true), (true, false), (true, true)]
+            .into_iter()
+            .filter(|&(slash, header)| (!slash || can_slash) && (!header || can_header))
+            .map(|(slash, header)| {
+                let mut fixed = self.clone();
+                let absolute_group = slash.then(|| format!("/{written}"));
+                if let Some(group) = &absolute_group {
+                    fixed.target = Target::Group {
+                        group: group.clone(),
+                        option: None,
+                    };
+                }
+                if header {
+                    fixed.parent_package = String::new();
+                }
+                OverrideFix {
+                    key: fixed.override_key(legacy),
+                    absolute_group,
+                    global_header: header,
+                }
+            })
+            .collect()
+    }
 }
 
 /// `path` from the root of the search path: relative to `parent_group` unless it starts
@@ -382,6 +413,7 @@ pub(super) fn merge_order(
                     options: Options::from_override(value),
                     used: false,
                     cause: Cause::Override(index),
+                    fixes: Vec::new(),
                 });
             }
         }
@@ -430,6 +462,11 @@ pub(super) fn merge_order(
                 cause: choice.cause.clone(),
                 kind: ComposeErrorKind::OverrideWithoutDefault {
                     selected_later: builder.known.contains_key(&choice.key),
+                    fix: choice
+                        .fixes
+                        .iter()
+                        .find(|fix| builder.known.contains_key(&fix.key))
+                        .cloned(),
                     key: choice.key.clone(),
                 },
             });
@@ -595,6 +632,8 @@ impl Builder<'_> {
             items.push(Item::SelfConfig);
         }
         items.extend(appended.into_iter().flatten());
+        // A package after `@` in the entry that includes this config replaces its header.
+        let header_applies = default.entry_package().is_none();
         let mut last_override: Option<&Default> = None;
         for item in &items {
             let (entry, options) = match item {
@@ -630,6 +669,7 @@ impl Builder<'_> {
                     options: options.clone(),
                     used: false,
                     cause: entry.cause.clone(),
+                    fixes: entry.override_fixes(header_applies, self.legacy),
                 });
             }
         }

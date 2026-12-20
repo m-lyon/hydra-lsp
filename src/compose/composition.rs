@@ -71,6 +71,13 @@ pub struct ComposeError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverrideFix {
+    pub key: String,
+    pub absolute_group: Option<String>,
+    pub global_header: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposeErrorKind {
     /// `group=option` or an `override group: option` entry, and no defaults list
     /// selects the group at that package.
@@ -78,7 +85,14 @@ pub enum ComposeErrorKind {
     /// `selected_later` is set when a defaults list does select it, in an entry that
     /// Hydra reads after the `override` entry: one that is below the config of the
     /// `override` entry in the list.
-    OverrideWithoutDefault { key: String, selected_later: bool },
+    ///
+    /// `fix` is the change to an `override` entry that makes it name a group that the
+    /// launch has actually selected.
+    OverrideWithoutDefault {
+        key: String,
+        selected_later: bool,
+        fix: Option<OverrideFix>,
+    },
     /// `~group` or `~group=option`, and no defaults list selects it.
     DeleteWithoutDefault { key: String, option: Option<String> },
     /// Two defaults select one group at one package: two entries, or an entry and
@@ -119,21 +133,32 @@ impl ComposeError {
             OverrideWithoutDefault {
                 key,
                 selected_later: true,
+                ..
             } => format!(
                 "Could not override `{key}`: the entry that selects this config group is below the config that holds the `override` entry. Hydra reads a defaults list from its last entry, so the config with the `override` entry must be below"
             ),
-            OverrideWithoutDefault { key, .. } => {
+            OverrideWithoutDefault { key, fix, .. } => {
                 let mut reason = format!(
                     "Could not override `{key}`: no defaults list selects this config group"
                 );
-                match (&plain, key.split_once('@')) {
-                    (Some(plain), _) => {
-                        reason.push_str(&format!(". To add the group, use `+{plain}`"));
-                    }
-                    (None, Some((group, package))) => reason.push_str(&format!(
-                        " at the package `{package}`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `{group}`"
-                    )),
-                    (None, None) => {}
+                if let Some(plain) = &plain {
+                    reason.push_str(&format!(". To add the group, use `+{plain}`"));
+                } else if let Some((_, package)) = key.split_once('@') {
+                    reason.push_str(&format!(" at the package `{package}`"));
+                }
+                if let Some(fix) = fix {
+                    let target = &fix.key;
+                    reason.push_str(&match (&fix.absolute_group, fix.global_header) {
+                        (Some(group), true) => format!(
+                            ". A group with no leading `/` is read from the group of its own config; write `{group}` and put `# @package _global_` in this config to override `{target}`"
+                        ),
+                        (Some(group), false) => format!(
+                            ". A group with no leading `/` is read from the group of its own config; write `{group}` to override `{target}`"
+                        ),
+                        (None, _) => format!(
+                            ". An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `{target}`"
+                        ),
+                    });
                 }
                 reason
             }

@@ -12,7 +12,7 @@ mod version_base;
 
 pub use composition::{
     Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedTarget, Composition, Inclusion,
-    NotComposed, compose,
+    NotComposed, OverrideFix, compose,
 };
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub use search_path::{

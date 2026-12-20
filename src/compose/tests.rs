@@ -725,7 +725,8 @@ fn reports_an_override_of_a_group_that_no_defaults_list_selects() {
         composition.errors[0].kind,
         ComposeErrorKind::OverrideWithoutDefault {
             key: "experiment".to_string(),
-            selected_later: false
+            selected_later: false,
+            fix: None,
         }
     );
     assert_eq!(composition.errors[0].cause, Cause::Override(0));
@@ -764,6 +765,77 @@ fn reports_an_override_of_a_group_that_no_defaults_list_selects() {
             "Hydra rejects this launch: Could not override `db`: the entry that selects this config group is below the config that holds the `override` entry. Hydra reads a defaults list from its last entry, so the config with the `override` entry must be below"
         ]
     );
+}
+
+/// The message names only a change that makes the entry match a selected group.
+#[test]
+fn suggests_the_change_that_makes_an_override_entry_match() {
+    const HEADER: &str = "# @package _global_\n";
+    const PREFIX: &str = "Hydra rejects this launch: Could not override ";
+    const SELECTS: &str = "no defaults list selects this config group";
+    const RELATIVE: &str =
+        "A group with no leading `/` is read from the group of its own config; write `/db`";
+    let cases = [
+        // The header is there, and the `/` is missing.
+        (
+            HEADER,
+            "db",
+            "+experiment=nested",
+            format!(
+                "`experiment/db@db`: {SELECTS} at the package `db`. {RELATIVE} to override `db`"
+            ),
+        ),
+        // Both are missing.
+        (
+            "",
+            "db",
+            "+experiment=nested",
+            format!(
+                "`experiment/db`: {SELECTS}. {RELATIVE} and put `# @package _global_` in this config to override `db`"
+            ),
+        ),
+        // Another header does not help, and `_global_` does.
+        (
+            "# @package foo\n",
+            "/db",
+            "+experiment=nested",
+            format!(
+                "`db@foo.db`: {SELECTS} at the package `foo.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+            ),
+        ),
+        // The package of the launch replaces the header.
+        (
+            HEADER,
+            "/db",
+            "+experiment@foo=nested",
+            format!("`db@foo.db`: {SELECTS} at the package `foo.db`"),
+        ),
+        // No change makes these entries match.
+        (
+            HEADER,
+            "/db@backup",
+            "+experiment=nested",
+            format!("`db@backup`: {SELECTS} at the package `backup`"),
+        ),
+        (
+            "",
+            "/cache",
+            "+experiment=nested",
+            format!("`cache@experiment.cache`: {SELECTS} at the package `experiment.cache`"),
+        ),
+    ];
+    for (header, group, launch, expected) in cases {
+        let fixture = app();
+        fixture.write(
+            "conf/experiment/nested.yaml",
+            &format!("{header}defaults:\n  - override {group}: postgres\n"),
+        );
+        assert_eq!(
+            errors(&fixture, "config", &[launch]),
+            [format!("{PREFIX}{expected}")],
+            "{header:?} {group} {launch}"
+        );
+    }
 }
 
 #[test]
