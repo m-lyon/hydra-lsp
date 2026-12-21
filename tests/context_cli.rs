@@ -79,6 +79,10 @@ fn workspace() -> TempDir {
     dir
 }
 
+const NO_CONTEXT_PRIMARY: &str = "conf/config.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
+
+const NO_CONTEXT_BASELINE: &str = "extra/experiment/baseline.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
+
 const UNRESOLVED_SQLITE: &str = "extra/experiment/baseline.yaml:2:10: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option";
 
 #[test]
@@ -88,13 +92,8 @@ fn test_no_declaration_keeps_the_single_file_check() {
     let result = check_in(dir.path(), &["."]);
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), Vec::<&str>::new());
     // The two configs with a defaults list. The plain files are still skipped.
-    assert!(
-        result.stdout.contains("across 2 file(s)"),
-        "got: {}",
-        result.stdout
-    );
+    assert_eq!(result.lines(), [NO_CONTEXT_PRIMARY, NO_CONTEXT_BASELINE]);
 }
 
 #[test]
@@ -149,7 +148,8 @@ fn test_cli_takes_overrides_and_no_paths() {
         ],
     );
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
+    // The launch also checks the experiment file it loads.
+    assert_eq!(result.lines(), [UNRESOLVED_ORACLE, UNRESOLVED_SQLITE]);
 
     let result = call_in(
         dir.path(),
@@ -194,7 +194,15 @@ fn test_a_directory_named_call_is_written_with_a_dot() {
     );
 
     // After a path, `call` is a path too.
-    let result = check_in(dir.path(), &["conf/config.yaml", "call"]);
+    let result = check_in(
+        dir.path(),
+        &[
+            "conf/config.yaml",
+            "call",
+            "--disable-rule",
+            "no-runtime-context",
+        ],
+    );
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert!(
         result.stdout.contains("across 2 file(s)"),
@@ -408,10 +416,8 @@ fn test_a_wildcard_character_in_the_workspace_path_is_literal() {
 #[test]
 fn test_a_file_that_a_context_reaches_counts_as_a_hydra_file() {
     let dir = workspace();
-    let plain_only = |result: &CheckOutput| result.stdout.contains("across 1 file(s)");
-
     let before = check_in(dir.path(), &["extra/experiment"]);
-    assert!(plain_only(&before), "got: {}", before.stdout);
+    assert_eq!(before.lines(), [NO_CONTEXT_BASELINE]);
 
     write(
         dir.path(),
@@ -434,7 +440,9 @@ fn test_a_file_that_a_context_reaches_counts_as_a_hydra_file() {
         files,
         [
             "extra/experiment/baseline.yaml",
-            "extra/experiment/plain.yaml"
+            "extra/experiment/plain.yaml",
+            // Outside the given path, with a problem the launches report.
+            "conf/config.yaml",
         ]
     );
 
@@ -465,7 +473,7 @@ fn test_hydrust_toml_wins_over_pyproject() {
     let result = check_in(dir.path(), &["."]);
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), Vec::<&str>::new());
+    assert_eq!(result.lines(), [NO_CONTEXT_PRIMARY, NO_CONTEXT_BASELINE]);
 }
 
 #[test]
@@ -478,7 +486,7 @@ fn test_project_file_is_read_at_the_workspace_root() {
     );
 
     let nested = check_in(dir.path(), &["conf"]);
-    assert_eq!(nested.lines(), Vec::<&str>::new());
+    assert_eq!(nested.lines(), [NO_CONTEXT_PRIMARY]);
 
     let as_workspace = check_in(dir.path(), &["conf", "--workspace", "conf"]);
     assert_eq!(as_workspace.lines(), [UNRESOLVED_ORACLE]);
@@ -551,7 +559,7 @@ fn test_a_tool_table_is_reported_in_hydrust_toml_only() {
     );
     let result = check_in(dir.path(), &["."]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
+    assert_eq!(result.lines(), [UNRESOLVED_ORACLE, NO_CONTEXT_BASELINE]);
 }
 
 /// The project file and the `run` directive do not combine: each gives contexts of its
@@ -599,10 +607,12 @@ fn test_run_directive_states_the_context_of_a_file() {
     let result = check_in(dir.path(), &["extra/experiment/baseline.yaml"]);
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
+    // The launch also checks the primary config, which is outside the given path.
     assert_eq!(
         result.lines(),
         [
-            "extra/experiment/baseline.yaml:3:10: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option"
+            "extra/experiment/baseline.yaml:3:10: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option",
+            UNRESOLVED_ORACLE,
         ]
     );
 }
@@ -629,6 +639,7 @@ fn test_run_directive_that_does_not_reach_the_file_is_an_error() {
         [
             "conf/db/postgres.yaml:1:12: error: [invalid-hydra-parameter] Invalid 'run' directive: the runtime context does not reach this file",
             "conf/db/mysql.yaml:1:36: error: [invalid-hydra-parameter] Invalid 'run' directive: `config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
+            UNRESOLVED_ORACLE,
         ]
     );
 }

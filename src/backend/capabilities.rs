@@ -195,6 +195,9 @@ pub(crate) struct ClientFeatures {
     /// out-of-workspace Python search paths. Not advertised: it only refines
     /// which watchers `watched_files` registers.
     pub(crate) relative_patterns: bool,
+    /// The client shows the `relatedInformation` of a diagnostic. Not advertised: without
+    /// it, a diagnostic names the other file in its message.
+    pub(crate) related_information: bool,
 }
 
 impl ClientFeatures {
@@ -226,6 +229,12 @@ impl ClientFeatures {
             },
             relative_patterns: watched_files_caps
                 .and_then(|d| d.relative_pattern_support)
+                .unwrap_or(false),
+            related_information: capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.publish_diagnostics.as_ref())
+                .and_then(|p| p.related_information)
                 .unwrap_or(false),
         }
     }

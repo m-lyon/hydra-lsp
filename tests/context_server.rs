@@ -78,6 +78,9 @@ fn described(diagnostics: &[Diagnostic]) -> Vec<String> {
         .collect()
 }
 
+const NO_CONTEXT: &str =
+    "0: no-runtime-context: No runtime context: the defaults list is not checked";
+
 const ORACLE: &str = "2: unresolved-default: Could not find the config `db/oracle`: the config group `db` has no such option";
 
 async fn notify_watched(ctx: &mut TestContext, path: &str, typ: FileChangeType) {
@@ -100,16 +103,13 @@ async fn next_publish(ctx: &mut TestContext) -> PublishDiagnosticsParams {
 }
 
 #[tokio::test]
-async fn test_no_declaration_reports_no_unresolved_default() {
+async fn test_no_declaration_reports_no_unresolved_default_and_a_hint() {
     let mut ctx = context();
     ctx.initialize_with_pull_support().await;
     ctx.open_document("conf/config.yaml", PRIMARY.to_string())
         .await;
 
-    assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
-    );
+    assert_eq!(pull(&mut ctx, "conf/config.yaml").await, [NO_CONTEXT]);
 }
 
 #[tokio::test]
@@ -298,7 +298,10 @@ async fn test_the_project_file_is_reloaded_when_it_changes() {
     ctx.initialize().await;
     ctx.open_document("conf/config.yaml", PRIMARY.to_string())
         .await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_CONTEXT]
+    );
 
     write(ctx.workspace.path(), "hydrust.toml", PROJECT);
     notify_watched(&mut ctx, "hydrust.toml", FileChangeType::CREATED).await;
@@ -312,12 +315,18 @@ async fn test_the_project_file_is_reloaded_when_it_changes() {
         "[[context]]\nconfig-path = \"elsewhere\"\nconfig-name = \"config\"\n",
     );
     notify_watched(&mut ctx, "hydrust.toml", FileChangeType::CHANGED).await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_CONTEXT]
+    );
 
     // A file that cannot be read gives no context, and the server keeps running.
     write(ctx.workspace.path(), "hydrust.toml", "[[context]\n");
     notify_watched(&mut ctx, "hydrust.toml", FileChangeType::CHANGED).await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_CONTEXT]
+    );
 
     write(ctx.workspace.path(), "hydrust.toml", PROJECT);
     notify_watched(&mut ctx, "hydrust.toml", FileChangeType::CHANGED).await;
@@ -328,7 +337,10 @@ async fn test_the_project_file_is_reloaded_when_it_changes() {
 
     fs::remove_file(ctx.workspace.path().join("hydrust.toml")).unwrap();
     notify_watched(&mut ctx, "hydrust.toml", FileChangeType::DELETED).await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_CONTEXT]
+    );
 }
 
 #[tokio::test]
@@ -584,6 +596,9 @@ async fn test_a_config_change_asks_a_pull_client_to_refresh() {
     .await;
     ctx.open_document("conf/config.yaml", PRIMARY.to_string())
         .await;
+    // Opening a config asks for a refresh too.
+    let (id, _) = ctx.recv_request("workspace/diagnostic/refresh").await;
+    ctx.reply_ok(id).await;
     assert_eq!(pull(&mut ctx, "conf/config.yaml").await, [ORACLE]);
 
     write(ctx.workspace.path(), "conf/db/oracle.yaml", "port: 1521\n");
@@ -625,8 +640,5 @@ async fn test_a_tool_table_in_hydrust_toml_gives_no_context() {
     ctx.initialize_with_pull_support().await;
     ctx.open_document("conf/config.yaml", PRIMARY.to_string())
         .await;
-    assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
-    );
+    assert_eq!(pull(&mut ctx, "conf/config.yaml").await, [NO_CONTEXT]);
 }

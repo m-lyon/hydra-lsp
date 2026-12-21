@@ -1,6 +1,7 @@
 //! The diagnostics for a parsed Hydra YAML document.
 
 mod argument_types;
+mod composed;
 mod context;
 mod hydra_keywords;
 mod launch;
@@ -14,15 +15,20 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
+use crate::python::model::DefinitionInfo;
+
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{InstantiateDefaults, ParsedContent};
+use crate::yaml::{HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions};
 use argument_types::argument_type_diagnostics;
+pub use composed::Place;
+pub(crate) use context::EditorLaunches;
 use context::context_diagnostics;
-pub use context::{DocumentContexts, document_file_contexts};
+pub use context::{DocumentContexts, DocumentLaunches, document_file_contexts};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
+pub use launch::{LaunchCheck, LaunchDiagnostic, check_launch, label_disagreements};
 use missing_values::missing_value_diagnostics;
 use parameters::validate_parameters;
 pub use parameters::{matching_overloads, narrow_overloads};
@@ -77,11 +83,19 @@ pub fn validate_document(
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
 ) -> Result<Vec<Diagnostic>, String> {
-    validate_document_in_contexts(db, doc, rule_levels, defaults, python_config, None)
+    validate_document_in_contexts(
+        db,
+        doc,
+        rule_levels,
+        defaults,
+        python_config,
+        None,
+        &DocumentLaunches::default(),
+    )
 }
 
 /// [`validate_document`], with the diagnostics of the contexts the document runs in when
-/// `document` gives them.
+/// `document` gives them, and those of the `launches` that load it.
 pub fn validate_document_in_contexts(
     db: &dyn ty_python_semantic::Db,
     doc: Document,
@@ -89,6 +103,7 @@ pub fn validate_document_in_contexts(
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
     document: Option<&DocumentContexts<'_>>,
+    launches: &DocumentLaunches,
 ) -> Result<Vec<Diagnostic>, String> {
     let parsed = parsed_yaml(db, doc);
     let parsed_content = parsed.result().map_err(str::to_owned)?;
@@ -101,9 +116,10 @@ pub fn validate_document_in_contexts(
         rule_levels,
         python_config,
         checks.as_ref(),
+        &launches.composed,
     );
+    let suppressions = suppressed_rules(parsed_content, rule_levels);
     if let Some(document) = document {
-        let suppressions = suppressed_rules(parsed_content, rule_levels);
         diagnostics.extend(context_diagnostics(
             db,
             python_config,
@@ -112,8 +128,34 @@ pub fn validate_document_in_contexts(
             document,
             &suppressions,
         ));
-        sort_by_position(&mut diagnostics);
     }
+    diagnostics.extend(launches.diagnostics.iter().cloned());
+    let runnable = document.is_some_and(|document| document.contexts.is_runnable());
+    let rule = DiagnosticRule::NoRuntimeContext;
+    if !runnable
+        && !launches.loaded
+        && parsed_content.run_directives.is_empty()
+        && !suppressions.contains(&rule)
+        && let Some(defaults) = &parsed_content.defaults
+    {
+        let range = defaults.key_range;
+        let ignored = doc
+            .text(db)
+            .lines()
+            .nth(range.start.line as usize)
+            .is_some_and(|line| inline_suppressions(line).contains(&rule));
+        if !ignored {
+            diagnostics.push(diagnostic_in(
+                range,
+                rule.default_severity(),
+                Some(rule),
+                "No runtime context: the defaults list is not checked".to_string(),
+            ));
+        }
+    }
+    sort_by_position(&mut diagnostics);
+    let mut seen = HashSet::new();
+    diagnostics.retain(|d| seen.insert((format!("{:?}", d.range), d.message.clone())));
     Ok(rule_levels.apply(diagnostics))
 }
 
@@ -135,6 +177,48 @@ fn sort_by_position(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by_key(|d| (d.range.start.line, d.range.start.character));
 }
 
+fn target_position(object: &HydraObject) -> (u32, u32) {
+    (object.target.line, object.target.key_start)
+}
+
+/// The argument type, key and positional diagnostics of the node at `index` of `objects`.
+fn argument_diagnostics(
+    objects: &[HydraObject],
+    index: usize,
+    definition_info: Option<&DefinitionInfo>,
+    call_checks: Option<&DocumentCallChecks>,
+    suppressions: &HashSet<DiagnosticRule>,
+) -> Vec<Diagnostic> {
+    let target = &objects[index];
+    let mut diagnostics = Vec::new();
+    if let Some(check) = call_checks.and_then(|checks| checks.get(index)) {
+        let keys_match_an_overload = definition_info.is_some_and(|info| {
+            info.call_signature().is_some_and(|signature| {
+                !matching_overloads(target, signature, info.implicit_param()).is_empty()
+            })
+        });
+        diagnostics.extend(argument_type_diagnostics(
+            target,
+            objects,
+            check,
+            keys_match_an_overload,
+            suppressions,
+        ));
+    }
+    if let Some(info) = definition_info
+        && let Some((signature, display_name)) = info.checked_call()
+    {
+        diagnostics.extend(validate_parameters(
+            target,
+            signature,
+            &display_name,
+            info.implicit_param(),
+            suppressions,
+        ));
+    }
+    diagnostics
+}
+
 /// Validate all targets in a document.
 ///
 /// The rules `rule_levels` turns off are unioned with the file's own
@@ -143,13 +227,15 @@ fn sort_by_position(diagnostics: &mut [Diagnostic]) {
 /// their built-in severity: [`validate_document`] applies the configured ones.
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
-/// same document, adds the argument type diagnostics.
+/// same document, adds the argument type diagnostics. The argument rules skip the nodes
+/// whose `_target_` key is at a position in `composed`: a launch checks them.
 pub(crate) fn validate_parsed_content(
     db: &dyn ty_python_semantic::Db,
     parsed_content: &ParsedContent,
     rule_levels: &RuleSeverities,
     python_config: PythonConfig,
     call_checks: Option<&DocumentCallChecks>,
+    composed: &HashSet<(u32, u32)>,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
@@ -164,36 +250,20 @@ pub(crate) fn validate_parsed_content(
         let (target_diagnostics, definition_info) =
             validate_target(db, target, &suppressions, python_config);
         diagnostics.extend(target_diagnostics);
-
-        if let Some(check) = call_checks.and_then(|checks| checks.get(index)) {
-            let keys_match_an_overload = definition_info.as_ref().is_some_and(|info| {
-                info.call_signature().is_some_and(|signature| {
-                    !matching_overloads(target, signature, info.implicit_param()).is_empty()
-                })
-            });
-            diagnostics.extend(argument_type_diagnostics(
-                target,
+        let checked_in_launch = composed.contains(&target_position(target));
+        if !checked_in_launch {
+            diagnostics.extend(argument_diagnostics(
                 &parsed_content.hydra_objects,
-                check,
-                keys_match_an_overload,
+                index,
+                definition_info.as_ref(),
+                call_checks,
                 &suppressions,
             ));
         }
-
-        if let Some(info) = &definition_info
-            && let Some((signature, display_name)) = info.checked_call()
-        {
-            diagnostics.extend(validate_parameters(
-                target,
-                signature,
-                &display_name,
-                info.implicit_param(),
-                &suppressions,
-            ));
-        }
-
         diagnostics.extend(validate_hydra_keywords(target, &suppressions));
-        diagnostics.extend(missing_value_diagnostics(target, &suppressions));
+        if !checked_in_launch {
+            diagnostics.extend(missing_value_diagnostics(target, &suppressions));
+        }
     }
 
     sort_by_position(&mut diagnostics);
@@ -320,6 +390,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
+            &HashSet::new(),
         );
 
         // Should have at least 2 errors (invalid format and module not found)
@@ -413,6 +484,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
+            &HashSet::new(),
         );
         assert_eq!(
             codes(&diagnostics),
@@ -448,6 +520,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
+            &HashSet::new(),
         );
 
         assert!(
@@ -482,6 +555,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
+            &HashSet::new(),
         );
 
         let missing_param_diag = diagnostics.iter().find(|d| {
@@ -599,6 +673,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
+            &HashSet::new(),
         );
 
         assert!(
@@ -628,6 +703,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
+            &HashSet::new(),
         );
 
         assert!(

@@ -202,7 +202,7 @@ async fn test_a_document_with_no_context_gets_no_launch_diagnostics() {
 
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
+        ["0: no-runtime-context: No runtime context: the defaults list is not checked"]
     );
 }
 
@@ -281,5 +281,128 @@ async fn test_a_wildcard_option_checks_the_experiment_file_that_is_opened() {
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
         Vec::<String>::new()
+    );
+}
+
+const MODEL_PRIMARY: &str =
+    "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\ndb:\n  name: main\n";
+
+const MODEL_FRAGMENT: &str = "_target_: my_module.ClassWithInit\nvalue: 1\nsize: 2\n";
+
+const UNKNOWN_SIZE: &str =
+    "unknown-argument: Unknown parameter 'size' for 'ClassWithInit.__init__'";
+
+/// The arguments are checked after the merge. A problem in a closed fragment is shown on the
+/// defaults-list entry that loads it, and in the fragment once it is open.
+#[tokio::test]
+async fn test_a_problem_in_a_fragment_moves_to_the_fragment_when_it_is_opened() {
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.initialize_with_pull_support().await;
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+        .await;
+
+    assert_eq!(
+        pull(&mut ctx, "conf/config.yaml").await,
+        [format!("2: {UNKNOWN_SIZE} (in conf/db/mysql.yaml:3)")]
+    );
+
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+        .await;
+    assert_eq!(
+        pull(&mut ctx, "conf/db/mysql.yaml").await,
+        [format!("2: {UNKNOWN_SIZE}")]
+    );
+    assert_eq!(
+        pull(&mut ctx, "conf/config.yaml").await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn test_a_client_with_related_information_gets_a_link_to_the_fragment() {
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    let mut initialize = ctx.initialize_params(
+        hydrust::NegotiatedFeatures {
+            pull_diagnostics: true,
+            ..hydrust::NegotiatedFeatures::default()
+        },
+        None,
+    );
+    if let Some(text_document) = initialize.capabilities.text_document.as_mut() {
+        text_document.publish_diagnostics = Some(PublishDiagnosticsClientCapabilities {
+            related_information: Some(true),
+            ..Default::default()
+        });
+    }
+    ctx.request::<request::Initialize>(initialize).await;
+    ctx.notify::<notification::Initialized>(InitializedParams {})
+        .await;
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+        .await;
+
+    let report = ctx
+        .request::<DocumentDiagnosticRequest>(DocumentDiagnosticParams {
+            text_document: TextDocumentIdentifier {
+                uri: ctx.doc_uri("conf/config.yaml"),
+            },
+            identifier: None,
+            previous_result_id: None,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await;
+    let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) = report
+    else {
+        panic!("expected a full report, got {report:?}");
+    };
+    let [diagnostic] = full.full_document_diagnostic_report.items.as_slice() else {
+        panic!("expected one diagnostic, got {full:?}");
+    };
+    assert_eq!(
+        described(std::slice::from_ref(diagnostic)),
+        [format!("2: {UNKNOWN_SIZE}")]
+    );
+    let related = diagnostic
+        .related_information
+        .as_deref()
+        .unwrap_or_default();
+    assert_eq!(related.len(), 1);
+    assert_eq!(related[0].location.uri, ctx.doc_uri("conf/db/mysql.yaml"));
+    assert_eq!(related[0].location.range.start, Position::new(2, 0));
+}
+
+/// An edit to the primary config is published again in the open fragment, for a push client.
+#[tokio::test]
+async fn test_an_edit_to_the_primary_config_refreshes_the_open_fragment() {
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.initialize().await;
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+        .await;
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+        .await;
+
+    let without_name = MODEL_PRIMARY.replace("db:\n  name: main\n", "");
+    change(&mut ctx, "conf/config.yaml", 2, &without_name).await;
+
+    let fragment = ctx.doc_uri("conf/db/mysql.yaml");
+    let missing =
+        "0: missing-argument: Missing required parameter 'name' for 'ClassWithInit.__init__'";
+    let published = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let params = ctx.recv::<PublishDiagnosticsParams>().await;
+            if params.uri == fragment && described(&params.diagnostics).iter().any(|d| d == missing)
+            {
+                return described(&params.diagnostics);
+            }
+        }
+    })
+    .await
+    .expect("the fragment must be published again");
+    assert_eq!(
+        published,
+        [missing.to_string(), format!("2: {UNKNOWN_SIZE}")]
     );
 }

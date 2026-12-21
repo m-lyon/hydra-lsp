@@ -1,6 +1,7 @@
 //! `hydrust check`: set up the database, check each target and report the results.
 //! With `--trace-resolution`, also write how each `_target_` resolves to stderr.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -8,14 +9,15 @@ use anyhow::Context;
 use colored::Colorize;
 use ruff_db::files::{File, FilePath};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 use tracing::{debug, error, info, warn};
 
 use hydrust::{
-    Document, DocumentContexts, FileContexts, HydraDatabase, InstantiateDefaults, Launch,
-    NoOpenDocuments, OpenSet, ProjectFile, PythonConfig, ResolveError, RuleSeverities,
-    WildcardOptions, document_file_contexts, format_params_brief, is_hydra_text, load_project_file,
-    parsed_yaml, validate_document_in_contexts,
+    Document, DocumentContexts, DocumentLaunches, FileContexts, HydraDatabase, InstantiateDefaults,
+    Launch, LaunchCheck, NoOpenDocuments, OpenSet, Place, ProjectFile, PythonConfig, ResolveError,
+    RuleSeverities, WildcardOptions, check_launch, document_file_contexts, format_params_brief,
+    is_hydra_text, label_disagreements, load_project_file, parsed_yaml,
+    validate_document_in_contexts,
 };
 
 use crate::args::CheckOptions;
@@ -191,20 +193,52 @@ pub(crate) fn run(
     let mut reports = Vec::with_capacity(targets.len());
     let mut not_hydra = 0usize;
     let mut vanished = 0usize;
+    let mut files = Vec::with_capacity(targets.len());
     for target in &targets {
-        match check_target(
-            target,
+        match read_target(target, &db, python_config, &source) {
+            Ok(file) => files.push(file),
+            Err(CheckOutcome::Report(report)) => reports.push(report),
+            Err(CheckOutcome::NotHydra) => not_hydra += 1,
+            Err(CheckOutcome::Vanished) => vanished += 1,
+        }
+    }
+
+    let mut launches = launch_diagnostics(&db, python_config, rule_levels, defaults, &files);
+    for file in &files {
+        let path = file.doc.path(&db).map(|path| path.as_str().to_string());
+        let file_launches = path
+            .and_then(|path| launches.remove(&path))
+            .unwrap_or_default();
+        match check_file(
+            file,
             args,
             &db,
             python_config,
             rule_levels,
             defaults,
-            &source,
+            &file_launches,
         ) {
             CheckOutcome::Report(report) => reports.push(report),
             CheckOutcome::NotHydra => not_hydra += 1,
             CheckOutcome::Vanished => vanished += 1,
         }
+    }
+    // The launches also report in files outside the given paths.
+    let bases = [current_directory.as_std_path().to_path_buf()];
+    let mut outside: Vec<_> = launches
+        .into_iter()
+        .filter(|(_, launches)| !launches.diagnostics.is_empty())
+        .collect();
+    outside.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, launches) in outside {
+        let mut diagnostics = launches.diagnostics;
+        diagnostics.sort_by_key(|d| (d.range.start.line, d.range.start.character));
+        reports.push(FileReport {
+            path: display_path(std::path::Path::new(&path), &bases),
+            diagnostics: rule_levels.apply(diagnostics),
+            failure: None,
+            failure_code: None,
+        });
     }
 
     if reports.is_empty() {
@@ -246,6 +280,14 @@ enum CheckOutcome {
     Vanished,
 }
 
+/// A file that was read, with its contexts.
+struct ReadFile<'a> {
+    target: &'a CheckTarget,
+    doc: Document,
+    contexts: Option<FileContexts>,
+    is_hydra: bool,
+}
+
 /// The contexts of the file in `doc`, or `None` when `doc` has no path.
 fn target_contexts(
     doc: Document,
@@ -269,16 +311,13 @@ fn target_contexts(
     }
 }
 
-/// Check a single file.
-fn check_target(
-    target: &CheckTarget,
-    args: &CheckOptions,
+/// Read a file and find its contexts.
+fn read_target<'a>(
+    target: &'a CheckTarget,
     db: &HydraDatabase,
     python_config: PythonConfig,
-    rule_levels: &RuleSeverities,
-    defaults: InstantiateDefaults,
     source: &ContextSource<'_>,
-) -> CheckOutcome {
+) -> Result<ReadFile<'a>, CheckOutcome> {
     let file_path = &target.path;
     debug!("Checking file: {}", target.display);
 
@@ -297,9 +336,9 @@ fn check_target(
         Err(e) => {
             if !target.explicit && e.kind() == std::io::ErrorKind::NotFound {
                 warn!("Skipping {}: {e}", target.display);
-                return CheckOutcome::Vanished;
+                return Err(CheckOutcome::Vanished);
             }
-            return read_failure(&e);
+            return Err(read_failure(&e));
         }
     };
     let content = match String::from_utf8(bytes) {
@@ -307,9 +346,9 @@ fn check_target(
         Err(e) => {
             if !target.explicit && !is_hydra_text(&String::from_utf8_lossy(e.as_bytes())) {
                 debug!("Skipping non-Hydra file: {}", target.display);
-                return CheckOutcome::NotHydra;
+                return Err(CheckOutcome::NotHydra);
             }
-            return read_failure(&e);
+            return Err(read_failure(&e));
         }
     };
     debug!("File content length: {} bytes", content.len());
@@ -318,7 +357,108 @@ fn check_target(
     let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
     let doc = Document::new(db, content, 0, path);
     let contexts = target_contexts(doc, db, python_config, source);
-    let reached = contexts.as_ref().is_some_and(FileContexts::is_runnable);
+    Ok(ReadFile {
+        target,
+        doc,
+        contexts,
+        is_hydra,
+    })
+}
+
+/// Compose each launch of the files and place its diagnostics in the files, by path.
+fn launch_diagnostics(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    rule_levels: &RuleSeverities,
+    defaults: InstantiateDefaults,
+    files: &[ReadFile<'_>],
+) -> HashMap<String, DocumentLaunches> {
+    let open = OpenSet::default();
+    let mut checks = Vec::new();
+    let mut declared: Vec<Vec<(Document, Range)>> = Vec::new();
+    for file in files {
+        let Some(contexts) = file.contexts.as_ref().filter(|c| c.is_runnable()) else {
+            continue;
+        };
+        for (context, origin) in contexts.contexts.iter().zip(&contexts.origins) {
+            let declaration = (file.doc, origin.directive.unwrap_or_default());
+            if let Some(index) = checks
+                .iter()
+                .position(|check: &LaunchCheck| check.context == *context)
+            {
+                declared[index].push(declaration);
+                continue;
+            }
+            checks.push(check_launch(
+                db,
+                python_config,
+                &open,
+                context,
+                Some(origin),
+                defaults,
+                rule_levels,
+            ));
+            declared.push(vec![declaration]);
+        }
+    }
+    label_disagreements(&mut checks);
+
+    let mut by_path: HashMap<String, DocumentLaunches> = HashMap::new();
+    for (check, declarations) in checks.iter().zip(declared) {
+        for config in &check.composition.configs {
+            let launches = by_path.entry(config.path.as_str().to_string()).or_default();
+            launches.loaded = true;
+            launches
+                .composed
+                .extend(check.composed_targets(&config.path));
+        }
+        for found in &check.diagnostics {
+            if let Place::File { path, .. } = &found.place {
+                let launches = by_path.entry(path.as_str().to_string()).or_default();
+                launches.diagnostics.push(found.diagnostic.clone());
+                continue;
+            }
+            for (doc, declared_at) in &declarations {
+                let Some(path) = doc.path(db) else {
+                    continue;
+                };
+                let header = parsed_yaml(db, *doc)
+                    .result()
+                    .map(|parsed| parsed.file_suppressions.clone())
+                    .unwrap_or_default();
+                if header.iter().any(|rule| {
+                    found.diagnostic.code == Some(NumberOrString::String(rule.as_code().into()))
+                }) {
+                    continue;
+                }
+                let mut diagnostic = found.diagnostic.clone();
+                diagnostic.range = *declared_at;
+                let launches = by_path.entry(path.as_str().to_string()).or_default();
+                launches.diagnostics.push(diagnostic);
+            }
+        }
+    }
+    by_path
+}
+
+/// Check a file that was read, with what the known launches give it.
+fn check_file(
+    file: &ReadFile<'_>,
+    args: &CheckOptions,
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    rule_levels: &RuleSeverities,
+    defaults: InstantiateDefaults,
+    launches: &DocumentLaunches,
+) -> CheckOutcome {
+    let ReadFile {
+        target,
+        doc,
+        contexts,
+        is_hydra,
+    } = file;
+    let doc = *doc;
+    let reached = contexts.as_ref().is_some_and(FileContexts::is_runnable) || launches.loaded;
     if !is_hydra && !reached {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);
@@ -345,6 +485,7 @@ fn check_target(
         defaults,
         python_config,
         document.as_ref(),
+        launches,
     );
     let diagnostics = match validated {
         Ok(diagnostics) => diagnostics,

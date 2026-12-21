@@ -1,13 +1,16 @@
 //! Diagnostics for a Hydra document: answered on request for a pull client,
 //! or published after each edit for a push client.
 
+use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
+use crate::context::load_project_file;
 use crate::database::HydraDatabase;
+use crate::ide::diagnostics::EditorLaunches;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
 };
@@ -105,9 +108,18 @@ impl HydraLspBackend {
             (settings.rule_levels.clone(), settings.instantiate_defaults)
         };
         let docs = self.documents();
+        let related_information = self.client_features().related_information;
         move |db| {
             let open = open_set(&docs, db);
-            document_diagnostics(db, doc, &rule_levels, defaults, python_config, &open)
+            document_diagnostics(
+                db,
+                doc,
+                &rule_levels,
+                defaults,
+                python_config,
+                &open,
+                related_information,
+            )
         }
     }
 
@@ -139,29 +151,96 @@ impl HydraLspBackend {
         self.publish_diagnostics_for_document(uri).await;
     }
 
-    /// After a document is opened or edited: publish its diagnostics, for a push
-    /// client and while diagnostics are enabled. A document that is not a Hydra
-    /// file gets an empty list, which clears what was published before.
+    /// After a document is edited: publish its diagnostics, for a push client and while
+    /// diagnostics are enabled, and refresh the open documents that depend on it. A
+    /// document that is not a Hydra file gets an empty list, which clears what was
+    /// published before.
     pub(super) async fn refresh_after_edit(&self, uri: &Url) {
         if self.settings.read().features.diagnostics {
             self.publish_diagnostics_if_needed(uri).await;
+            self.refresh_dependents(uri).await;
         }
     }
 
-    /// After a config file is opened or closed: publish the diagnostics of every open
-    /// document, for a push client and while diagnostics are enabled.
+    /// After a document is opened or closed, while diagnostics are enabled. For a config,
+    /// refresh every open document: an open buffer can change what a launch loads, and
+    /// where its diagnostics are shown. Otherwise publish the document's own, for a push
+    /// client.
     pub(super) async fn refresh_after_open_or_close(&self, uri: &Url) {
-        if !self.settings.read().features.diagnostics || self.negotiated().pull_diagnostics {
+        if !self.settings.read().features.diagnostics {
             return;
         }
+        let negotiated = self.negotiated();
         let is_config = uri.to_file_path().is_ok_and(|path| is_yaml_path(&path));
-        if is_config {
+        if !is_config {
+            self.publish_diagnostics_if_needed(uri).await;
+        } else if !negotiated.pull_diagnostics {
             self.publish_open_documents("refresh_after_open_or_close")
                 .await;
-        } else {
-            // Only this document can have changed.
-            self.publish_diagnostics_for_document(uri).await;
+        } else if negotiated.diagnostic_refresh {
+            self.outbox.workspace_diagnostic_refresh();
         }
+    }
+
+    /// Refresh the other open documents whose diagnostics depend on the config `uri`: a
+    /// launch they show loads it. A pull client re-pulls all of them.
+    async fn refresh_dependents(&self, uri: &Url) {
+        let Ok(path) = uri.to_file_path() else {
+            return;
+        };
+        let Some(path) = SystemPathBuf::from_path_buf(path)
+            .ok()
+            .filter(|p| is_yaml_path(p.as_std_path()))
+        else {
+            return;
+        };
+        let negotiated = self.negotiated();
+        if negotiated.pull_diagnostics && !negotiated.diagnostic_refresh {
+            return;
+        }
+        let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
+            return;
+        };
+        let (rule_levels, defaults) = {
+            let settings = self.settings.read();
+            (settings.rule_levels.clone(), settings.instantiate_defaults)
+        };
+        let docs = self.documents();
+        let changed = uri.clone();
+        let job = move |db: &HydraDatabase| {
+            let open = open_set(&docs, db);
+            let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
+            let editor = EditorLaunches {
+                open: &open,
+                project: project.as_ref(),
+                defaults,
+                rule_levels: &rule_levels,
+                related_information: false,
+            };
+            docs.iter()
+                .filter(|(uri, doc)| **uri != changed && !doc.text(db).is_empty())
+                .filter(|(_, doc)| editor.depends_on(db, python_config, **doc, &path))
+                .map(|(uri, _)| uri.clone())
+                .collect::<Vec<_>>()
+        };
+        let PoolOutcome::Completed(dependents) =
+            PoolOutcome::from_received(spawn_on_pool(&self.worker_pool, db, job).await)
+        else {
+            return;
+        };
+        if dependents.is_empty() {
+            return;
+        }
+        if negotiated.pull_diagnostics {
+            self.outbox.workspace_diagnostic_refresh();
+            return;
+        }
+        futures::future::join_all(
+            dependents
+                .iter()
+                .map(|uri| self.publish_diagnostics_for_document(uri)),
+        )
+        .await;
     }
 
     /// Publish the diagnostics of every open document. For a push client only.

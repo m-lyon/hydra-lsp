@@ -168,6 +168,8 @@ overrides = [[], ["predictor=baseline"]]
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
 
+In a runtime context, the argument rules check the composed config: a value can come from any file of the runtime context. Each problem is reported on the line that causes it, also in a file outside the given paths. A config with a defaults list and no runtime context gets the `no-runtime-context` hint.
+
 #### Continuous integration
 
 `--output-format github` emits GitHub Actions workflow commands, so

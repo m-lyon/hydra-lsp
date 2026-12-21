@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ruff_db::files::File;
+use ruff_db::source::source_text;
 use ruff_db::system::SystemPath;
 
 use crate::yaml::document::{Document, ParsedYaml, parsed_yaml, parsed_yaml_file};
@@ -20,6 +21,15 @@ impl ConfigDocument {
         match self {
             Self::Open(doc) => parsed_yaml(db, doc),
             Self::Disk(file) => parsed_yaml_file(db, file),
+        }
+    }
+
+    /// The text of the line `line`, 0-based.
+    pub fn line(self, db: &dyn ruff_db::Db, line: u32) -> Option<String> {
+        let nth = |text: &str| text.lines().nth(line as usize).map(str::to_string);
+        match self {
+            Self::Open(doc) => nth(doc.text(db)),
+            Self::Disk(file) => nth(source_text(db, file).as_str()),
         }
     }
 }
@@ -68,6 +78,10 @@ impl OpenSet {
 
     pub fn is_empty(&self) -> bool {
         self.by_path.is_empty()
+    }
+
+    pub fn documents(&self) -> impl Iterator<Item = Document> + '_ {
+        self.by_path.values().copied()
     }
 }
 
