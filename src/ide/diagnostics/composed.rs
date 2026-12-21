@@ -11,9 +11,7 @@ use tower_lsp::lsp_types::{Diagnostic, Position, Range};
 use super::argument_diagnostics;
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
-use crate::compose::{
-    ComposedKind, ComposedMapping, ComposedNode, Composition, OpenSet, Source, compose,
-};
+use crate::compose::{ComposedKind, ComposedMapping, ComposedNode, Composition, Source, compose};
 use crate::context::Context;
 use crate::python::call_check::check_calls;
 use crate::python::environment::PythonConfig;
@@ -46,8 +44,6 @@ pub(crate) fn is_checked(composition: &Composition) -> bool {
 struct LaunchKey<'db> {
     #[returns(ref)]
     context: Context,
-    #[returns(ref)]
-    open: OpenSet,
     defaults: InstantiateDefaults,
     check_types: bool,
 }
@@ -57,12 +53,11 @@ struct LaunchKey<'db> {
 pub(crate) fn composed_diagnostics(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    open: &OpenSet,
     context: &Context,
     defaults: InstantiateDefaults,
     check_types: bool,
 ) -> Arc<Vec<(Place, Diagnostic)>> {
-    let key = LaunchKey::new(db, context.clone(), open.clone(), defaults, check_types);
+    let key = LaunchKey::new(db, context.clone(), defaults, check_types);
     launch_argument_diagnostics(db, python, key)
 }
 
@@ -72,7 +67,7 @@ fn launch_argument_diagnostics<'db>(
     python: PythonConfig,
     key: LaunchKey<'db>,
 ) -> Arc<Vec<(Place, Diagnostic)>> {
-    let composition = compose(db, python, key.open(db), key.context(db));
+    let composition = compose(db, python, key.context(db));
     if !is_checked(&composition) {
         return Arc::default();
     }

@@ -1,11 +1,13 @@
 //! Where the text of a config comes from: an open editor buffer, or the file on disk.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ruff_db::files::File;
 use ruff_db::source::source_text;
 use ruff_db::system::SystemPath;
+use salsa::Setter;
 
 use crate::yaml::document::{Document, ParsedYaml, parsed_yaml, parsed_yaml_file};
 
@@ -93,12 +95,84 @@ impl OpenDocuments for OpenSet {
     }
 }
 
+/// Every document the editor has opened that has a path, by path. A closed document keeps
+/// its input, with no text.
+#[salsa::input(singleton)]
+struct EditorDocuments {
+    #[returns(ref)]
+    by_path: BTreeMap<String, Document>,
+}
+
+#[salsa::interned]
+struct EditorPath<'db> {
+    #[returns(ref)]
+    key: String,
+}
+
+pub(crate) fn create_editor_documents(db: &dyn salsa::Database) {
+    EditorDocuments::new(db, BTreeMap::new());
+}
+
+/// Record that the editor opened `doc`. Call it once, when the input is created.
+pub fn add_editor_document(db: &mut dyn salsa::Database, doc: Document) {
+    let Some(path) = doc.path(db) else {
+        return;
+    };
+    let key = path_key(path.as_str(), cfg!(windows));
+    let documents = EditorDocuments::get(db);
+    let mut by_path = documents.by_path(db).clone();
+    by_path.insert(key, doc);
+    documents.set_by_path(db).to(by_path);
+}
+
+/// The document open at the path `path`. A query reads one path at a time, so opening or
+/// closing another file does not change what it read.
+#[salsa::tracked(returns(copy))]
+fn editor_document<'db>(db: &'db dyn salsa::Database, path: EditorPath<'db>) -> Option<Document> {
+    let doc = *EditorDocuments::try_get(db)?
+        .by_path(db)
+        .get(path.key(db))?;
+    (!doc.text(db).is_empty()).then_some(doc)
+}
+
+/// The documents open in the editor, as the database holds them. Records each path it is
+/// asked for.
+pub(crate) struct EditorOpen<'a> {
+    db: &'a dyn salsa::Database,
+    read: RefCell<Vec<String>>,
+}
+
+impl<'a> EditorOpen<'a> {
+    pub(crate) fn new(db: &'a dyn salsa::Database) -> Self {
+        Self {
+            db,
+            read: RefCell::default(),
+        }
+    }
+
+    /// The keys of the paths it was asked for.
+    pub(crate) fn into_read(self) -> Vec<String> {
+        let mut read = self.read.into_inner();
+        read.sort_unstable();
+        read.dedup();
+        read
+    }
+}
+
+impl OpenDocuments for EditorOpen<'_> {
+    fn open_document(&self, path: &SystemPath) -> Option<Document> {
+        let key = path_key(path.as_str(), cfg!(windows));
+        self.read.borrow_mut().push(key.clone());
+        editor_document(self.db, EditorPath::new(self.db, key))
+    }
+}
+
 /// Whether `a` and `b` name one file.
 pub(crate) fn same_path(a: &SystemPath, b: &SystemPath) -> bool {
     path_key(a.as_str(), cfg!(windows)) == path_key(b.as_str(), cfg!(windows))
 }
 
-fn path_key(path: &str, windows: bool) -> String {
+pub(crate) fn path_key(path: &str, windows: bool) -> String {
     if !windows {
         return path.to_string();
     }

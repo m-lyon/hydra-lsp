@@ -18,8 +18,8 @@ pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
-pub(crate) use source::same_path;
-pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet};
+pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet, add_editor_document};
+pub(crate) use source::{EditorOpen, create_editor_documents, same_path};
 pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
 pub use version_base::{VersionBase, YML_EXTENSION};
 
@@ -138,8 +138,8 @@ mod tests {
     use super::composition::test_support::{composed, context, env, json};
     use super::test_support::Fixture;
     use super::{
-        Cause, ComposeErrorKind, ComposedConfig, Composition, Inclusion, NotComposed, OpenSet,
-        Source, VersionBase, compose,
+        Cause, ComposeErrorKind, ComposedConfig, Composition, Inclusion, NotComposed, Source,
+        VersionBase, add_editor_document, compose,
     };
     use crate::yaml::document::Document;
 
@@ -461,7 +461,7 @@ mod tests {
         let of = |primary: &str, version_base| {
             let mut launch = context(&fixture, primary, &[]);
             launch.version_base = version_base;
-            json(&compose(&db, python, &OpenSet::default(), &launch).root)
+            json(&compose(&db, python, &launch).root)
         };
 
         for legacy in [VersionBase::Compat, VersionBase::Unknown] {
@@ -816,15 +816,14 @@ mod tests {
         let fixture = app();
         let (db, python) = env(&fixture);
         let mut launch = context(&fixture, "absent", &[]);
-        let open = OpenSet::default();
 
         assert_eq!(
-            compose(&db, python, &open, &launch).not_composed,
+            compose(&db, python, &launch).not_composed,
             Some(NotComposed::PrimaryNotFound)
         );
         launch.primary_config = None;
         assert_eq!(
-            compose(&db, python, &open, &launch).not_composed,
+            compose(&db, python, &launch).not_composed,
             Some(NotComposed::NoPrimary)
         );
     }
@@ -1180,7 +1179,7 @@ mod tests {
             .search_path
             .push(SearchPathRoot::parse("pkg://not_installed.conf"));
 
-        let composition = compose(&db, python, &OpenSet::default(), &launch);
+        let composition = compose(&db, python, &launch);
 
         assert_eq!(composition.errors, []);
         assert!(!composition.complete);
@@ -1263,11 +1262,10 @@ mod tests {
         let fixture = app();
         let (mut db, python) = env(&fixture);
         let launch = context(&fixture, "config", &[]);
-        let open = OpenSet::default();
         let port = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
 
-        let first = compose(&db, python, &open, &launch);
-        assert!(Arc::ptr_eq(&first, &compose(&db, python, &open, &launch)));
+        let first = compose(&db, python, &launch);
+        assert!(Arc::ptr_eq(&first, &compose(&db, python, &launch)));
         assert_eq!(port(&first), Some(r#""localhost""#.to_string()));
 
         // A file that the launch does not reach: the cached composition stays.
@@ -1275,12 +1273,12 @@ mod tests {
         File::sync_path(&mut db, &unreached);
         let created = fixture.write("conf/other/new.yaml", "a: 1\n");
         File::sync_path(&mut db, &created);
-        assert!(Arc::ptr_eq(&first, &compose(&db, python, &open, &launch)));
+        assert!(Arc::ptr_eq(&first, &compose(&db, python, &launch)));
 
         // A file that the launch reaches.
         let reached = fixture.write("conf/db/mysql.yaml", "host: remote\n");
         File::sync_path(&mut db, &reached);
-        let second = compose(&db, python, &open, &launch);
+        let second = compose(&db, python, &launch);
         assert_eq!(port(&second), Some(r#""remote""#.to_string()));
         assert_eq!(
             merge_order(&second),
@@ -1293,12 +1291,12 @@ mod tests {
             "defaults:\n  - db: mysql\n  - optional cache: redis\n",
         );
         File::sync_path(&mut db, &optional);
-        let third = compose(&db, python, &open, &launch);
+        let third = compose(&db, python, &launch);
         assert_eq!(merge_order(&third), ["db/mysql", "config"]);
         let cache = fixture.write("conf/cache/redis.yaml", "ttl: 60\n");
         File::sync_path(&mut db, &cache);
         assert_eq!(
-            merge_order(&compose(&db, python, &open, &launch)),
+            merge_order(&compose(&db, python, &launch)),
             ["db/mysql", "cache/redis", "config"]
         );
     }
@@ -1322,11 +1320,12 @@ mod tests {
             1,
             Some(fixture.path("conf/server/lighttpd.yaml")),
         );
-        let open = OpenSet::new(&db, [buffer, unsaved]);
 
-        let on_disk = compose(&db, python, &OpenSet::default(), &launch);
+        let on_disk = compose(&db, python, &launch);
         assert_eq!(host(&on_disk), Some(r#""localhost""#.to_string()));
-        let with_buffer = compose(&db, python, &open, &launch);
+        add_editor_document(&mut db, buffer);
+        add_editor_document(&mut db, unsaved);
+        let with_buffer = compose(&db, python, &launch);
         assert_eq!(host(&with_buffer), Some(r#""buffer""#.to_string()));
         let mysql = with_buffer
             .configs
@@ -1336,7 +1335,7 @@ mod tests {
         assert_eq!(mysql.document, super::ConfigDocument::Open(buffer));
 
         let lighttpd = context(&fixture, "config", &["server=lighttpd"]);
-        let composition = compose(&db, python, &open, &lighttpd);
+        let composition = compose(&db, python, &lighttpd);
         assert_eq!(composition.errors, []);
         assert_eq!(
             composition.get_path(&["server", "name"]).map(json),
@@ -1346,9 +1345,9 @@ mod tests {
         // An edit of the buffer is a new composition. An edit of a buffer that the launch
         // does not read is not.
         buffer.set_text(&mut db).to("host: edited\n".to_string());
-        let edited = compose(&db, python, &open, &launch);
+        let edited = compose(&db, python, &launch);
         assert_eq!(host(&edited), Some(r#""edited""#.to_string()));
         unsaved.set_text(&mut db).to("name: changed\n".to_string());
-        assert!(Arc::ptr_eq(&edited, &compose(&db, python, &open, &launch)));
+        assert!(Arc::ptr_eq(&edited, &compose(&db, python, &launch)));
     }
 }

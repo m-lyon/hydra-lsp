@@ -151,11 +151,17 @@ fn test_check_call_is_silent_where_config_store_can_make_the_launch_valid() {
 fn test_invalid_launch_can_be_turned_off_and_lowered() {
     let dir = workspace();
 
-    let ignored = call_in(dir.path(), &["db=oracle", "--ignore", "invalid-runtime-context"]);
+    let ignored = call_in(
+        dir.path(),
+        &["db=oracle", "--ignore", "invalid-runtime-context"],
+    );
     assert_eq!(ignored.code, 0, "got: {}", ignored.stderr);
     assert_eq!(ignored.lines(), Vec::<&str>::new());
 
-    let lowered = call_in(dir.path(), &["db=oracle", "--warn", "invalid-runtime-context"]);
+    let lowered = call_in(
+        dir.path(),
+        &["db=oracle", "--warn", "invalid-runtime-context"],
+    );
     assert_eq!(lowered.code, 0, "got: {}", lowered.stderr);
     assert_eq!(
         lowered.lines(),

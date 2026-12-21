@@ -162,28 +162,21 @@ impl HydraLspBackend {
         }
     }
 
-    /// After a document is opened or closed, while diagnostics are enabled. For a config,
-    /// refresh every open document: an open buffer can change what a launch loads, and
-    /// where its diagnostics are shown. Otherwise publish the document's own, for a push
-    /// client.
-    pub(super) async fn refresh_after_open_or_close(&self, uri: &Url) {
+    /// After a document is opened or closed: publish its diagnostics, for a push client and
+    /// while diagnostics are enabled, and refresh the open documents whose runtime contexts
+    /// read it.
+    pub(super) async fn refresh_after_open_or_close(&self, uri: &Url, opened: bool) {
         if !self.settings.read().features.diagnostics {
             return;
         }
-        let negotiated = self.negotiated();
-        let is_config = uri.to_file_path().is_ok_and(|path| is_yaml_path(&path));
-        if !is_config {
+        if opened {
             self.publish_diagnostics_if_needed(uri).await;
-        } else if !negotiated.pull_diagnostics {
-            self.publish_open_documents("refresh_after_open_or_close")
-                .await;
-        } else if negotiated.diagnostic_refresh {
-            self.outbox.workspace_diagnostic_refresh();
         }
+        self.refresh_dependents(uri).await;
     }
 
     /// Refresh the other open documents whose diagnostics depend on the config `uri`: a
-    /// launch they show loads it. A pull client re-pulls all of them.
+    /// runtime context they show reads it. A pull client re-pulls all of them.
     async fn refresh_dependents(&self, uri: &Url) {
         let Ok(path) = uri.to_file_path() else {
             return;

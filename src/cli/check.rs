@@ -373,7 +373,6 @@ fn launch_diagnostics(
     defaults: InstantiateDefaults,
     files: &[ReadFile<'_>],
 ) -> HashMap<String, DocumentLaunches> {
-    let open = OpenSet::default();
     let mut checks = Vec::new();
     let mut declared: Vec<Vec<(Document, Range)>> = Vec::new();
     for file in files {
@@ -392,7 +391,6 @@ fn launch_diagnostics(
             checks.push(check_launch(
                 db,
                 python_config,
-                &open,
                 context,
                 Some(origin),
                 defaults,

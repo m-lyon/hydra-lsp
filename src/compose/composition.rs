@@ -7,7 +7,7 @@ use tower_lsp::lsp_types::{Position, Range};
 
 use super::order::{is_hydra_key, merge_order};
 use super::search_path::ResolvedSearchPath;
-use super::source::{ConfigDocument, OpenDocuments, OpenSet, same_path};
+use super::source::{ConfigDocument, EditorOpen, OpenDocuments, path_key, same_path};
 use super::tree::{ComposedEntry, ComposedKind, ComposedNode, ConfigId, Source};
 use super::value::{parse_value, sweep_function};
 use crate::context::{Context, Override, OverrideKind};
@@ -232,6 +232,8 @@ pub struct Composition {
     pub errors: Vec<ComposeError>,
     pub complete: bool,
     pub not_composed: Option<NotComposed>,
+    /// The paths it looked for an open document at.
+    pub read: Vec<String>,
 }
 
 /// A mapping of the composed config that has a `_target_` key.
@@ -254,6 +256,7 @@ impl Composition {
             errors: Vec::new(),
             complete,
             not_composed: Some(reason),
+            read: Vec::new(),
         }
     }
 
@@ -286,6 +289,12 @@ impl Composition {
             .enumerate()
             .filter(move |(_, config)| same_path(&config.path, path))
             .map(|(index, _)| ConfigId(index as u32))
+    }
+
+    /// Whether the launch reads the file `path`: it loads it, or looked for it.
+    pub fn reads(&self, path: &SystemPath) -> bool {
+        let key = path_key(path.as_str(), cfg!(windows));
+        self.loads(path) || self.read.binary_search(&key).is_ok()
     }
 
     /// Whether the launch loads the file `path`.
@@ -363,27 +372,22 @@ fn empty_root() -> ComposedNode {
     root
 }
 
-/// The key of [`composition`]: a launch, among the documents that are open.
+/// The key of [`composition`]: a launch. The open documents it reads are read through the
+/// database.
 #[salsa::interned(debug)]
 struct ComposeKey<'db> {
     #[returns(ref)]
     context: Context,
-    #[returns(ref)]
-    open: OpenSet,
 }
 
-/// Compose the launch `context`
+/// Compose the launch `context`, with the documents open in the editor in place of their
+/// files.
 pub fn compose(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    open: &OpenSet,
     context: &Context,
 ) -> Arc<Composition> {
-    composition(
-        db,
-        python,
-        ComposeKey::new(db, context.clone(), open.clone()),
-    )
+    composition(db, python, ComposeKey::new(db, context.clone()))
 }
 
 #[salsa::tracked(returns(clone), lru = 256)]
@@ -394,9 +398,11 @@ fn composition<'db>(
 ) -> Arc<Composition> {
     tracing::debug!("composition: executing (cache miss)");
     let context = key.context(db);
-    let open = key.open(db);
-    let search_path = context.resolve(db, python, open);
-    Arc::new(compose_on(db, &search_path, open, context))
+    let open = EditorOpen::new(db);
+    let search_path = context.resolve(db, python, &open);
+    let mut composition = compose_on(db, &search_path, &open, context);
+    composition.read = open.into_read();
+    Arc::new(composition)
 }
 
 /// Compose the launch `context` on its resolved search path.
@@ -486,6 +492,7 @@ fn compose_on(
         errors,
         complete: merged.complete,
         not_composed: None,
+        read: Vec::new(),
     }
 }
 
@@ -647,7 +654,7 @@ pub(crate) mod test_support {
     pub(crate) fn composed(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Composition {
         let (db, python) = env(fixture);
         let context = context(fixture, primary, overrides);
-        Arc::unwrap_or_clone(compose(&db, python, &OpenSet::default(), &context))
+        Arc::unwrap_or_clone(compose(&db, python, &context))
     }
 
     /// `node` as JSON, with each scalar as the value OmegaConf loads, and the keys in

@@ -269,7 +269,7 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{NoOpenDocuments, OpenSet, compose};
+    use crate::compose::{NoOpenDocuments, compose};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::parse;
@@ -704,7 +704,7 @@ mod tests {
             assert_eq!(found.contexts.len(), 1);
             assert_eq!(found.contexts[0].overrides[0].to_string(), "+experiment=*");
             assert!(!found.contexts[0].unexpanded_wildcards);
-            let composition = compose(&db, python, &OpenSet::default(), &found.contexts[0]);
+            let composition = compose(&db, python, &found.contexts[0]);
             assert_eq!(composition.errors, []);
             assert!(!composition.complete);
         }

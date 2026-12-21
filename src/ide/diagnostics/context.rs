@@ -157,23 +157,13 @@ impl EditorLaunches<'_> {
             return found;
         };
         let check = |context, origin| {
-            check_launch(
-                db,
-                python,
-                self.open,
-                context,
-                origin,
-                self.defaults,
-                self.rule_levels,
-            )
+            check_launch(db, python, context, origin, self.defaults, self.rule_levels)
         };
         let own = contexts.filter(|contexts| contexts.is_runnable());
         let launches = self.launches(db, python, doc, own);
         let (mut checks, declared): (Vec<LaunchCheck>, Vec<Range>) = launches
             .iter()
-            .filter(|(context, _)| {
-                own.is_some() || compose(db, python, self.open, context).loads(path)
-            })
+            .filter(|(context, _)| own.is_some() || compose(db, python, context).loads(path))
             .map(|(context, origin)| {
                 let declared_at = origin.as_ref().and_then(|origin| origin.directive);
                 (
@@ -258,9 +248,9 @@ impl EditorLaunches<'_> {
         let contexts = self.runnable_contexts(db, python, doc);
         self.launches(db, python, doc, contexts.as_ref())
             .iter()
-            .map(|(context, _)| compose(db, python, self.open, context))
+            .map(|(context, _)| compose(db, python, context))
             .filter(|composition| contexts.is_some() || composition.loads(own_path))
-            .any(|composition| composition.loads(path))
+            .any(|composition| composition.reads(path))
     }
 
     fn runnable_contexts(

@@ -204,7 +204,7 @@ So the diagnostics job makes the decision. `document_diagnostics` in `src/ide/di
 
 When the project file or a config file changes on disk, the runtime thread only calls `File::sync_path` for it. Nothing is parsed there; the next job reads the file again.
 
-The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context and the set of open documents that the job was given. It reads only the configs that the launch loads, so an edit to another file leaves the cached result in place. Nothing of it runs on the runtime thread.
+The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context. It reads an open document through a salsa input, one path at a time; the runtime thread sets that input when it first creates a document. So an edit, or the opening or closing of a file that the launch does not read, leaves the cached result in place. Nothing of it runs on the runtime thread.
 
 The cursor requests still gate on `is_hydra_file` on the runtime thread. A file that only a project-file context makes a Hydra file gets diagnostics, and no hover or completion.
 
@@ -259,7 +259,7 @@ The outbox helps a little: logging is a plain call, so the only `.await` in `did
 
 **Cold pushes can fill every handler slot.** For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
 
-**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, opening or closing a config pushes for every open document, and so does a change on disk. An *edit* to an open buffer pushes only for that buffer: fanning out would recompute every open document on each keystroke. So when a push client adds `hydra.searchpath` to an open primary config, the other open documents update only at their next edit, or when the buffer is opened, closed or saved to disk. The open and close fan-out also holds the handler slot until every push is done, which adds to the cold-push gap above when many configs are restored at startup.
+**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, a change on disk pushes for every open document. Opening, closing or editing a config pushes for the open documents whose runtime contexts read it; a worker-pool job finds them.
 
 ## Where this lives in the code
 

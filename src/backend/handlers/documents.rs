@@ -1,7 +1,6 @@
 use tower_lsp::lsp_types::*;
 
 use crate::backend::HydraLspBackend;
-use crate::yaml::is_yaml_path;
 
 impl HydraLspBackend {
     pub(super) async fn did_open_notification(&self, params: DidOpenTextDocumentParams) {
@@ -17,7 +16,7 @@ impl HydraLspBackend {
         }
         self.outbox
             .log(MessageType::INFO, format!("Document opened: {}", uri));
-        self.refresh_after_open_or_close(&uri).await;
+        self.refresh_after_open_or_close(&uri, true).await;
     }
 
     pub(super) async fn did_change_notification(&self, params: DidChangeTextDocumentParams) {
@@ -70,8 +69,6 @@ impl HydraLspBackend {
             .log(MessageType::INFO, format!("Document closed: {}", uri));
 
         // The other open documents now read this file from disk.
-        if uri.to_file_path().is_ok_and(|path| is_yaml_path(&path)) {
-            self.refresh_after_open_or_close(&uri).await;
-        }
+        self.refresh_after_open_or_close(&uri, false).await;
     }
 }

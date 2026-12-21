@@ -596,9 +596,6 @@ async fn test_a_config_change_asks_a_pull_client_to_refresh() {
     .await;
     ctx.open_document("conf/config.yaml", PRIMARY.to_string())
         .await;
-    // Opening a config asks for a refresh too.
-    let (id, _) = ctx.recv_request("workspace/diagnostic/refresh").await;
-    ctx.reply_ok(id).await;
     assert_eq!(pull(&mut ctx, "conf/config.yaml").await, [ORACLE]);
 
     write(ctx.workspace.path(), "conf/db/oracle.yaml", "port: 1521\n");

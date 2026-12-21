@@ -11,7 +11,7 @@ use tower_lsp::lsp_types::{Diagnostic, Range};
 use super::composed::{Place, composed_diagnostics, is_checked};
 use super::diagnostic_in;
 use super::unresolved_default::unresolved_defaults;
-use crate::compose::{Cause, Composition, Inclusion, NotComposed, OpenSet, compose, same_path};
+use crate::compose::{Cause, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path};
 use crate::context::{Context, ContextOrigin, parent_group};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
@@ -72,13 +72,12 @@ impl LaunchCheck {
 pub fn check_launch(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    open: &OpenSet,
     context: &Context,
     origin: Option<&ContextOrigin>,
     defaults: InstantiateDefaults,
     rule_levels: &RuleSeverities,
 ) -> LaunchCheck {
-    let composition = compose(db, python, open, context);
+    let composition = compose(db, python, context);
     let mut diagnostics = Vec::new();
     let mut report = |place: Place, rule: DiagnosticRule, message: String| {
         let range = match &place {
@@ -123,7 +122,8 @@ pub fn check_launch(
     }
 
     if composition.is_composed() {
-        let search_path = context.resolve(db, python, open);
+        let open = EditorOpen::new(db);
+        let search_path = context.resolve(db, python, &open);
         let mut checked: Vec<&SystemPathBuf> = Vec::new();
         for config in &composition.configs {
             if checked.iter().any(|path| same_path(path, &config.path)) {
@@ -139,7 +139,7 @@ pub fn check_launch(
                 continue;
             };
             let group = parent_group(&config.config_path);
-            for unresolved in unresolved_defaults(db, &search_path, open, group, defaults) {
+            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults) {
                 report(
                     Place::File {
                         path: config.path.clone(),
@@ -153,7 +153,7 @@ pub fn check_launch(
     }
 
     let check_types = !rule_levels.is_off(DiagnosticRule::InvalidArgumentType);
-    let composed = composed_diagnostics(db, python, open, context, defaults, check_types);
+    let composed = composed_diagnostics(db, python, context, defaults, check_types);
     diagnostics.extend(composed.iter().map(|(place, diagnostic)| LaunchDiagnostic {
         place: place.clone(),
         diagnostic: diagnostic.clone(),
