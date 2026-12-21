@@ -46,7 +46,7 @@ impl<F: Fn(&SystemPath) -> Option<Document>> OpenDocuments for F {
 }
 
 /// The documents that are open in the editor, by path, as they were when the protocol
-/// thread made a job. It is a value, so a salsa query can take it as part of its key.
+/// thread made a job.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct OpenSet {
     by_path: Arc<BTreeMap<String, Document>>,
@@ -79,8 +79,7 @@ impl OpenDocuments for OpenSet {
     }
 }
 
-/// Whether `a` and `b` name one file. On Windows, the case of the drive letter and the
-/// kind of separator do not count.
+/// Whether `a` and `b` name one file.
 pub(crate) fn same_path(a: &SystemPath, b: &SystemPath) -> bool {
     path_key(a.as_str(), cfg!(windows)) == path_key(b.as_str(), cfg!(windows))
 }

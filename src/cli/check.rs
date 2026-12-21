@@ -14,8 +14,8 @@ use tracing::{debug, error, info, warn};
 use hydrust::{
     Document, DocumentContexts, FileContexts, HydraDatabase, InstantiateDefaults, Launch,
     NoOpenDocuments, OpenSet, ProjectFile, PythonConfig, ResolveError, RuleSeverities,
-    document_file_contexts, format_params_brief, is_hydra_text, load_project_file, parsed_yaml,
-    validate_document_in_contexts,
+    WildcardOptions, document_file_contexts, format_params_brief, is_hydra_text, load_project_file,
+    parsed_yaml, validate_document_in_contexts,
 };
 
 use crate::args::CheckOptions;
@@ -53,7 +53,10 @@ enum ContextSource<'a> {
         base: &'a SystemPath,
     },
     /// The `run` directives of the file, else the project file.
-    Declared(Option<&'a ProjectFile>),
+    Declared {
+        project: Option<&'a ProjectFile>,
+        wildcards: WildcardOptions,
+    },
 }
 
 /// The primary config of `launch`, as the one file to check.
@@ -86,7 +89,10 @@ fn primary_target(
 /// What to check.
 pub(crate) enum Input {
     /// `hydrust check`: files and directories, in their declared contexts.
-    Paths(Vec<PathBuf>),
+    Paths {
+        paths: Vec<PathBuf>,
+        wildcards: WildcardOptions,
+    },
     /// `hydrust check call`: the primary config of a launch.
     Launch(Launch),
 }
@@ -97,7 +103,7 @@ pub(crate) fn run(
     rule_levels: &RuleSeverities,
 ) -> anyhow::Result<i32> {
     let paths: &[PathBuf] = match input {
-        Input::Paths(paths) => paths,
+        Input::Paths { paths, .. } => paths,
         Input::Launch(launch) => {
             if launch.config_name.is_none() && launch.main.is_none() {
                 anyhow::bail!("No primary config: give one with -cn or --main");
@@ -109,7 +115,7 @@ pub(crate) fn run(
     // Resolved before the empty check so that a bad `--workspace` is a usage
     // error regardless of what happens to be on disk.
     let workspace_root = resolve_workspace_root(args)?;
-    if targets.is_empty() && matches!(input, Input::Paths(_)) {
+    if targets.is_empty() && matches!(input, Input::Paths { .. }) {
         eprintln!(
             "{}: no YAML files found in the given path(s)",
             "warning".yellow().bold()
@@ -159,10 +165,13 @@ pub(crate) fn run(
     })?;
     let project;
     let source = match input {
-        Input::Paths(_) => {
+        Input::Paths { wildcards, .. } => {
             project =
                 load_project_file(&db, &workspace_path).map_err(|error| anyhow::anyhow!(error))?;
-            ContextSource::Declared(project.as_ref())
+            ContextSource::Declared {
+                project: project.as_ref(),
+                wildcards: *wildcards,
+            }
         }
         Input::Launch(launch) => {
             targets.push(primary_target(
@@ -246,9 +255,14 @@ fn target_contexts(
 ) -> Option<FileContexts> {
     let path = doc.path(db)?;
     match source {
-        ContextSource::Declared(project) => {
-            document_file_contexts(db, python_config, &NoOpenDocuments, *project, doc)
-        }
+        ContextSource::Declared { project, wildcards } => document_file_contexts(
+            db,
+            python_config,
+            &NoOpenDocuments,
+            *project,
+            *wildcards,
+            doc,
+        ),
         ContextSource::CommandLine { launch, base } => {
             Some(launch.file_contexts(db, python_config, &NoOpenDocuments, base, path))
         }

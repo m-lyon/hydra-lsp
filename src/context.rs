@@ -13,10 +13,10 @@ mod reach;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
-pub(crate) use expand::is_group_key;
 pub(crate) use glob::has_wildcard;
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
+pub(crate) use overrides::is_group_key;
 pub use overrides::{Override, OverrideError, OverrideKind};
 pub use project::{
     ContextBlock, PROJECT_FILE_NAMES, ProjectFile, is_project_file_name, load_project_file,
@@ -39,10 +39,8 @@ pub struct Context {
     pub overrides: Vec<Override>,
     pub base_directory: SystemPathBuf,
     pub version_base: VersionBase,
-    /// Whether a `*` or `?` in the option of an override is a pattern that was not
-    /// expanded into launches. It is set for a context of the project file, when the
-    /// files that the pattern matches could not be listed. The option of that override
-    /// is then not known. In every other context, the launch is concrete.
+    /// Whether a `*` or `?` in the option of an override is a pattern. The composition
+    /// skips that override, because its option is not known.
     pub unexpanded_wildcards: bool,
 }
 
@@ -109,6 +107,12 @@ pub(crate) fn parent_group(config_path: &str) -> &str {
     config_path.rsplit_once('/').map_or("", |(group, _)| group)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WildcardOptions {
+    Expand,
+    Skip,
+}
+
 /// How a file takes part in the declared launches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileStatus {
@@ -134,7 +138,6 @@ pub struct DirectiveError {
 pub struct FileContexts {
     pub status: FileStatus,
     pub contexts: Vec<Context>,
-    /// For each context, what declares it.
     pub origins: Vec<ContextOrigin>,
     pub errors: Vec<DirectiveError>,
 }
@@ -142,12 +145,9 @@ pub struct FileContexts {
 /// What declares a context of a file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextOrigin {
-    /// The range of the `run` directive that declares the context. `None` for a context
-    /// of the project file or of the command line.
+    /// The range of the `run` directive that declares the context.
     pub directive: Option<Range>,
-    /// The overrides as the project file writes them, when the context is one of the
-    /// launches of a wildcard option such as `+experiment=*`. An override has the same
-    /// index here as in the context.
+    /// The overrides given by the project file, when its wildcard options were expanded.
     pub pattern: Option<Vec<Override>>,
 }
 
@@ -183,11 +183,12 @@ pub fn file_contexts(
     python: PythonConfig,
     open: &dyn OpenDocuments,
     project: Option<&ProjectFile>,
+    wildcards: WildcardOptions,
     path: &SystemPath,
     run_directives: &[RunDirective],
 ) -> FileContexts {
     let mut found = match project {
-        Some(project) => project.file_contexts(db, python, open, path),
+        Some(project) => project.file_contexts(db, python, open, wildcards, path),
         None => FileContexts::unknown(),
     };
     let directory = path.parent().unwrap_or(path);
@@ -266,8 +267,8 @@ mod tests {
     use tower_lsp::lsp_types::Position;
 
     use super::*;
-    use crate::compose::NoOpenDocuments;
     use crate::compose::test_support::Fixture;
+    use crate::compose::{NoOpenDocuments, OpenSet, compose};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::parse;
@@ -289,6 +290,7 @@ mod tests {
             python,
             &NoOpenDocuments,
             None,
+            WildcardOptions::Expand,
             &path,
             &parsed.run_directives,
         )
@@ -407,6 +409,7 @@ mod tests {
                 python,
                 &NoOpenDocuments,
                 Some(&project),
+                WildcardOptions::Skip,
                 &path,
                 &parse(&content).unwrap().run_directives,
             )
@@ -668,5 +671,40 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A `run` directive and `hydrust check call` state one launch: a `*` is not a pattern.
+    #[test]
+    fn a_wildcard_of_a_directive_or_of_the_command_line_is_not_a_pattern() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "# hydrust: run[-cp . -cn config +experiment=*]\ndefaults:\n  - db: mysql\n",
+        );
+        let (db, python) = env(&fixture);
+        let path = fixture.path("conf/config.yaml");
+        let parsed = parse(&std::fs::read_to_string(path.as_std_path()).unwrap()).unwrap();
+
+        let directive = file_contexts(
+            &db,
+            python,
+            &NoOpenDocuments,
+            None,
+            WildcardOptions::Expand,
+            &path,
+            &parsed.run_directives,
+        );
+        let command_line = Launch::parse_line("-cp conf -cn config +experiment=*")
+            .unwrap()
+            .file_contexts(&db, python, &NoOpenDocuments, &fixture.path("."), &path);
+
+        for found in [directive, command_line] {
+            assert_eq!(found.contexts.len(), 1);
+            assert_eq!(found.contexts[0].overrides[0].to_string(), "+experiment=*");
+            assert!(!found.contexts[0].unexpanded_wildcards);
+            let composition = compose(&db, python, &OpenSet::default(), &found.contexts[0]);
+            assert_eq!(composition.errors, []);
+            assert!(!composition.complete);
+        }
     }
 }

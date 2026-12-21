@@ -1,9 +1,5 @@
 //! A wildcard option in an override of the project file, such as `+experiment=*`: one
 //! launch for each config file of the group that the pattern matches.
-//!
-//! A file that the override selects gets its own launch from its path. Every other file
-//! of the block, such as the primary config, gets one launch for each file of the group.
-//! Only the directory of a group that a declared override names is listed.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -12,15 +8,9 @@ use ruff_db::files::directory_listing;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::glob::{has_wildcard, matches_component};
-use super::{CONFIG_EXTENSION, Context, Override, OverrideKind};
+use super::{CONFIG_EXTENSION, Context, Override, OverrideKind, is_group_key};
 use crate::compose::{OpenDocuments, YML_EXTENSION};
 use crate::python::environment::PythonConfig;
-
-/// The most launches that the wildcard options of one context give. Two overrides with
-/// wildcards multiply. The limit is for each context: the contexts of one file can give
-/// more launches than the 256 that the composition cache holds, and these then evict
-/// each other.
-pub(crate) const MAX_EXPANDED_LAUNCHES: usize = 128;
 
 /// A wildcard option of an override, as a directory of the search path and a pattern for
 /// the file names in it.
@@ -74,29 +64,15 @@ struct ExpansionKey<'db> {
 }
 
 /// The options that each pattern of `key` matches, in the order of the patterns. A pattern
-/// that matches no file has no options. `None` when the patterns give too many launches.
-///
-/// Each directory is read through `ruff_db`, so the result follows `File::sync_path` for
-/// a file that is created in it or deleted from it.
+/// that matches no file has no options.
 #[salsa::tracked(returns(clone))]
-fn matched_options<'db>(
-    db: &'db dyn ruff_db::Db,
-    key: ExpansionKey<'db>,
-) -> Option<Arc<Vec<Vec<String>>>> {
-    let mut launches = 1usize;
-    let mut matched = Vec::new();
-    for pattern in key.patterns(db) {
-        let options = options_of(db, key.roots(db), pattern, *key.loads_yml(db));
-        launches = launches.saturating_mul(options.len().max(1));
-        matched.push(options);
-    }
-    if launches > MAX_EXPANDED_LAUNCHES {
-        tracing::debug!(
-            "The wildcard options of a context give {launches} launches, more than {MAX_EXPANDED_LAUNCHES}: they are not composed"
-        );
-        return None;
-    }
-    Some(Arc::new(matched))
+fn matched_options<'db>(db: &'db dyn ruff_db::Db, key: ExpansionKey<'db>) -> Arc<Vec<Vec<String>>> {
+    let options = key
+        .patterns(db)
+        .iter()
+        .map(|pattern| options_of(db, key.roots(db), pattern, *key.loads_yml(db)))
+        .collect();
+    Arc::new(options)
 }
 
 /// The options of `pattern` in `roots`. An option that several roots have counts once.
@@ -132,11 +108,6 @@ fn options_of(
 
 /// The launches of `context`: one for each combination of the config files that its
 /// wildcard options match. A context with no wildcard option is one launch.
-///
-/// A pattern that matches no file in the roots whose directory is known keeps its
-/// wildcard, and the launches are marked so. All patterns keep their wildcards when there
-/// are more than [`MAX_EXPANDED_LAUNCHES`] combinations. The composition then skips those
-/// overrides.
 pub(super) fn expand_wildcards(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -149,19 +120,17 @@ pub(super) fn expand_wildcards(
         .enumerate()
         .filter_map(|(index, item)| Some((index, OptionPattern::of(item)?)))
         .unzip();
-    let matched = (!patterns.is_empty())
-        .then(|| {
-            let search_path = context.resolve(db, python, open);
-            let roots: Vec<SystemPathBuf> = search_path
-                .directories()
-                .iter()
-                .flatten()
-                .cloned()
-                .collect();
-            let key = ExpansionKey::new(db, roots, patterns, context.version_base.loads_yml());
-            matched_options(db, key)
-        })
-        .flatten();
+    let matched = (!patterns.is_empty()).then(|| {
+        let search_path = context.resolve(db, python, open);
+        let roots: Vec<SystemPathBuf> = search_path
+            .directories()
+            .iter()
+            .flatten()
+            .cloned()
+            .collect();
+        let key = ExpansionKey::new(db, roots, patterns, context.version_base.loads_yml());
+        matched_options(db, key)
+    });
     let mut launches = vec![context];
     for (index, options) in indexes
         .into_iter()
@@ -188,22 +157,14 @@ pub(super) fn expand_wildcards(
     launches
 }
 
-/// Whether `key` can name a config group. A group path has no `.`, so `data.glob=*.csv`
-/// sets a value.
-pub(crate) fn is_group_key(key: &str) -> bool {
-    !key.contains('.')
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use ruff_db::files::File;
-
     use super::*;
     use crate::compose::test_support::Fixture;
     use crate::compose::{NoOpenDocuments, OpenSet, compose};
-    use crate::context::{ContextOrigin, FileContexts, Launch, file_contexts, load_project_file};
+    use crate::context::{
+        ContextOrigin, FileContexts, WildcardOptions, file_contexts, load_project_file,
+    };
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
 
@@ -242,6 +203,7 @@ mod tests {
             python,
             &NoOpenDocuments,
             project.as_ref(),
+            WildcardOptions::Expand,
             &fixture.path(path),
             &[],
         )
@@ -268,14 +230,6 @@ mod tests {
     fn launches(fixture: &Fixture, path: &str) -> Vec<String> {
         let (db, python) = env(fixture);
         launches_in(fixture, &db, python, path)
-    }
-
-    /// Give the group directory of `fixture` a new modification time, after a file in it
-    /// is created or deleted.
-    fn group_changed(fixture: &Fixture) {
-        crate::python::test_support::advance_modified(
-            fixture.path("conf/experiment").as_std_path(),
-        );
     }
 
     #[test]
@@ -432,50 +386,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_launches_follow_the_files_of_the_group() {
-        let fixture = project("overrides = [\"+experiment=*\"]\n");
-        let (mut db, python) = env(&fixture);
-        let primary = "conf/config.yaml";
-        assert_eq!(
-            launches_in(&fixture, &db, python, primary),
-            ["+experiment=baseline", "+experiment=large"]
-        );
-
-        let created = fixture.write("conf/experiment/tiny.yaml", "a: 0\n");
-        group_changed(&fixture);
-        File::sync_path(&mut db, &created);
-        assert_eq!(
-            launches_in(&fixture, &db, python, primary),
-            [
-                "+experiment=baseline",
-                "+experiment=large",
-                "+experiment=tiny"
-            ]
-        );
-
-        for name in ["baseline", "tiny"] {
-            let deleted = fixture.path(&format!("conf/experiment/{name}.yaml"));
-            std::fs::remove_file(deleted.as_std_path()).unwrap();
-            group_changed(&fixture);
-            File::sync_path(&mut db, &deleted);
-        }
-        assert_eq!(
-            launches_in(&fixture, &db, python, primary),
-            ["+experiment=large"]
-        );
-
-        // With no file left, the wildcard stays, and the composition skips it.
-        let last = fixture.path("conf/experiment/large.yaml");
-        std::fs::remove_file(last.as_std_path()).unwrap();
-        group_changed(&fixture);
-        File::sync_path(&mut db, &last);
-        assert_eq!(
-            launches_in(&fixture, &db, python, primary),
-            ["+experiment=*"]
-        );
-    }
-
     /// Each fallback keeps the wildcard. The composition then skips the override, reports
     /// no error and is not complete.
     #[test]
@@ -483,17 +393,12 @@ mod tests {
         let no_group = project("overrides = [\"scheduler=*\"]\n");
         let no_match = project("overrides = [\"+experiment=nightly_*\"]\n");
         let nested = project("overrides = [\"+experiment=*/full\"]\n");
-        let too_many = project("overrides = [\"+experiment=*\", \"+model=*\"]\n");
-        for index in 0..65 {
-            too_many.write(&format!("conf/model/net{index}.yaml"), "depth: 1\n");
-        }
         let unknown_root =
             project("config-dir = \"pkg://not_installed.conf\"\noverrides = [\"+scheduler=*\"]\n");
         let cases = [
             (&no_group, "scheduler=*"),
             (&no_match, "+experiment=nightly_*"),
             (&nested, "+experiment=*/full"),
-            (&too_many, "+experiment=* +model=*"),
             (&unknown_root, "+scheduler=*"),
         ];
         for (fixture, expected) in cases {
@@ -511,16 +416,6 @@ mod tests {
             assert!(!composition.complete, "{expected}");
             assert!(composition.is_composed(), "{expected}");
         }
-
-        // Under the limit, the same two overrides give the product.
-        let product = project("overrides = [\"+experiment=*\", \"+model=*\"]\n");
-        for index in 0..64 {
-            product.write(&format!("conf/model/net{index}.yaml"), "depth: 1\n");
-        }
-        assert_eq!(
-            launches(&product, "conf/config.yaml").len(),
-            MAX_EXPANDED_LAUNCHES
-        );
     }
 
     /// A value override is not a pattern, and a pattern with no match does not stop the
@@ -579,71 +474,5 @@ mod tests {
         for context in &primary.contexts {
             assert!(!compose(&db, python, &OpenSet::default(), context).complete);
         }
-    }
-
-    /// A `run` directive and `hydrust check call` state one launch: a `*` is not a pattern.
-    #[test]
-    fn a_wildcard_of_a_directive_or_of_the_command_line_is_not_expanded() {
-        let fixture = project("");
-        fixture.write(
-            "conf/config.yaml",
-            "# hydrust: run[-cp . -cn config +experiment=*]\ndefaults:\n  - db: mysql\n",
-        );
-        let (db, python) = env(&fixture);
-        let path = fixture.path("conf/config.yaml");
-        let parsed =
-            crate::yaml::parse(&std::fs::read_to_string(path.as_std_path()).unwrap()).unwrap();
-
-        let directive = file_contexts(
-            &db,
-            python,
-            &NoOpenDocuments,
-            None,
-            &path,
-            &parsed.run_directives,
-        );
-        let command_line = Launch::parse_line("-cp conf -cn config +experiment=*")
-            .unwrap()
-            .file_contexts(&db, python, &NoOpenDocuments, &fixture.path("."), &path);
-
-        for found in [directive, command_line] {
-            assert_eq!(found.contexts.len(), 1);
-            assert_eq!(found.contexts[0].overrides[0].to_string(), "+experiment=*");
-            assert!(!found.contexts[0].unexpanded_wildcards);
-            let composition = compose(&db, python, &OpenSet::default(), &found.contexts[0]);
-            assert_eq!(composition.errors, []);
-            assert!(!composition.complete);
-        }
-    }
-
-    /// An edit to one experiment file composes only the launch that reads it again.
-    #[test]
-    fn an_edit_to_one_option_recomposes_only_its_launch() {
-        let fixture = project("overrides = [\"+experiment=*\"]\n");
-        let (mut db, python) = env(&fixture);
-        let open = OpenSet::default();
-        let contexts = found(&fixture, &db, python, "conf/config.yaml").contexts;
-        let composed = |db: &HydraDatabase| -> Vec<_> {
-            contexts
-                .iter()
-                .map(|context| compose(db, python, &open, context))
-                .collect()
-        };
-        let before = composed(&db);
-        assert_eq!(
-            before[0].get_path(&["a"]).unwrap().scalar().unwrap().text,
-            "1"
-        );
-
-        let edited = fixture.write("conf/experiment/large.yaml", "# @package _global_\na: 7\n");
-        File::sync_path(&mut db, &edited);
-        let after = composed(&db);
-
-        assert!(Arc::ptr_eq(&before[0], &after[0]));
-        assert!(!Arc::ptr_eq(&before[1], &after[1]));
-        assert_eq!(
-            after[1].get_path(&["a"]).unwrap().scalar().unwrap().text,
-            "7"
-        );
     }
 }

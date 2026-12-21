@@ -1,5 +1,4 @@
-//! The config that Hydra builds for a launch: the configs of the defaults lists, merged
-//! in Hydra's order, with the overrides applied. Each node records what supplied it.
+//! The config that Hydra builds for a launch
 
 use std::sync::Arc;
 
@@ -24,14 +23,9 @@ const HYDRA_KEY: &str = "hydra";
 pub struct ComposedConfig {
     pub path: SystemPathBuf,
     pub document: ConfigDocument,
-    /// The path of the config from the root of the search path, such as `db/mysql`.
     pub config_path: String,
-    /// The package the config is placed at, such as `db` or `backup.db`. Empty for the
-    /// root.
     pub package: String,
     pub included_by: Inclusion,
-    /// What selected this option, when it is not the option the entry writes: an
-    /// override of the command line, or an `override` entry of a defaults list.
     pub choice: Option<Cause>,
 }
 
@@ -42,24 +36,17 @@ pub enum Inclusion {
     /// A defaults-list entry of the config `config`.
     Entry {
         config: ConfigId,
-        /// The text that names the config: the option of a group entry, or the path of
-        /// a config entry.
         range: Range,
-        /// The whole entry.
         entry: Range,
     },
-    /// The `+group=option` override at this index of `Context::overrides`.
     Override(usize),
 }
 
 /// What causes a problem of a launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cause {
-    /// The choice of the primary config.
     Primary,
-    /// The defaults-list entry at `range` of the file `path`.
     Entry { path: SystemPathBuf, range: Range },
-    /// The override at this index of `Context::overrides`.
     Override(usize),
 }
 
@@ -79,41 +66,38 @@ pub struct OverrideFix {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposeErrorKind {
-    /// `group=option` or an `override group: option` entry, and no defaults list
-    /// selects the group at that package.
-    ///
-    /// `selected_later` is set when a defaults list does select it, in an entry that
-    /// Hydra reads after the `override` entry: one that is below the config of the
-    /// `override` entry in the list.
-    ///
-    /// `fix` is the change to an `override` entry that makes it name a group that the
-    /// launch has actually selected.
     OverrideWithoutDefault {
         key: String,
         selected_later: bool,
         fix: Option<OverrideFix>,
     },
-    /// `~group` or `~group=option`, and no defaults list selects it.
-    DeleteWithoutDefault { key: String, option: Option<String> },
-    /// Two defaults select one group at one package: two entries, or an entry and
-    /// `+group=option`.
-    DuplicateDefault { key: String },
-    /// An override selects an option that its config group does not have.
+    DeleteWithoutDefault {
+        key: String,
+        option: Option<String>,
+    },
+    DuplicateDefault {
+        key: String,
+    },
     ConfigNotFound {
         config_path: String,
         group_path: String,
         hint: Option<&'static str>,
     },
-    /// An `override` entry is above an entry that is not one.
-    OverrideBeforeDefault { key: String },
-    /// `group: ???`, and no override selects an option.
-    MissingChoice { key: String },
-    /// `key=value`, and the config has no such key.
-    KeyNotFound { key: String },
-    /// `+key=value`, and the config has the key.
-    KeyExists { key: String },
-    /// `~key`, and the config has no such key.
-    DeleteKeyNotFound { key: String },
+    OverrideBeforeDefault {
+        key: String,
+    },
+    MissingChoice {
+        key: String,
+    },
+    KeyNotFound {
+        key: String,
+    },
+    KeyExists {
+        key: String,
+    },
+    DeleteKeyNotFound {
+        key: String,
+    },
 }
 
 impl ComposeError {
@@ -232,34 +216,19 @@ impl ComposeError {
 /// Why a launch is not composed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotComposed {
-    /// The launch names no primary config.
     NoPrimary,
-    /// No root of the search path has the primary config.
     PrimaryNotFound,
-    /// The override at `index` calls a sweep function, such as `range()`. It gives one
-    /// launch for each value, and hydrust does not list them.
     SweepFunction { index: usize, function: String },
 }
 
 /// The config that Hydra builds for one launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Composition {
-    /// The composed config: a mapping. Empty when the launch is not composed.
     pub root: ComposedNode,
-    /// Every config the launch loads. The primary config is first.
     pub configs: Vec<ComposedConfig>,
-    /// The configs in the order Hydra merges them: a later one wins.
     pub merge_order: Vec<ConfigId>,
-    /// The reasons why Hydra rejects the launch. With an error, `root` is what hydrust
-    /// could build, and Hydra builds nothing.
     pub errors: Vec<ComposeError>,
-    /// Whether hydrust read every part of the launch. It is `false` when a part is
-    /// opaque: a search path root with no known directory, a config that `ConfigStore`
-    /// can supply, a config that does not parse, or a defaults-list entry with an
-    /// interpolation. Then a key that is absent from `root` can still be in the config
-    /// Hydra builds.
     pub complete: bool,
-    /// Why the launch is not composed. `None` when it is.
     pub not_composed: Option<NotComposed>,
 }
 
@@ -401,12 +370,7 @@ struct ComposeKey<'db> {
     open: OpenSet,
 }
 
-/// Compose the launch `context`: the config Hydra builds for it, and the reasons why
-/// Hydra rejects it.
-///
-/// The result is cached for the launch and the set of open documents. It is computed
-/// again only after a file that the launch reads changes: a config it loads, a
-/// directory it looks in, or the Python module of a `pkg://` root.
+/// Compose the launch `context`
 pub fn compose(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,

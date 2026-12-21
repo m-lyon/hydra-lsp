@@ -365,8 +365,8 @@ pub(super) fn merge_order(
             continue;
         }
         let value = item.value.as_deref();
-        // A pattern of the project file that was not expanded into launches: the option
-        // of this launch is not known, and the group can be one that no root has.
+        // A pattern of the project file: the option of this launch is not known, and the
+        // group can be one that no root has.
         if unexpanded_wildcards && is_group_key(group) && value.is_some_and(has_wildcard) {
             builder.complete = false;
             continue;

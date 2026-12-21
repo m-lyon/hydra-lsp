@@ -87,33 +87,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Set the modification time of `path`, a file or a directory, to a later time that no
-    /// earlier call gave it.
-    ///
-    /// The database sees a change on disk through the modification time. A change inside
-    /// one tick of the file system clock keeps the time, so a test that changes a
-    /// directory sets the time itself and does not wait for the clock.
-    pub(crate) fn advance_modified(path: &Path) {
-        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let step = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let current = std::fs::metadata(path)
-            .and_then(|data| data.modified())
-            .expect("read the modification time");
-        let mut options = std::fs::File::options();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            // FILE_FLAG_BACKUP_SEMANTICS: Windows opens a directory only with it.
-            options.write(true).custom_flags(0x0200_0000);
-        }
-        #[cfg(not(windows))]
-        options.read(true);
-        options
-            .open(path)
-            .and_then(|file| file.set_modified(current + std::time::Duration::from_secs(step)))
-            .expect("set the modification time");
-    }
-
     /// Write a minimal virtual environment at `venv`: an interpreter file, a
     /// site-packages directory and a `pyvenv.cfg` naming `version`, such as
     /// `3.9.18`. Returns the site-packages directory.

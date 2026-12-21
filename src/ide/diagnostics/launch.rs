@@ -14,11 +14,6 @@ use crate::rules::DiagnosticRule;
 use crate::yaml::inline_suppressions;
 
 /// Compose each context of the document at `path` and report what Hydra rejects.
-///
-/// A problem that an entry of this document causes is on the entry. A problem that an
-/// override causes is on the `run` directive that declares the launch, or at the start of
-/// the document when the project file or the command line declares it. A problem that an
-/// entry of another file causes is not reported here.
 pub(super) fn launch_diagnostics(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,

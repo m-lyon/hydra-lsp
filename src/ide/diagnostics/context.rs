@@ -8,7 +8,7 @@ use super::diagnostic_in;
 use super::launch::launch_diagnostics;
 use super::unresolved_default::unresolved_defaults;
 use crate::compose::{OpenDocuments, OpenSet};
-use crate::context::{FileContexts, ProjectFile, file_contexts};
+use crate::context::{FileContexts, ProjectFile, WildcardOptions, file_contexts};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
@@ -27,6 +27,7 @@ pub fn document_file_contexts(
     python: PythonConfig,
     open: &dyn OpenDocuments,
     project: Option<&ProjectFile>,
+    wildcards: WildcardOptions,
     doc: Document,
 ) -> Option<FileContexts> {
     let path = doc.path(db)?;
@@ -40,6 +41,7 @@ pub fn document_file_contexts(
         python,
         open,
         project,
+        wildcards,
         path,
         run_directives,
     ))

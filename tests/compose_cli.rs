@@ -362,6 +362,30 @@ fn test_a_wildcard_option_checks_the_primary_config_for_each_file_of_the_group()
     );
 }
 
+#[test]
+fn test_no_expand_checks_the_primary_config_without_the_override() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
+    );
+    let no_seed = |path: &str| {
+        format!(
+            "{path}:1:1: error: [invalid-launch] Hydra rejects the override `seed=1`: Could not override `seed`: the config has no such key. To add the key, use `+seed=1`"
+        )
+    };
+    let primary = no_seed("conf/config.yaml");
+    let experiment = no_seed("conf/experiment/baseline.yaml");
+
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(result.lines(), [primary.as_str(), experiment.as_str()]);
+
+    let result = check_in(dir.path(), &["conf", "--no-expand"]);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(result.lines(), [experiment.as_str()]);
+}
+
 /// One launch has an error that an entry of the experiment file causes. It is reported in
 /// that file, and not on the first line of the primary config.
 #[test]

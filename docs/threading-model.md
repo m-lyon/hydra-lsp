@@ -206,12 +206,6 @@ When the project file or a config file changes on disk, the runtime thread only 
 
 The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context and the set of open documents that the job was given. It reads only the configs that the launch loads, so an edit to another file leaves the cached result in place. Nothing of it runs on the runtime thread.
 
-A wildcard option in the project file, such as `+experiment=*`, gives the primary config one context for each config file of the group, so the job composes N launches for a group of N files. `MAX_EXPANDED_LAUNCHES` in `src/context/expand.rs` limits N to 128 for one context of the project file, half of the 256 compositions that the query keeps. The limit is for each context, not for each file: comma lists and other blocks multiply the contexts of a file, and above 256 launches the compositions of one job evict each other, so each edit composes all of them again. The directory of the group is read through `ruff_db::files::directory_listing`, a salsa query on the modification time of the directory, which `sync_watched_path` refreshes for a created or deleted file. The cost after an edit:
-
-- An edit to one file of the group composes one launch again. The other N-1 results stay cached.
-- An edit to the primary config, or to a file that every launch loads, composes all N launches again. Each one parses nothing new: the parse of every file is cached, and the edited file is parsed once.
-- The first open of a document changes the set of open documents, which is part of the key, so all N launches are composed again once.
-
 The cursor requests still gate on `is_hydra_file` on the runtime thread. A file that only a project-file context makes a Hydra file gets diagnostics, and no hover or completion.
 
 ### Diagnostics jobs read open documents without a lock

@@ -7,7 +7,7 @@ use super::{
     DocumentContexts, create_diagnostic, document_file_contexts, validate_document_in_contexts,
 };
 use crate::compose::OpenSet;
-use crate::context::{FileContexts, load_project_file};
+use crate::context::{FileContexts, WildcardOptions, load_project_file};
 use crate::database::HydraDatabase;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
@@ -26,7 +26,14 @@ pub(crate) fn document_diagnostics(
     let contexts = doc.path(db).and_then(|_| {
         // A project file that cannot be read is logged where it is parsed.
         let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
-        document_file_contexts(db, python_config, open, project.as_ref(), doc)
+        document_file_contexts(
+            db,
+            python_config,
+            open,
+            project.as_ref(),
+            WildcardOptions::Skip,
+            doc,
+        )
     });
     let runnable = contexts.as_ref().is_some_and(FileContexts::is_runnable);
     if !runnable && !is_hydra_file(db, doc) {
