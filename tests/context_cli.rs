@@ -627,7 +627,7 @@ fn test_run_directive_that_does_not_reach_the_file_is_an_error() {
     assert_eq!(
         result.lines(),
         [
-            "conf/db/postgres.yaml:1:12: error: [invalid-hydra-parameter] Invalid 'run' directive: the launch does not reach this file",
+            "conf/db/postgres.yaml:1:12: error: [invalid-hydra-parameter] Invalid 'run' directive: the runtime context does not reach this file",
             "conf/db/mysql.yaml:1:36: error: [invalid-hydra-parameter] Invalid 'run' directive: `config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
         ]
     );

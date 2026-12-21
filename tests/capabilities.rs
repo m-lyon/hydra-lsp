@@ -67,7 +67,7 @@ fn test_capability_block_shape_with_all_features() {
                 "missing-value",
                 "kwargs-argument",
                 "unresolved-default",
-                "invalid-launch",
+                "invalid-runtime-context",
                 "unsupported-override"
             ],
             "features": [

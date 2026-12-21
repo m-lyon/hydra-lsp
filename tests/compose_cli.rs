@@ -1,5 +1,5 @@
 //! End-to-end tests for the composition of a launch through `hydrust check` and
-//! `hydrust check call`: the `invalid-launch` and `unsupported-override` rules.
+//! `hydrust check call`: the `invalid-runtime-context` and `unsupported-override` rules.
 
 use std::fs;
 use std::path::Path;
@@ -100,7 +100,7 @@ fn test_check_call_reports_a_launch_that_hydra_rejects() {
         assert_eq!(
             result.lines(),
             [format!(
-                "conf/config.yaml:1:1: error: [invalid-launch] {message}"
+                "conf/config.yaml:1:1: error: [invalid-runtime-context] {message}"
             )],
             "{overrides:?}"
         );
@@ -149,16 +149,22 @@ fn test_check_call_is_silent_where_config_store_can_make_the_launch_valid() {
 fn test_invalid_launch_can_be_turned_off_and_lowered() {
     let dir = workspace();
 
-    let ignored = call_in(dir.path(), &["db=oracle", "--ignore", "invalid-launch"]);
+    let ignored = call_in(
+        dir.path(),
+        &["db=oracle", "--ignore", "invalid-runtime-context"],
+    );
     assert_eq!(ignored.code, 0, "got: {}", ignored.stderr);
     assert_eq!(ignored.lines(), Vec::<&str>::new());
 
-    let lowered = call_in(dir.path(), &["db=oracle", "--warn", "invalid-launch"]);
+    let lowered = call_in(
+        dir.path(),
+        &["db=oracle", "--warn", "invalid-runtime-context"],
+    );
     assert_eq!(lowered.code, 0, "got: {}", lowered.stderr);
     assert_eq!(
         lowered.lines(),
         [format!(
-            "conf/config.yaml:1:1: warning: [invalid-launch] {NO_ORACLE}"
+            "conf/config.yaml:1:1: warning: [invalid-runtime-context] {NO_ORACLE}"
         )]
     );
 }
@@ -178,7 +184,7 @@ fn test_a_sweep_function_is_reported_once_and_the_file_is_still_checked() {
     assert_eq!(
         result.lines(),
         [
-            "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this launch is not composed",
+            "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this runtime context is not composed",
             "conf/config.yaml:2:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option",
             "conf/config.yaml:4:13: error: [unresolved-import] Could not resolve module: 'missing_package'",
         ]
@@ -212,10 +218,10 @@ fn test_a_run_directive_gets_the_errors_of_its_launch() {
     assert_eq!(
         result.lines(),
         [
-            format!("conf/config.yaml:1:12: error: [invalid-launch] {NO_EXPERIMENT}"),
-            format!("conf/config.yaml:2:12: error: [invalid-launch] {DB_TWICE}"),
-            format!("conf/config.yaml:3:12: error: [invalid-launch] {NO_ORACLE}"),
-            "conf/config.yaml:5:12: info: [unsupported-override] The override `db=glob(*)` calls the sweep function `glob()`, which hydrust does not read: this launch is not composed".to_string(),
+            format!("conf/config.yaml:1:12: error: [invalid-runtime-context] {NO_EXPERIMENT}"),
+            format!("conf/config.yaml:2:12: error: [invalid-runtime-context] {DB_TWICE}"),
+            format!("conf/config.yaml:3:12: error: [invalid-runtime-context] {NO_ORACLE}"),
+            "conf/config.yaml:5:12: info: [unsupported-override] The override `db=glob(*)` calls the sweep function `glob()`, which hydrust does not read: this runtime context is not composed".to_string(),
         ]
     );
 }
@@ -237,29 +243,29 @@ fn test_a_defaults_list_entry_gets_the_error_it_causes() {
     assert_eq!(
         result.lines(),
         [
-            "conf/config.yaml:5:5: error: [invalid-launch] Hydra rejects this launch: The defaults list selects the config group `db` more than once. To change its option, use an `override` entry, or give the second one another package",
-            "conf/config.yaml:6:5: error: [invalid-launch] Hydra rejects this launch: No option is selected for `cache`: add `cache=<option>` to the launch",
-            "conf/config.yaml:7:5: error: [invalid-launch] Hydra rejects this launch: Could not override `experiment`: no defaults list selects this config group",
+            "conf/config.yaml:5:5: error: [invalid-runtime-context] Hydra rejects this runtime context: The defaults list selects the config group `db` more than once. To change its option, use an `override` entry, or give the second one another package",
+            "conf/config.yaml:6:5: error: [invalid-runtime-context] Hydra rejects this runtime context: No option is selected for `cache`: add `cache=<option>` to the runtime context",
+            "conf/config.yaml:7:5: error: [invalid-runtime-context] Hydra rejects this runtime context: Could not override `experiment`: no defaults list selects this config group",
         ]
     );
 
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - db: postgres  # hydrust: ignore[invalid-launch]\n  - cache: ???\n",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - db: postgres  # hydrust: ignore[invalid-runtime-context]\n  - cache: ???\n",
     );
     let inline = check_in(dir.path(), &["conf/config.yaml"]);
     assert_eq!(
         inline.lines(),
         [
-            "conf/config.yaml:5:5: error: [invalid-launch] Hydra rejects this launch: No option is selected for `cache`: add `cache=<option>` to the launch"
+            "conf/config.yaml:5:5: error: [invalid-runtime-context] Hydra rejects this runtime context: No option is selected for `cache`: add `cache=<option>` to the runtime context"
         ]
     );
 
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config], ignore[invalid-launch]\ndefaults:\n  - db: mysql\n  - db: postgres\n",
+        "# hydrust: run[-cp . -cn config], ignore[invalid-runtime-context]\ndefaults:\n  - db: mysql\n  - db: postgres\n",
     );
     let header = check_in(dir.path(), &["conf/config.yaml"]);
     assert_eq!(header.code, 0, "got: {}", header.stderr);
@@ -289,7 +295,7 @@ fn test_an_entry_of_a_fragment_is_reported_in_the_fragment() {
     assert_eq!(
         result.lines(),
         [
-            "conf/experiment/nested.yaml:3:5: error: [invalid-launch] Hydra rejects this launch: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+            "conf/experiment/nested.yaml:3:5: error: [invalid-runtime-context] Hydra rejects this runtime context: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
         ]
     );
 }
@@ -311,7 +317,7 @@ fn test_a_project_context_reports_at_the_start_of_the_file() {
     assert_eq!(
         result.lines(),
         [format!(
-            "conf/config.yaml:1:1: error: [invalid-launch] {NO_ORACLE}"
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] {NO_ORACLE}"
         )]
     );
 }
@@ -356,7 +362,7 @@ fn test_a_wildcard_option_checks_the_primary_config_for_each_file_of_the_group()
     assert_eq!(
         result.lines(),
         [
-            "conf/config.yaml:1:1: error: [invalid-launch] Hydra rejects the override `+experiment=*`: The defaults list selects the config group `experiment` more than once. To change its option, use `experiment=*`",
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `+experiment=*`: The defaults list selects the config group `experiment` more than once. To change its option, use `experiment=*`",
             "conf/config.yaml:3:16: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option",
         ]
     );
@@ -372,7 +378,7 @@ fn test_no_expand_checks_the_primary_config_without_the_override() {
     );
     let no_seed = |path: &str| {
         format!(
-            "{path}:1:1: error: [invalid-launch] Hydra rejects the override `seed=1`: Could not override `seed`: the config has no such key. To add the key, use `+seed=1`"
+            "{path}:1:1: error: [invalid-runtime-context] Hydra rejects the override `seed=1`: Could not override `seed`: the config has no such key. To add the key, use `+seed=1`"
         )
     };
     let primary = no_seed("conf/config.yaml");
@@ -408,7 +414,7 @@ fn test_an_error_of_one_launch_is_not_reported_on_the_primary_config() {
     assert_eq!(
         all.lines(),
         [
-            "conf/experiment/nested.yaml:2:5: error: [invalid-launch] Hydra rejects this launch: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+            "conf/experiment/nested.yaml:2:5: error: [invalid-runtime-context] Hydra rejects this runtime context: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
         ]
     );
 }
@@ -433,7 +439,7 @@ fn test_a_sweep_function_beside_a_wildcard_option_is_reported_once() {
     assert_eq!(
         result.lines(),
         [
-            "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,3)` calls the sweep function `range()`, which hydrust does not read: this launch is not composed"
+            "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,3)` calls the sweep function `range()`, which hydrust does not read: this runtime context is not composed"
         ]
     );
 }

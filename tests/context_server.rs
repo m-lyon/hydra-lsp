@@ -194,7 +194,7 @@ async fn test_run_directive_gives_a_context_and_reports_its_errors() {
     assert_eq!(
         pull(&mut ctx, "conf/db/postgres.yaml").await,
         [
-            "0: invalid-hydra-parameter: Invalid 'run' directive: the launch does not reach this file"
+            "0: invalid-hydra-parameter: Invalid 'run' directive: the runtime context does not reach this file"
         ]
     );
 }
@@ -530,7 +530,7 @@ async fn test_a_config_changed_on_disk_is_read_again() {
     assert_eq!(
         described(&next_publish(&mut ctx).await.diagnostics),
         [
-            "0: invalid-hydra-parameter: Invalid 'run' directive: the launch does not reach this file"
+            "0: invalid-hydra-parameter: Invalid 'run' directive: the runtime context does not reach this file"
         ]
     );
 

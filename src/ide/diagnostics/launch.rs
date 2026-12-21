@@ -22,7 +22,7 @@ pub(super) fn launch_diagnostics(
     document: &DocumentContexts<'_>,
     suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
-    let invalid = DiagnosticRule::InvalidLaunch;
+    let invalid = DiagnosticRule::InvalidRuntimeContext;
     let unsupported = DiagnosticRule::UnsupportedOverride;
     if suppressions.contains(&invalid) && suppressions.contains(&unsupported) {
         return Vec::new();
@@ -64,7 +64,7 @@ pub(super) fn launch_diagnostics(
                 declared_at,
                 unsupported,
                 format!(
-                    "The override `{}` calls the sweep function `{function}()`, which hydrust does not read: this launch is not composed",
+                    "The override `{}` calls the sweep function `{function}()`, which hydrust does not read: this runtime context is not composed",
                     overrides[*index]
                 ),
             );

@@ -249,7 +249,8 @@ fn directive_contexts(
             }
             Reach::NotReached => {
                 let mut message =
-                    "Invalid 'run' directive: the launch does not reach this file".to_string();
+                    "Invalid 'run' directive: the runtime context does not reach this file"
+                        .to_string();
                 if context.primary_config.is_none() {
                     message.push_str(
                         ": it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`",
@@ -324,7 +325,7 @@ mod tests {
         assert_eq!(
             messages(&empty),
             [
-                "Invalid 'run' directive: the launch does not reach this file: it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`"
+                "Invalid 'run' directive: the runtime context does not reach this file: it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`"
             ]
         );
         assert_eq!(empty.status, FileStatus::Unknown);
@@ -458,7 +459,7 @@ mod tests {
         let by_override = contexts_of(&fixture, "conf/db/postgres.yaml");
         assert_eq!(
             messages(&by_override),
-            ["Invalid 'run' directive: the launch does not reach this file"]
+            ["Invalid 'run' directive: the runtime context does not reach this file"]
         );
         assert_eq!(
             by_override.errors[0].range,
@@ -485,8 +486,9 @@ mod tests {
                 "Invalid 'run' directive: could not find the primary config `{primary}`. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`"
             )]
         };
-        let not_reached =
-            vec!["Invalid 'run' directive: the launch does not reach this file".to_string()];
+        let not_reached = vec![
+            "Invalid 'run' directive: the runtime context does not reach this file".to_string(),
+        ];
         let cases = [
             ("", reached.clone(), reached.clone()),
             ("version_base='1.1', ", reached.clone(), reached.clone()),

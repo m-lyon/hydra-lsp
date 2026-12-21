@@ -184,7 +184,9 @@ impl ComposeError {
                 "The `override` entry for `{key}` is above another entry of the defaults list. Put the `override` entries at the end of the list"
             ),
             MissingChoice { key } => {
-                format!("No option is selected for `{key}`: add `{key}=<option>` to the launch")
+                format!(
+                    "No option is selected for `{key}`: add `{key}=<option>` to the runtime context"
+                )
             }
             KeyNotFound { key } => {
                 let mut reason = format!("Could not override `{key}`: the config has no such key");
@@ -208,7 +210,7 @@ impl ComposeError {
         };
         match written {
             Some(item) => format!("Hydra rejects the override `{item}`: {reason}"),
-            None => format!("Hydra rejects this launch: {reason}"),
+            None => format!("Hydra rejects this runtime context: {reason}"),
         }
     }
 }

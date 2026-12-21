@@ -883,14 +883,14 @@ mod tests {
         assert_eq!(
             errors(&fixture, "train", &[]),
             [
-                "Hydra rejects this launch: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+                "Hydra rejects this runtime context: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
             ]
         );
         // Hydra reads a list from its last entry: the `db` entry is read after the experiment.
         assert_eq!(
             errors(&fixture, "early", &[]),
             [
-                "Hydra rejects this launch: Could not override `db`: the entry that selects this config group is below the config that holds the `override` entry. Hydra reads a defaults list from its last entry, so the config with the `override` entry must be below"
+                "Hydra rejects this runtime context: Could not override `db`: the entry that selects this config group is below the config that holds the `override` entry. Hydra reads a defaults list from its last entry, so the config with the `override` entry must be below"
             ]
         );
     }
@@ -899,7 +899,7 @@ mod tests {
     #[test]
     fn suggests_the_change_that_makes_an_override_entry_match() {
         const HEADER: &str = "# @package _global_\n";
-        const PREFIX: &str = "Hydra rejects this launch: Could not override ";
+        const PREFIX: &str = "Hydra rejects this runtime context: Could not override ";
         const SELECTS: &str = "no defaults list selects this config group";
         const RELATIVE: &str =
             "A group with no leading `/` is read from the group of its own config; write `/db`";
@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(
             errors(&fixture, "twice", &[]),
             [
-                "Hydra rejects this launch: The defaults list selects the config group `db` more than once. To change its option, use an `override` entry, or give the second one another package"
+                "Hydra rejects this runtime context: The defaults list selects the config group `db` more than once. To change its option, use an `override` entry, or give the second one another package"
             ]
         );
 
@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(
             errors(&fixture, "required", &[]),
             [
-                "Hydra rejects this launch: No option is selected for `db`: add `db=<option>` to the launch"
+                "Hydra rejects this runtime context: No option is selected for `db`: add `db=<option>` to the runtime context"
             ]
         );
         assert_eq!(
@@ -1096,7 +1096,7 @@ mod tests {
         assert_eq!(
             errors(&fixture, "order", &[]),
             [
-                "Hydra rejects this launch: The `override` entry for `db` is above another entry of the defaults list. Put the `override` entries at the end of the list"
+                "Hydra rejects this runtime context: The `override` entry for `db` is above another entry of the defaults list. Put the `override` entries at the end of the list"
             ]
         );
         assert_eq!(

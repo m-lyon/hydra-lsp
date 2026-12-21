@@ -1,5 +1,5 @@
 //! End-to-end tests for the composition of a launch through the server: the
-//! `invalid-launch` and `unsupported-override` rules, files that change on disk, and open
+//! `invalid-runtime-context` and `unsupported-override` rules, files that change on disk, and open
 //! documents.
 
 mod common;
@@ -16,7 +16,7 @@ use crate::common::*;
 
 const PRIMARY: &str = "# hydrust: run[-cp . -cn config db.port=7]\ndefaults:\n  - db: mysql\n";
 
-const NO_PORT: &str = "0: invalid-launch: Hydra rejects the override `db.port=7`: Could not override `db.port`: the config has no such key. To add the key, use `+db.port=7`";
+const NO_PORT: &str = "0: invalid-runtime-context: Hydra rejects the override `db.port=7`: Could not override `db.port`: the config has no such key. To add the key, use `+db.port=7`";
 
 fn write(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
@@ -129,10 +129,10 @@ async fn test_a_run_directive_and_an_entry_get_the_errors_of_the_launch() {
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
         [
-            "1: invalid-launch: Hydra rejects the override `+db=postgres`: The defaults list selects the config group `db` more than once. To change its option, use `db=postgres`",
-            "2: invalid-launch: Hydra rejects the override `db=oracle`: Could not find the config `db/oracle`: the config group `db` has no such option",
-            "3: unsupported-override: The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this launch is not composed",
-            "6: invalid-launch: Hydra rejects this launch: Could not override `cache`: no defaults list selects this config group",
+            "1: invalid-runtime-context: Hydra rejects the override `+db=postgres`: The defaults list selects the config group `db` more than once. To change its option, use `db=postgres`",
+            "2: invalid-runtime-context: Hydra rejects the override `db=oracle`: Could not find the config `db/oracle`: the config group `db` has no such option",
+            "3: unsupported-override: The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this runtime context is not composed",
+            "6: invalid-runtime-context: Hydra rejects this runtime context: Could not override `cache`: no defaults list selects this config group",
         ]
     );
 }
@@ -187,7 +187,7 @@ async fn test_a_project_context_reports_at_the_start_of_the_document() {
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
         [
-            "0: invalid-launch: Hydra rejects the override `experiment=baseline`: Could not override `experiment`: no defaults list selects this config group. To add the group, use `+experiment=baseline`"
+            "0: invalid-runtime-context: Hydra rejects the override `experiment=baseline`: Could not override `experiment`: no defaults list selects this config group. To add the group, use `+experiment=baseline`"
         ]
     );
 }
@@ -254,7 +254,7 @@ async fn test_an_open_buffer_is_composed_in_place_of_its_file() {
 /// when it is opened, and the primary config does not get the errors of that launch.
 #[tokio::test]
 async fn test_a_wildcard_option_checks_the_experiment_file_that_is_opened() {
-    const NO_SEED: &str = "0: invalid-launch: Hydra rejects the override `seed=1`: Could not override `seed`: the config has no such key. To add the key, use `+seed=1`";
+    const NO_SEED: &str = "0: invalid-runtime-context: Hydra rejects the override `seed=1`: Could not override `seed`: the config has no such key. To add the key, use `+seed=1`";
     const UNSEEDED: &str = "# @package _global_\nname: unseeded\n";
 
     let mut ctx = context();
