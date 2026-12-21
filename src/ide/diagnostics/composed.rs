@@ -1,5 +1,6 @@
 //! The argument rules on the `_target_` nodes of a composed config.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -75,10 +76,7 @@ fn launch_argument_diagnostics<'db>(
     if !is_checked(&composition) {
         return Arc::default();
     }
-    let Some(objects) = ComposedObjects::new(db, &composition, key.context(db).overrides.len())
-    else {
-        return Arc::default();
-    };
+    let objects = ComposedObjects::new(db, &composition);
     let checks = key
         .check_types(db)
         .then(|| check_calls(db, python, *key.defaults(db), &objects.objects));
@@ -95,67 +93,63 @@ fn launch_argument_diagnostics<'db>(
         )
         .into_iter()
         .chain(missing_value_diagnostics(object, &none));
-        found.extend(diagnostics.map(|diagnostic| objects.place(&composition, diagnostic)));
+        found.extend(diagnostics.map(|diagnostic| objects.place(diagnostic)));
     }
     Arc::new(found)
 }
 
-/// Lines per config file. The rules report a position by line and column only, so each
-/// config gets its own block of lines, and each override the block after the configs.
-const LINES_PER_CONFIG: u32 = 1 << 20;
-
 /// The `_target_` nodes of a composed config, as the rules read the nodes of one file.
+///
+/// The rules report a position by line and column only. Each position they are given has a
+/// made-up line: an index into `positions`, which holds what supplied it.
 struct ComposedObjects<'a> {
     db: &'a dyn ty_python_semantic::Db,
     composition: &'a Composition,
     objects: Vec<HydraObject>,
+    positions: RefCell<Vec<(Source, Range)>>,
 }
 
 impl<'a> ComposedObjects<'a> {
-    fn new(
-        db: &'a dyn ty_python_semantic::Db,
-        composition: &'a Composition,
-        overrides: usize,
-    ) -> Option<Self> {
-        let blocks = composition.configs.len() + overrides;
-        if blocks as u64 * LINES_PER_CONFIG as u64 > u32::MAX as u64 {
-            return None;
-        }
+    fn new(db: &'a dyn ty_python_semantic::Db, composition: &'a Composition) -> Self {
         let mut objects = Self {
             db,
             composition,
             objects: Vec::new(),
+            positions: RefCell::default(),
         };
         objects.value(&composition.root, InstantiateOptions::default());
-        Some(objects)
-    }
-
-    fn block(&self, source: Source) -> u32 {
-        let block = match source {
-            Source::File { config, .. } => config.index(),
-            Source::Override(index) => self.composition.configs.len() + index,
-        };
-        block as u32 * LINES_PER_CONFIG
+        objects
     }
 
     fn range(&self, source: Source) -> Range {
-        let base = self.block(source);
         let range = source.range().unwrap_or_default();
-        let shift = |position: Position| Position::new(position.line + base, position.character);
-        Range::new(shift(range.start), shift(range.end))
+        let mut positions = self.positions.borrow_mut();
+        let line = positions.len() as u32;
+        positions.push((source, range));
+        made_up(line, range)
     }
 
     /// Where the diagnostic the rules gave at a range of [`Self::range`] is.
-    fn place(&self, composition: &Composition, mut diagnostic: Diagnostic) -> (Place, Diagnostic) {
-        let block = (diagnostic.range.start.line / LINES_PER_CONFIG) as usize;
-        let Some(config) = composition.configs.get(block) else {
+    fn place(&self, mut diagnostic: Diagnostic) -> (Place, Diagnostic) {
+        let positions = self.positions.borrow();
+        let Some(&(source, original)) = positions.get(diagnostic.range.start.line as usize) else {
             return (Place::Launch, diagnostic);
         };
-        let base = block as u32 * LINES_PER_CONFIG;
-        diagnostic.range.start.line -= base;
-        diagnostic.range.end.line = diagnostic.range.end.line.saturating_sub(base);
+        let Some((path, _)) = self.composition.location(source) else {
+            return (Place::Launch, diagnostic);
+        };
+        let whole = diagnostic.range == made_up(diagnostic.range.start.line, original);
+        diagnostic.range = if whole {
+            original
+        } else {
+            let line = original.start.line;
+            Range::new(
+                Position::new(line, diagnostic.range.start.character),
+                Position::new(line, diagnostic.range.end.character),
+            )
+        };
         let place = Place::File {
-            path: config.path.clone(),
+            path: path.to_path_buf(),
             range: diagnostic.range,
         };
         (place, diagnostic)
@@ -438,4 +432,12 @@ fn bool_value(scalar: &crate::yaml::Scalar) -> Option<bool> {
         ConfigScalar::Bool(value) => Some(value),
         _ => None,
     }
+}
+
+/// `range` on the made-up line `line`, with its columns.
+fn made_up(line: u32, range: Range) -> Range {
+    Range::new(
+        Position::new(line, range.start.character),
+        Position::new(line, range.end.character),
+    )
 }
