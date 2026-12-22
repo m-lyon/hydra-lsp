@@ -788,7 +788,7 @@ impl Builder<'_> {
     /// Read the entry `entry` of the defaults list of the config `id`, which is at
     /// `path`, in the group `group` and at the package `package`.
     fn item(
-        &self,
+        &mut self,
         entry: &DefaultsEntry,
         id: ConfigId,
         path: &SystemPathBuf,
@@ -815,7 +815,11 @@ impl Builder<'_> {
             };
         match &entry.kind {
             DefaultKind::SelfConfig => Some(Item::SelfConfig),
-            DefaultKind::Malformed => None,
+            // It can be valid in Hydra, as `{db: mysql, optional: true}` is below 1.2.
+            DefaultKind::Malformed => {
+                self.complete = false;
+                None
+            }
             DefaultKind::Config(config) => Some(Item::Default(
                 default(
                     Target::Config {

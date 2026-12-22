@@ -506,6 +506,38 @@ mod tests {
     }
 
     #[test]
+    fn applies_yaml_merge_keys() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            concat!(
+                "common: &common {port: 1, host: a}\n",
+                "other: &other {port: 5, user: root}\n",
+                "nested: &nested {<<: *other, user: me}\n",
+                "db: {host: x, <<: *common}\n",
+                "list: {<<: [*common, *nested]}\n",
+                "quoted: {\"<<\": *common}\n",
+            ),
+        );
+
+        assert_eq!(
+            config(&fixture, "config", &["db.port=2"]),
+            concat!(
+                r#"{"common":{"port":1,"host":"a"},"other":{"port":5,"user":"root"},"#,
+                r#""nested":{"port":5,"user":"me"},"db":{"port":2,"host":"x"},"#,
+                r#""list":{"port":1,"user":"me","host":"a"},"#,
+                r#""quoted":{"<<":{"port":1,"host":"a"}}}"#
+            )
+        );
+        assert_eq!(
+            errors(&fixture, "config", &["db.prot=2"]),
+            [
+                "Hydra rejects the override `db.prot=2`: Could not override `db.prot`: the config has no such key. To add the key, use `+db.prot=2`"
+            ]
+        );
+    }
+
+    #[test]
     fn each_value_keeps_the_file_and_range_that_supplied_it() {
         let fixture = app();
         let composition = composed(&fixture, "config", &[]);
@@ -764,6 +796,20 @@ mod tests {
         }
         // A group with a package that no root has is a `ConfigStore` group to Hydra.
         let composition = composed(&fixture, "config", &["scheduler@sched=cosine"]);
+        assert_eq!(composition.errors, []);
+        assert!(!composition.complete);
+    }
+
+    #[test]
+    fn a_defaults_entry_that_is_not_read_is_opaque() {
+        let fixture = app();
+        fixture.write(
+            "conf/old.yaml",
+            "defaults:\n  - {db: mysql, optional: true}\n  - server: apache\n",
+        );
+
+        let composition = composed(&fixture, "old", &["db=postgres", "db.port=1"]);
+
         assert_eq!(composition.errors, []);
         assert!(!composition.complete);
     }

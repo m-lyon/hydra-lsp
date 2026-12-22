@@ -1,9 +1,10 @@
 //! The composed config as a tree. Every node records what supplied it: a range in a config
 //! file, or an override. The merge follows OmegaConf.
 
+use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::Range;
 
-use crate::yaml::{ConfigNode, NodeKind, Scalar};
+use crate::yaml::{ConfigEntry, ConfigNode, NodeKind, Scalar};
 
 /// One config that a composition loaded: an index into [`Composition::configs`].
 ///
@@ -112,23 +113,23 @@ impl ComposedNode {
                     entries: Vec::with_capacity(entries.len()),
                     sources: vec![source],
                 };
-                for entry in entries {
+                // As in PyYAML, merged entries come first, so a key written here replaces them.
+                let (merges, own): (Vec<_>, Vec<_>) = entries.iter().partition(|e| is_merge_key(e));
+                for merge in merges {
+                    mapping.add_merged(&merge.value, config);
+                }
+                for entry in own {
                     let Some(key) = entry.key_text() else {
                         continue;
                     };
-                    let entry = ComposedEntry {
+                    mapping.put(ComposedEntry {
                         key: key.to_string(),
                         key_source: Source::File {
                             config,
                             range: entry.key.range,
                         },
                         value: Self::from_config(&entry.value, config),
-                    };
-                    // A key that is written twice keeps its last value, as in PyYAML.
-                    match mapping.entry_mut(&entry.key) {
-                        Some(existing) => *existing = entry,
-                        None => mapping.entries.push(entry),
-                    }
+                    });
                 }
                 ComposedKind::Mapping(mapping)
             }
@@ -229,7 +230,39 @@ impl ComposedNode {
     }
 }
 
+/// Whether `entry` is a YAML merge key, `<<: *anchor`. A quoted `"<<"` is an ordinary key.
+fn is_merge_key(entry: &ConfigEntry) -> bool {
+    entry
+        .key
+        .scalar()
+        .is_some_and(|key| key.style == ScalarStyle::Plain && key.text == "<<")
+}
+
 impl ComposedMapping {
+    /// Add the entries of `value`, the mapping or list of mappings under a merge key.
+    fn add_merged(&mut self, value: &ConfigNode, config: ConfigId) {
+        let mappings = match &value.kind {
+            NodeKind::Sequence(items) => items.as_slice(),
+            _ => std::slice::from_ref(value),
+        };
+        // The first mapping of a list wins, so it is added last.
+        for mapping in mappings.iter().rev() {
+            if let ComposedKind::Mapping(merged) = ComposedNode::from_config(mapping, config).kind {
+                for entry in merged.entries {
+                    self.put(entry);
+                }
+            }
+        }
+    }
+
+    /// Add `entry`. A key that is there keeps its place and gets the new value, as in PyYAML.
+    fn put(&mut self, entry: ComposedEntry) {
+        match self.entry_mut(&entry.key) {
+            Some(existing) => *existing = entry,
+            None => self.entries.push(entry),
+        }
+    }
+
     pub fn entry(&self, key: &str) -> Option<&ComposedEntry> {
         self.entries.iter().find(|entry| entry.key == key)
     }
