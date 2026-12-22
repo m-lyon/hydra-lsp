@@ -336,6 +336,23 @@ struct Builder<'a> {
     stack: Vec<String>,
 }
 
+/// Whether `item` reads as `+group=option`, which adds a value when the group does not exist.
+fn can_add_group(item: &Override) -> bool {
+    item.kind == OverrideKind::Add
+        && is_group_key(&item.key)
+        && item
+            .value
+            .as_deref()
+            .is_some_and(|value| !value.trim_start().starts_with(['{', '[']))
+}
+
+/// Whether `item` names a key below `key`: `db.port` for `db`.
+fn is_below(item: &Override, key: &str) -> bool {
+    item.key
+        .strip_prefix(key)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
 /// Find the merge order of the launch of `primary` with `overrides`.
 pub(super) fn merge_order(
     db: &dyn ruff_db::Db,
@@ -375,9 +392,16 @@ pub(super) fn merge_order(
         }
         let is_dict = value.is_some_and(|value| value.trim_start().starts_with('{'));
         if is_dict || !search_path.has_group(db, group) {
-            // With a package, Hydra reads a group that only `ConfigStore` can have.
-            if item.package.is_none() {
+            // With a package or a `/`, Hydra reads a group that only `ConfigStore` can have.
+            if item.package.is_none() && !item.key.contains('/') {
                 config_overrides.push(index);
+                if can_add_group(item)
+                    && overrides[index + 1..]
+                        .iter()
+                        .any(|other| is_below(other, &item.key))
+                {
+                    builder.complete = false;
+                }
             } else {
                 builder.complete = false;
             }

@@ -213,7 +213,7 @@ The cursor requests still gate on `is_hydra_file` on the runtime thread. A file 
 
 An open document wins over its file on disk, so a diagnostics job must find the inputs of the other open documents. It must not wait for a lock that an edit can hold during its salsa write: that write waits for every snapshot to drop, and the job holds one, so the job and the edit would wait for each other.
 
-So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `OpenBuffers` in `src/backend/session.rs` reads it in the job. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document releases the lock before the salsa write. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
+So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `open_set` in `src/backend/session.rs` reads it in the job. It builds an `OpenSet` (`src/compose/source.rs`), which lists the open documents and is used to find contexts. A composition does not use this map: it reads open documents through the salsa input `EditorDocuments`. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document releases the lock before the salsa write. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
 
 The lookup and the insert in `get_or_create_document` are separate steps. They are safe because the function runs only on the runtime thread and has no `.await`. With a multi-threaded runtime, two calls for one URI could create two inputs.
 
@@ -268,7 +268,7 @@ In `hydra-lsp`:
 
 - `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
-- `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_document`, `OpenBuffers`; the `documents` lock rule is documented on the field in `src/backend.rs`.
+- `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_document`, `open_set`; the `documents` lock rule is documented on the field in `src/backend.rs`.
 - `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `cursor_lookup` in `lookup.rs`.
 - `src/backend/handlers/diagnostic.rs` — the pull handler, and the push path: `publish_diagnostics_for_document` and its rounds. The report building is in `src/ide/diagnostics/report.rs`.
 - `src/backend/outbox.rs` — the outbound queue and its drain task.

@@ -846,6 +846,34 @@ mod tests {
     }
 
     #[test]
+    fn an_override_that_can_add_a_config_store_group_is_opaque() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "name: app\nmodel: {hidden: 8}\n");
+
+        let opaque: [&[&str]; 2] = [
+            &["+model/encoder=vit", "model.encoder.depth=3"],
+            &["+db=mysql", "db.port=1"],
+        ];
+        for overrides in opaque {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors, [], "{overrides:?}");
+            assert!(!composition.complete, "{overrides:?}");
+        }
+
+        let rejected: [&[&str]; 4] = [
+            &["model.hiden=3"],
+            &["+name=other"],
+            &["+db=mysql", "model.hiden=3"],
+            &["+db={host: a}", "db.port=1"],
+        ];
+        for overrides in rejected {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.complete, "{overrides:?}");
+        }
+    }
+
+    #[test]
     fn a_defaults_entry_that_is_not_read_is_opaque() {
         let fixture = app();
         fixture.write(
