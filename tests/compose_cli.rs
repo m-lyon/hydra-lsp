@@ -537,3 +537,30 @@ fn test_a_problem_of_one_launch_names_the_launch() {
         ]
     );
 }
+
+/// One launch gives the same problem twice, because it loads one config at two packages.
+/// It counts as one launch.
+#[test]
+fn test_a_problem_that_one_launch_gives_twice_names_the_launch() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config], run[-cp . -cn config +gen.name=a +disc.name=b]\ndefaults:\n  - optim@gen: adam\n  - optim@disc: adam\n",
+    );
+    write(
+        dir.path(),
+        "conf/optim/adam.yaml",
+        "_target_: my_app.models.Model\nsize: 1\n",
+    );
+
+    let result = check_in(dir.path(), &["conf"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/optim/adam.yaml:1:11: error: [missing-argument] Missing required parameter 'name' for 'Model.__init__' (runtime context: config)"
+        ]
+    );
+}

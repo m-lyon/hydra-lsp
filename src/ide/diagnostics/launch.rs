@@ -2,7 +2,7 @@
 //! hydrust does not compose, the defaults-list entries that resolve to no file, and the
 //! argument rules on the composed config.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
@@ -230,10 +230,16 @@ pub fn label_disagreements(checks: &mut [LaunchCheck]) {
         for path in paths {
             *checking.entry(path.to_string()).or_default() += 1;
         }
-        for found in &check.diagnostics {
-            if let (true, Place::File { path, .. }) = (found.argument, &found.place) {
-                *given.entry(key(path, &found.diagnostic)).or_default() += 1;
-            }
+        let keys: HashSet<_> = check
+            .diagnostics
+            .iter()
+            .filter_map(|found| match &found.place {
+                Place::File { path, .. } if found.argument => Some(key(path, &found.diagnostic)),
+                _ => None,
+            })
+            .collect();
+        for key in keys {
+            *given.entry(key).or_default() += 1;
         }
     }
     for check in checks.iter_mut() {
