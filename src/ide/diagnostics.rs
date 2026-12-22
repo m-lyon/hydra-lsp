@@ -153,9 +153,7 @@ pub fn validate_document_in_contexts(
             ));
         }
     }
-    sort_by_position(&mut diagnostics);
-    let mut seen = HashSet::new();
-    diagnostics.retain(|d| seen.insert((format!("{:?}", d.range), d.message.clone())));
+    sort_and_deduplicate(&mut diagnostics);
     Ok(rule_levels.apply(diagnostics))
 }
 
@@ -175,6 +173,13 @@ fn suppressed_rules(
 /// The sort is stable, so diagnostics at the same position keep their emission order.
 fn sort_by_position(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by_key(|d| (d.range.start.line, d.range.start.character));
+}
+
+/// Sort by position, and keep one of the diagnostics with the same range and message.
+pub fn sort_and_deduplicate(diagnostics: &mut Vec<Diagnostic>) {
+    sort_by_position(diagnostics);
+    let mut seen = HashSet::new();
+    diagnostics.retain(|d| seen.insert((format!("{:?}", d.range), d.message.clone())));
 }
 
 fn target_position(object: &HydraObject) -> (u32, u32) {
@@ -228,7 +233,7 @@ fn argument_diagnostics(
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics. The argument rules skip the nodes
-/// whose `_target_` key is at a position in `composed`: a launch checks them.
+/// whose `_target_` key is at a position in `composed`: a launch covers them.
 pub(crate) fn validate_parsed_content(
     db: &dyn ty_python_semantic::Db,
     parsed_content: &ParsedContent,

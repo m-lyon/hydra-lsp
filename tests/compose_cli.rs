@@ -564,3 +564,94 @@ fn test_a_problem_that_one_launch_gives_twice_names_the_launch() {
         ]
     );
 }
+
+#[test]
+fn test_a_problem_of_several_launches_outside_the_given_paths_is_reported_once() {
+    let dir = model_workspace();
+    write(dir.path(), "hydrust.toml", EXPERIMENTS);
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
+    );
+    for name in ["small", "large"] {
+        write(
+            dir.path(),
+            &format!("conf/experiment/{name}.yaml"),
+            &format!("# @package _global_\nname: {name}\n"),
+        );
+    }
+
+    for path in ["conf/config.yaml", "conf"] {
+        let result = check_in(dir.path(), &[path]);
+
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+        assert_eq!(
+            result.lines(),
+            [
+                "conf/db/mysql.yaml:4:3: error: [unknown-argument] Unknown parameter 'port' for 'Model.__init__'"
+            ],
+            "{path}"
+        );
+    }
+}
+
+/// The launch does not build a `_target_` that another config or an override replaces or
+/// deletes, so its arguments are not checked. Hydra's own config is not composed, so a
+/// `_target_` in it is still checked alone.
+#[test]
+fn test_a_replaced_target_is_not_checked_alone() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "my_app/models.py",
+        &format!("{MODEL_SOURCE}class Derived:\n    def __init__(self, size: int) -> None: ...\n"),
+    );
+    write(
+        dir.path(),
+        "conf/model/base.yaml",
+        "_target_: my_app.models.Model\nsize: 1\n",
+    );
+    let config = |run: &str, rest: &str| {
+        write(
+            dir.path(),
+            "conf/config.yaml",
+            &format!(
+                "# hydrust: run[-cp . -cn config{run}]\ndefaults:\n  - model: base\n  - _self_\n{rest}"
+            ),
+        );
+    };
+    let derived = "model:\n  _target_: my_app.models.Derived\n";
+
+    for (run, rest) in [
+        ("", derived),
+        (" model._target_=my_app.models.Derived", ""),
+        (" ~model._target_", ""),
+    ] {
+        config(run, rest);
+        let result = check_in(dir.path(), &["conf"]);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{run} {rest}");
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+    }
+
+    config("", &format!("{derived}  depth: 2\n"));
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:7:3: error: [unknown-argument] Unknown parameter 'depth' for 'Derived.__init__'"
+        ]
+    );
+
+    config(
+        "",
+        &format!("{derived}hydra:\n  launcher:\n    _target_: my_app.models.Derived\n"),
+    );
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:9:15: error: [missing-argument] Missing required parameter 'size' for 'Derived.__init__'"
+        ]
+    );
+}

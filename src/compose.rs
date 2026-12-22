@@ -21,6 +21,7 @@ pub use search_path::{
 pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet, add_editor_document};
 pub(crate) use source::{EditorOpen, create_editor_documents, same_path};
 pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
+pub(crate) use value::split_top_level;
 pub use version_base::{VersionBase, YML_EXTENSION};
 
 /// Fixtures for the tests of config composition and of the checks that use it.

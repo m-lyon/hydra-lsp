@@ -16,7 +16,7 @@ use hydrust::{
     Document, DocumentContexts, DocumentLaunches, FileContexts, HydraDatabase, InstantiateDefaults,
     Launch, LaunchCheck, NoOpenDocuments, OpenSet, Place, ProjectFile, PythonConfig, ResolveError,
     RuleSeverities, WildcardOptions, check_launch, document_file_contexts, format_params_brief,
-    is_hydra_text, label_disagreements, load_project_file, parsed_yaml,
+    is_hydra_text, label_disagreements, load_project_file, parsed_yaml, sort_and_deduplicate,
     validate_document_in_contexts,
 };
 
@@ -232,7 +232,7 @@ pub(crate) fn run(
     outside.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, launches) in outside {
         let mut diagnostics = launches.diagnostics;
-        diagnostics.sort_by_key(|d| (d.range.start.line, d.range.start.character));
+        sort_and_deduplicate(&mut diagnostics);
         reports.push(FileReport {
             path: display_path(std::path::Path::new(&path), &bases),
             diagnostics: rule_levels.apply(diagnostics),

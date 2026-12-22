@@ -33,16 +33,17 @@ pub struct LaunchCheck {
 }
 
 impl LaunchCheck {
-    /// The positions of the `_target_` keys of the file `path` that the argument rules of
-    /// this launch check.
+    /// The positions of the `_target_` keys of the file `path` that this launch covers. A key
+    /// that another config or an override replaces is one of them: the launch does not
+    /// build it.
     pub fn composed_targets(&self, path: &SystemPath) -> Vec<(u32, u32)> {
         if !is_checked(&self.composition) {
             return Vec::new();
         }
         self.composition
-            .targets()
+            .loaded_targets
             .iter()
-            .filter_map(|target| self.composition.location(target.target.key_source))
+            .filter_map(|source| self.composition.location(*source))
             .filter(|(file, _)| same_path(file, path))
             .map(|(_, range)| (range.start.line, range.start.character))
             .collect()

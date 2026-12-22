@@ -168,7 +168,7 @@ fn unquoted(text: &str) -> Option<String> {
 }
 
 /// Split `text` at each `separator` that is not inside brackets or quotes.
-pub(super) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
+pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut quote = None;

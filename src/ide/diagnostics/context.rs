@@ -122,8 +122,8 @@ pub(super) fn context_diagnostics(
 pub struct DocumentLaunches {
     /// Their diagnostics, placed in the document.
     pub diagnostics: Vec<Diagnostic>,
-    /// The `(line, column)` of each `_target_` key of the document that their argument rules
-    /// check.
+    /// The `(line, column)` of each `_target_` key of the document that they cover. The
+    /// argument rules do not check these alone.
     pub composed: HashSet<(u32, u32)>,
     /// Whether a known launch loads the document.
     pub loaded: bool,

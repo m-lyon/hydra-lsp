@@ -232,6 +232,9 @@ pub struct Composition {
     pub errors: Vec<ComposeError>,
     pub complete: bool,
     pub not_composed: Option<NotComposed>,
+    /// The `_target_` keys of every loaded config, also those that a later config or an
+    /// override replaces or deletes.
+    pub loaded_targets: Vec<Source>,
     /// The paths it looked for an open document at.
     pub read: Vec<String>,
 }
@@ -256,6 +259,7 @@ impl Composition {
             errors: Vec::new(),
             complete,
             not_composed: Some(reason),
+            loaded_targets: Vec::new(),
             read: Vec::new(),
         }
     }
@@ -325,38 +329,42 @@ impl Composition {
 
     /// Every mapping of the composed config that has a `_target_` key, outermost first.
     pub fn targets(&self) -> Vec<ComposedTarget<'_>> {
-        fn walk<'a>(
-            node: &'a ComposedNode,
-            path: &mut Vec<&'a str>,
-            found: &mut Vec<ComposedTarget<'a>>,
-        ) {
-            match &node.kind {
-                ComposedKind::Mapping(mapping) => {
-                    if let Some(target) = mapping.entry(TARGET_KEY) {
-                        found.push(ComposedTarget {
-                            path: path.clone(),
-                            node,
-                            target,
-                        });
-                    }
-                    for entry in &mapping.entries {
-                        path.push(&entry.key);
-                        walk(&entry.value, path, found);
-                        path.pop();
-                    }
-                }
-                ComposedKind::Sequence(items) => {
-                    for item in items {
-                        walk(item, path, found);
-                    }
-                }
-                ComposedKind::Scalar(_) | ComposedKind::Other => {}
-            }
-        }
-        let mut found = Vec::new();
-        walk(&self.root, &mut Vec::new(), &mut found);
-        found
+        targets_of(&self.root)
     }
+}
+
+fn targets_of(root: &ComposedNode) -> Vec<ComposedTarget<'_>> {
+    fn walk<'a>(
+        node: &'a ComposedNode,
+        path: &mut Vec<&'a str>,
+        found: &mut Vec<ComposedTarget<'a>>,
+    ) {
+        match &node.kind {
+            ComposedKind::Mapping(mapping) => {
+                if let Some(target) = mapping.entry(TARGET_KEY) {
+                    found.push(ComposedTarget {
+                        path: path.clone(),
+                        node,
+                        target,
+                    });
+                }
+                for entry in &mapping.entries {
+                    path.push(&entry.key);
+                    walk(&entry.value, path, found);
+                    path.pop();
+                }
+            }
+            ComposedKind::Sequence(items) => {
+                for item in items {
+                    walk(item, path, found);
+                }
+            }
+            ComposedKind::Scalar(_) | ComposedKind::Other => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, &mut Vec::new(), &mut found);
+    found
 }
 
 /// The root of a config before anything is merged into it. Its source is the start of
@@ -443,6 +451,7 @@ fn compose_on(
         context.unexpanded_wildcards,
     );
     let mut root = empty_root();
+    let mut loaded_targets = Vec::new();
     for id in &merged.order {
         let config = &merged.configs[id.index()];
         let parsed = &merged.parsed[id.index()];
@@ -467,10 +476,16 @@ fn compose_on(
         } else {
             config.package.split('.').collect()
         };
-        root.merge(node.at_package(&package, start));
-    }
-    if let Some(mapping) = root.mapping_mut() {
-        mapping.remove(HYDRA_KEY);
+        let mut node = node.at_package(&package, start);
+        if let Some(mapping) = node.mapping_mut() {
+            mapping.remove(HYDRA_KEY);
+        }
+        loaded_targets.extend(
+            targets_of(&node)
+                .iter()
+                .map(|target| target.target.key_source),
+        );
+        root.merge(node);
     }
 
     let mut errors = merged.errors;
@@ -492,6 +507,7 @@ fn compose_on(
         errors,
         complete: merged.complete,
         not_composed: None,
+        loaded_targets,
         read: Vec::new(),
     }
 }
