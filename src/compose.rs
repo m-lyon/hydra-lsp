@@ -537,6 +537,34 @@ mod tests {
         );
     }
 
+    /// OmegaConf merges the mapping into a copy of what the interpolation names.
+    #[test]
+    fn a_mapping_merged_onto_an_interpolation_is_only_partly_known() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "defaults: [_self_, {experiment: null}]\ntrain: {root: /d, batch: 8}\nval: ${train}\nname: run-${train.batch}\n",
+        );
+        fixture.write(
+            "conf/experiment/fast.yaml",
+            "# @package _global_\nval: {batch: 2}\n",
+        );
+        fixture.write(
+            "conf/experiment/named.yaml",
+            "# @package _global_\nname: {first: a}\n",
+        );
+
+        let partial = composed(&fixture, "config", &["experiment=fast", "val.root=/x"]);
+        assert_eq!(partial.errors, []);
+        assert!(!partial.complete);
+
+        for overrides in [&["val.root=/x"][..], &["experiment=named", "val.root=/x"]] {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.complete, "{overrides:?}");
+        }
+    }
+
     #[test]
     fn each_value_keeps_the_file_and_range_that_supplied_it() {
         let fixture = app();

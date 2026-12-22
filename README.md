@@ -135,7 +135,9 @@ hydrust check call --main my_app.cli:main
 # hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc predictor=baseline]
 ```
 
-Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context.
+Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context. A relative `-cp` or `-cd` is resolved from the directory of the `yaml` file.
+
+Hydra resolves a relative `hydra.searchpath` root, such as `file://extra`, from the current directory of the process. For a `run` directive, `hydrust` resolves it from the workspace root: `--workspace`, else the current directory, for `hydrust check`, and the workspace folder in the editor.
 
 **A project file**: `hydrust.toml`, or the `[tool.hydrust]` table of `pyproject.toml`, with `hydrust.toml` taking precedence if both are present.
 

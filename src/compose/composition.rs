@@ -485,7 +485,7 @@ fn compose_on(
                 .iter()
                 .map(|target| target.target.key_source),
         );
-        root.merge(node);
+        merged.complete &= root.merge(node);
     }
 
     let mut errors = merged.errors;

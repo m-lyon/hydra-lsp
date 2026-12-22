@@ -239,8 +239,11 @@ fn directive_contexts(
 ) -> Result<Vec<Context>, String> {
     let invalid = |error: LaunchError| format!("Invalid 'run' directive: {error}");
     let launch = Launch::parse_line(text).map_err(invalid)?;
-    let contexts = launch.contexts(db, python, directory).map_err(invalid)?;
-    for context in &contexts {
+    let mut contexts = launch.contexts(db, python, directory).map_err(invalid)?;
+    for context in &mut contexts {
+        // Hydra resolves `hydra.searchpath` from the current directory of the process, which
+        // a directive does not give.
+        context.base_directory = python.workspace_root(db).clone();
         match reach(db, python, open, context, path) {
             Reach::Reached | Reach::Uncertain => {}
             Reach::PrimaryNotFound(primary) => {
@@ -638,7 +641,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write(
             "conf/config.yaml",
-            "# hydrust: run[-cp . -cn config]\nhydra:\n  searchpath:\n    - file://../shared\n",
+            "# hydrust: run[-cp . -cn config]\nhydra:\n  searchpath:\n    - file://shared\n",
         );
         fixture.write("shared/db/mysql.yaml", "");
         let (db, python) = env(&fixture);
