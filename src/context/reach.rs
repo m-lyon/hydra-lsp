@@ -8,6 +8,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use super::{Context, Override, parent_group};
 use crate::compose::{ConfigFile, OpenDocuments, Resolution, resolve_default};
 use crate::python::environment::PythonConfig;
+use crate::yaml::DefaultKind;
 
 /// A walk stops here and gives [`Reach::Uncertain`].
 const MAX_CONFIGS: usize = 2000;
@@ -16,7 +17,8 @@ const MAX_CONFIGS: usize = 2000;
 pub enum Reach {
     Reached,
     /// The walk did not find the file, and it could not read every config: a root with no
-    /// known directory, a name set at run time, or a config that `ConfigStore` can supply.
+    /// known directory, a name set at run time, a defaults entry that hydrust cannot read, or
+    /// a config that `ConfigStore` can supply.
     Uncertain,
     /// No root of the search path has the primary config.
     PrimaryNotFound(String),
@@ -69,6 +71,7 @@ pub fn reach(
             continue;
         };
         for entry in &defaults.entries {
+            uncertain |= entry.kind == DefaultKind::Malformed;
             for resolved in resolve_default(db, &search_path, open, &group, entry) {
                 match resolved.resolution {
                     Resolution::Found(file) => pending.push((file, resolved.group_path)),
@@ -182,8 +185,16 @@ mod tests {
         let fixture = fixture();
         fixture.write("conf/dynamic.yaml", "defaults:\n  - db: ${choice}\n");
         fixture.write("conf/store.yaml", "defaults:\n  - schema\n");
+        fixture.write(
+            "conf/old_form.yaml",
+            "defaults:\n  - {db: postgres, optional: true}\n",
+        );
         let target = "conf/db/postgres.yaml";
 
+        assert_eq!(
+            reach_of(&fixture, &context(&fixture, "old_form", &[]), target),
+            Reach::Uncertain
+        );
         assert_eq!(
             reach_of(&fixture, &context(&fixture, "dynamic", &[]), target),
             Reach::Uncertain
