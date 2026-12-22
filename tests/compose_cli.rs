@@ -81,6 +81,8 @@ const NO_CONTEXT_BASELINE: &str = "conf/experiment/baseline.yaml:2:1: hint: [no-
 
 const NO_EXPERIMENT: &str = "Hydra rejects the override `experiment=baseline`: Could not override `experiment`: no defaults list selects this config group. To add the group, use `+experiment=baseline`";
 const DB_TWICE: &str = "Hydra rejects the override `+db=postgres`: The defaults list selects the config group `db` more than once. To change its option, use `db=postgres`";
+const DB_FORCE_ADDED: &str = "Hydra rejects the override `++db=postgres`: `db` is a config group. Use `db=<option>` to change its option, `+db=<option>` to add the group, or `~db` to remove it";
+const DB_NULL: &str = "Hydra rejects the override `db=null`: `db` is a config group. Use `db=<option>` to change its option, `+db=<option>` to add the group, or `~db` to remove it";
 const NO_ORACLE: &str = "Hydra rejects the override `db=oracle`: Could not find the config `db/oracle`: the config group `db` has no such option";
 
 #[test]
@@ -91,6 +93,8 @@ fn test_check_call_reports_a_launch_that_hydra_rejects() {
         (vec!["experiment=baseline"], NO_EXPERIMENT),
         (vec!["+db=postgres"], DB_TWICE),
         (vec!["db=oracle"], NO_ORACLE),
+        (vec!["++db=postgres"], DB_FORCE_ADDED),
+        (vec!["db=null"], DB_NULL),
         (
             vec!["nme=other"],
             "Hydra rejects the override `nme=other`: Could not override `nme`: the config has no such key. To add the key, use `+nme=other`",
@@ -118,6 +122,8 @@ fn test_check_call_is_silent_for_a_launch_that_hydra_accepts() {
         vec!["db=postgres"],
         vec!["+experiment=baseline", "name=other", "+seed=1"],
         vec!["~db", "++db.port=1"],
+        vec!["++db={port: 1}", "++name=x"],
+        vec!["name=null"],
         vec!["hydra.run.dir=out", "hydra/launcher=joblib"],
     ] {
         let result = call_in(dir.path(), &overrides);

@@ -418,21 +418,18 @@ pub(super) fn merge_order(
             Some(package) => format!("{group}@{package}"),
             None => group.to_string(),
         };
+        let is_null = value.is_none_or(|value| value.trim().eq_ignore_ascii_case("null"));
         match (item.kind, value) {
-            // Hydra rejects `++group=option`, and `group=null`.
-            (OverrideKind::ForceAdd, _) | (OverrideKind::Change | OverrideKind::Add, None) => {}
-            (OverrideKind::Change | OverrideKind::Add, Some(value))
-                if value.trim().eq_ignore_ascii_case("null") => {}
             (OverrideKind::Delete, option) => builder.deletions.push(Deletion {
                 key,
                 option: option.map(|option| unquote(option.trim()).to_string()),
                 used: false,
                 index,
             }),
-            (OverrideKind::Add, Some(value)) => {
+            (OverrideKind::Add, Some(value)) if !is_null => {
                 appended.push((index, group, Options::from_override(value)));
             }
-            (OverrideKind::Change, Some(value)) => {
+            (OverrideKind::Change, Some(value)) if !is_null => {
                 builder.choices.retain(|choice| choice.key != key);
                 builder.choices.push(Choice {
                     key,
@@ -441,6 +438,14 @@ pub(super) fn merge_order(
                     cause: Cause::Override(index),
                     fixes: Vec::new(),
                 });
+            }
+            // Hydra rejects `++group=option`, and `group=null`.
+            _ => {
+                builder.complete = false;
+                builder.error(
+                    Cause::Override(index),
+                    ComposeErrorKind::InvalidGroupOverride { key },
+                );
             }
         }
     }

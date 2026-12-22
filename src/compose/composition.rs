@@ -75,6 +75,9 @@ pub enum ComposeErrorKind {
         key: String,
         option: Option<String>,
     },
+    InvalidGroupOverride {
+        key: String,
+    },
     DuplicateDefault {
         key: String,
     },
@@ -158,6 +161,9 @@ impl ComposeError {
                     format!("Could not delete `{key}`: no defaults list selects this config group")
                 }
             },
+            InvalidGroupOverride { key } => format!(
+                "`{key}` is a config group. Use `{key}=<option>` to change its option, `+{key}=<option>` to add the group, or `~{key}` to remove it"
+            ),
             DuplicateDefault { key } => {
                 let mut reason =
                     format!("The defaults list selects the config group `{key}` more than once");
