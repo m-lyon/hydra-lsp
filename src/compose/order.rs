@@ -627,9 +627,20 @@ impl Builder<'_> {
         // own, and Hydra stops there.
         self.set_known_choice(key, &default);
         let parsed = file.document.parsed(self.db);
-        let Ok(content) = parsed.result() else {
-            self.complete = false;
-            return None;
+        let content = match parsed.result() {
+            Ok(content) => content,
+            Err(error) => {
+                self.complete = false;
+                // The check of the primary config itself gives its parse error.
+                if default.cause != Cause::Primary {
+                    let kind = ComposeErrorKind::ConfigNotParsed {
+                        path: file.path.clone(),
+                        error: error.to_string(),
+                    };
+                    self.error(default.choice.unwrap_or(default.cause), kind);
+                }
+                return None;
+            }
         };
 
         let header = content

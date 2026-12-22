@@ -83,6 +83,10 @@ pub enum ComposeErrorKind {
         group_path: String,
         hint: Option<&'static str>,
     },
+    ConfigNotParsed {
+        path: SystemPathBuf,
+        error: String,
+    },
     OverrideBeforeDefault {
         key: String,
     },
@@ -180,6 +184,7 @@ impl ComposeError {
                     None => reason,
                 }
             }
+            ConfigNotParsed { path, error } => format!("Could not parse `{path}`: {error}"),
             OverrideBeforeDefault { key } => format!(
                 "The `override` entry for `{key}` is above another entry of the defaults list. Put the `override` entries at the end of the list"
             ),

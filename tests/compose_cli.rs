@@ -710,3 +710,87 @@ fn test_a_replaced_target_is_not_checked_alone() {
         ]
     );
 }
+
+#[test]
+fn test_an_unresolved_target_is_reported_where_it_is_written() {
+    let dir = model_workspace();
+    let typo = "error: [unresolved-reference] Symbol 'Typo' not found in module 'my_app.models'";
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config], run[-cp . -cn config +seed=1]\ndefaults:\n  - model: resnet\n",
+    );
+    let resnet = |target: &str| {
+        write(
+            dir.path(),
+            "conf/model/resnet.yaml",
+            &format!("_target_: {target}\nsize: 1\nname: a\n"),
+        );
+    };
+
+    resnet("my_app.models.Typo");
+    let expected = format!("conf/model/resnet.yaml:1:11: {typo}");
+    for result in [
+        call_in(dir.path(), &[]),
+        check_in(dir.path(), &["conf/config.yaml"]),
+        check_in(dir.path(), &["conf"]),
+    ] {
+        assert_eq!(result.lines(), [expected.as_str()]);
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+    }
+
+    resnet("my_app.models.Typo # hydrust: ignore[unresolved-reference]");
+    let ignored = call_in(dir.path(), &[]);
+    assert_eq!(ignored.lines(), Vec::<&str>::new());
+
+    resnet("my_app.models.Model");
+    let result = call_in(dir.path(), &["model._target_=my_app.models.Typo"]);
+    assert_eq!(result.lines(), [format!("conf/config.yaml:1:1: {typo}")]);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+
+    let result = call_in(
+        dir.path(),
+        &["model._target_=${cls}", "+cls=my_app.models.Model"],
+    );
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_a_loaded_config_that_does_not_parse_is_reported() {
+    let dir = workspace();
+    write(dir.path(), "conf/db/mysql.yaml", "port: [\n");
+
+    for (overrides, place, reason) in [
+        (
+            vec!["nme=other"],
+            "conf/config.yaml:2:5",
+            "Hydra rejects this runtime context",
+        ),
+        (
+            vec!["db=mysql"],
+            "conf/config.yaml:1:1",
+            "Hydra rejects the override `db=mysql`",
+        ),
+    ] {
+        let result = call_in(dir.path(), &overrides);
+        let lines = result.lines();
+
+        assert_eq!(lines.len(), 1, "got: {lines:?}");
+        assert!(
+            lines[0].starts_with(&format!(
+                "{place}: error: [invalid-runtime-context] {reason}: Could not parse `"
+            )),
+            "got: {lines:?}"
+        );
+        assert!(lines[0].contains("mysql.yaml`: "), "got: {lines:?}");
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+    }
+
+    let result = call_in(dir.path(), &["db=postgres"]);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+
+    write(dir.path(), "conf/config.yaml", "name: [\n");
+    let result = call_in(dir.path(), &[]);
+    assert_eq!(result.lines().len(), 1, "got: {:?}", result.lines());
+    assert!(!result.stdout.contains("invalid-runtime-context"));
+}

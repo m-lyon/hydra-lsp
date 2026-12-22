@@ -1,6 +1,6 @@
 //! The diagnostics of a launch, each in the file that causes it: what Hydra rejects, what
 //! hydrust does not compose, the defaults-list entries that resolve to no file, and the
-//! argument rules on the composed config.
+//! `_target_` and argument rules on the composed config.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::{InstantiateDefaults, inline_suppressions};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchDiagnostic {
     pub place: Place,
     pub diagnostic: Diagnostic,
@@ -155,11 +155,7 @@ pub fn check_launch(
 
     let check_types = !rule_levels.is_off(DiagnosticRule::InvalidArgumentType);
     let composed = composed_diagnostics(db, python, context, defaults, check_types);
-    diagnostics.extend(composed.iter().map(|(place, diagnostic)| LaunchDiagnostic {
-        place: place.clone(),
-        diagnostic: diagnostic.clone(),
-        argument: true,
-    }));
+    diagnostics.extend(composed.iter().cloned());
 
     diagnostics.retain(|found| !ignored_where_caused(db, &composition, found));
     LaunchCheck {

@@ -1,4 +1,4 @@
-//! The argument rules on the `_target_` nodes of a composed config.
+//! The `_target_` and argument rules on the `_target_` nodes of a composed config.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -9,6 +9,7 @@ use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Diagnostic, Position, Range};
 
 use super::argument_diagnostics;
+use super::launch::LaunchDiagnostic;
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
 use crate::compose::{ComposedKind, ComposedMapping, ComposedNode, Composition, Source, compose};
@@ -48,15 +49,15 @@ struct LaunchKey<'db> {
     check_types: bool,
 }
 
-/// The argument diagnostics of the composed config of `context`, each in the file that
-/// supplied what it reports. Inline `ignore` comments are applied, the file headers not.
+/// The `_target_` and argument diagnostics of the composed config of `context`, each in the
+/// file that supplied what it reports. Inline `ignore` comments are applied, the file headers not.
 pub(crate) fn composed_diagnostics(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     context: &Context,
     defaults: InstantiateDefaults,
     check_types: bool,
-) -> Arc<Vec<(Place, Diagnostic)>> {
+) -> Arc<Vec<LaunchDiagnostic>> {
     let key = LaunchKey::new(db, context.clone(), defaults, check_types);
     launch_argument_diagnostics(db, python, key)
 }
@@ -66,7 +67,7 @@ fn launch_argument_diagnostics<'db>(
     db: &'db dyn ty_python_semantic::Db,
     python: PythonConfig,
     key: LaunchKey<'db>,
-) -> Arc<Vec<(Place, Diagnostic)>> {
+) -> Arc<Vec<LaunchDiagnostic>> {
     let composition = compose(db, python, key.context(db));
     if !is_checked(&composition) {
         return Arc::default();
@@ -78,7 +79,11 @@ fn launch_argument_diagnostics<'db>(
     let none = HashSet::new();
     let mut found = Vec::new();
     for (index, object) in objects.objects.iter().enumerate() {
-        let (_, definition_info) = validate_target(db, object, &none, python);
+        let (mut target_diagnostics, definition_info) = validate_target(db, object, &none, python);
+        // hydrust does not resolve interpolations.
+        if object.target.value.contains("${") {
+            target_diagnostics.clear();
+        }
         let diagnostics = argument_diagnostics(
             &objects.objects,
             index,
@@ -88,7 +93,16 @@ fn launch_argument_diagnostics<'db>(
         )
         .into_iter()
         .chain(missing_value_diagnostics(object, &none));
-        found.extend(diagnostics.map(|diagnostic| objects.place(diagnostic)));
+        let targets = target_diagnostics.into_iter().map(|found| (found, false));
+        let arguments = diagnostics.map(|found| (found, true));
+        found.extend(targets.chain(arguments).map(|(diagnostic, argument)| {
+            let (place, diagnostic) = objects.place(diagnostic);
+            LaunchDiagnostic {
+                place,
+                diagnostic,
+                argument,
+            }
+        }));
     }
     Arc::new(found)
 }

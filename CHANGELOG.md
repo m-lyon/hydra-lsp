@@ -7,8 +7,8 @@
 - `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
 - Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has.
 - A wildcard option in the `overrides` of the project file, such as `+experiment=*`, gives each config file of the group its own runtime context. `hydrust check` also checks the primary config, and any other file that the block launches, once for each match. The editor, and `hydrust check --no-expand`, check those files once, without the wildcard override.
-- Added the `invalid-runtime-context` diagnostic, an error for a runtime context that Hydra rejects.
-- In a runtime context, the argument rules check the composed config, and report each problem in the file that causes it.
+- Added the `invalid-runtime-context` diagnostic, an error for a runtime context that Hydra rejects, also when a config it loads is not valid YAML.
+- In a runtime context, the `_target_` and argument rules check the composed config, and report each problem in the file that causes it.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `unsupported-override` diagnostic, an information for an override with a sweep function such as `range()`, `choice()` or `glob()`. `hydrust` does not compose that runtime context.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
