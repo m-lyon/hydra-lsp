@@ -15,6 +15,8 @@ pub use composition::{
     NotComposed, OverrideFix, compose,
 };
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
+pub(crate) use order::option_list;
+pub(crate) use search_path::searchpath_override;
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
@@ -1089,6 +1091,13 @@ mod tests {
             }
         );
         assert_eq!(errors(&fixture, "required", &["db=postgres"]), [""; 0]);
+        // The skipped override can select the option.
+        let (db, python) = env(&fixture);
+        let mut skipped = context(&fixture, "required", &["db=*"]);
+        skipped.unexpanded_wildcards = true;
+        let composition = compose(&db, python, &skipped);
+        assert_eq!(composition.errors, []);
+        assert!(!composition.complete);
         fixture.write(
             "conf/order.yaml",
             "defaults:\n  - override db: postgres\n  - db: mysql\n  - _self_\n",

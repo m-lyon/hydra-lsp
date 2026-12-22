@@ -127,6 +127,45 @@ fn test_check_call_is_silent_for_a_launch_that_hydra_accepts() {
     }
 }
 
+#[test]
+fn test_a_missing_value_can_be_added_and_not_deleted() {
+    let dir = workspace();
+    write(dir.path(), "conf/config.yaml", "name: ???\n");
+
+    for overrides in [["+name=run1"], ["name=run1"]] {
+        let result = call_in(dir.path(), &overrides);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
+    }
+    assert_eq!(call_in(dir.path(), &["~name"]).code, 1);
+
+    write(dir.path(), "conf/config.yaml", "name: app\n");
+    assert_eq!(call_in(dir.path(), &["+name=run1"]).code, 1);
+}
+
+#[test]
+fn test_a_searchpath_override_replaces_the_key_of_the_primary_config() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: mysql\nhydra:\n  searchpath: [file://main]\n",
+    );
+    write(dir.path(), "main/db/sqlite.yaml", "port: 0\n");
+    write(dir.path(), "extra/db/oracle.yaml", "port: 1521\n");
+
+    let added = "hydra.searchpath=[file://extra]";
+    for overrides in [
+        vec![added, "db=oracle"],
+        vec!["db=sqlite"],
+        vec!["hydra.searchpath=${roots}", "db=other"],
+    ] {
+        let result = call_in(dir.path(), &overrides);
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
+    }
+    assert_eq!(call_in(dir.path(), &[added, "db=sqlite"]).code, 1);
+}
+
 /// A config that `ConfigStore` can supply makes the launch not fully read, so an override
 /// that it could make valid is not reported.
 #[test]
@@ -510,6 +549,22 @@ fn test_arguments_are_checked_in_the_composed_config() {
     let ignored = check_in(dir.path(), &["conf"]);
     assert_eq!(ignored.code, 0, "got: {}", ignored.stderr);
     assert_eq!(ignored.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_a_file_outside_the_given_paths_is_not_listed_when_its_rules_are_off() {
+    let dir = model_workspace();
+
+    let result = check_in(
+        dir.path(),
+        &["conf/config.yaml", "--ignore", "unknown-argument"],
+    );
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(
+        result.stdout.trim(),
+        "OK - no issues found across 1 file(s)"
+    );
 }
 
 /// A problem that only some launches of a file have names its launch.

@@ -38,21 +38,23 @@ enum Options {
 impl Options {
     /// Read the value of a `group=option` override.
     fn from_override(value: &str) -> Self {
-        let value = value.trim();
-        match value
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-        {
-            Some(items) => Self::Many(
-                split_top_level(items, ',')
-                    .into_iter()
-                    .map(|item| unquote(item.trim()).to_string())
-                    .filter(|item| !item.is_empty())
-                    .collect(),
-            ),
-            None => Self::One(unquote(value).to_string()),
+        match option_list(value) {
+            Some(options) => Self::Many(options),
+            None => Self::One(unquote(value.trim()).to_string()),
         }
     }
+}
+
+/// The options of a `group=[option, ...]` override. `None` when `value` is not a list.
+pub(crate) fn option_list(value: &str) -> Option<Vec<String>> {
+    let items = value.trim().strip_prefix('[')?.strip_suffix(']')?;
+    Some(
+        split_top_level(items, ',')
+            .into_iter()
+            .map(|item| unquote(item.trim()).to_string())
+            .filter(|item| !item.is_empty())
+            .collect(),
+    )
 }
 
 fn unquote(text: &str) -> &str {
@@ -480,6 +482,11 @@ pub(super) fn merge_order(
                 },
             });
         }
+    } else {
+        // What was not read can select the option.
+        builder
+            .errors
+            .retain(|error| !matches!(error.kind, ComposeErrorKind::MissingChoice { .. }));
     }
     MergeOrder {
         configs: builder.configs,

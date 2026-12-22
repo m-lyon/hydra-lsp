@@ -25,6 +25,7 @@ pub use reach::{Reach, reach};
 
 use crate::compose::{
     ConfigFile, ConfigSearchPath, OpenDocuments, ResolvedSearchPath, VersionBase,
+    searchpath_override,
 };
 use crate::python::environment::PythonConfig;
 use crate::yaml::RunDirective;
@@ -59,12 +60,16 @@ impl Context {
         let Some(file) = self.primary_file(db, open, &declared) else {
             return declared;
         };
-        let parsed = file.document.parsed(db);
-        let Some(tree) = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()) else {
-            return declared;
-        };
         let mut search_path = self.search_path.clone();
-        search_path.extend_from_config(tree);
+        if let Some(roots) = searchpath_override(&self.overrides) {
+            search_path.extend(roots);
+        } else {
+            let parsed = file.document.parsed(db);
+            let Some(tree) = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()) else {
+                return declared;
+            };
+            search_path.extend_from_config(tree);
+        }
         search_path
             .resolve(db, python, &self.base_directory)
             .with_version_base(self.version_base)

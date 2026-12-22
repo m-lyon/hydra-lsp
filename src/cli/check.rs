@@ -225,17 +225,18 @@ pub(crate) fn run(
     }
     // The launches also report in files outside the given paths.
     let bases = [current_directory.as_std_path().to_path_buf()];
-    let mut outside: Vec<_> = launches
-        .into_iter()
-        .filter(|(_, launches)| !launches.diagnostics.is_empty())
-        .collect();
+    let mut outside: Vec<_> = launches.into_iter().collect();
     outside.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, launches) in outside {
         let mut diagnostics = launches.diagnostics;
         sort_and_deduplicate(&mut diagnostics);
+        let diagnostics = rule_levels.apply(diagnostics);
+        if diagnostics.is_empty() {
+            continue;
+        }
         reports.push(FileReport {
             path: display_path(std::path::Path::new(&path), &bases),
-            diagnostics: rule_levels.apply(diagnostics),
+            diagnostics,
             failure: None,
             failure_code: None,
         });

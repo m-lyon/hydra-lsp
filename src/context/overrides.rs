@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::compose::split_top_level;
+use crate::compose::{option_list, split_top_level};
 
 /// What the prefix of an override asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,6 +117,18 @@ impl Override {
             && !value.contains(['[', '{', '(', '\'', '"', '$', ' '])
             && value != "null";
         (is_name && !group.is_empty()).then(|| format!("{group}/{value}"))
+    }
+
+    /// As [`Self::config_path`], with one path for each option of `group=[a,b]`.
+    pub fn config_paths(&self) -> Vec<String> {
+        let group = self.key.trim_matches('/');
+        match self.value.as_deref().and_then(option_list) {
+            Some(options) if self.kind != OverrideKind::Delete && !group.is_empty() => options
+                .iter()
+                .map(|option| format!("{group}/{option}"))
+                .collect(),
+            _ => self.config_path().into_iter().collect(),
+        }
     }
 }
 

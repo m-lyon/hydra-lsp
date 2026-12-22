@@ -529,9 +529,9 @@ fn apply_override(
     if path.iter().any(|segment| segment.is_empty()) {
         return None;
     }
-    // What OmegaConf's `select` gives: a `null` counts as absent.
+    // What OmegaConf's `select` gives: a `null` or a `???` counts as absent.
     let existing = select(root, &path);
-    let exists = existing.is_some_and(|node| !node.is_null());
+    let exists = existing.is_some_and(|node| !node.is_null() && !node.is_missing());
     let has_key = existing.is_some();
 
     if item.kind == OverrideKind::Delete {

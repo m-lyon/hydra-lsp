@@ -205,7 +205,7 @@ impl ComposedNode {
             .is_some_and(|scalar| matches!(scalar.config_value(), crate::yaml::ConfigScalar::Null))
     }
 
-    fn is_missing(&self) -> bool {
+    pub(super) fn is_missing(&self) -> bool {
         self.scalar().is_some_and(Scalar::is_missing)
     }
 
