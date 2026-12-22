@@ -491,9 +491,14 @@ fn compose_on(
     let mut errors = merged.errors;
     for index in merged.config_overrides {
         let item = &context.overrides[index];
-        if let Some(kind) = apply_override(&mut root, item, index)
-            && merged.complete
-        {
+        let Some(kind) = apply_override(&mut root, item, index) else {
+            continue;
+        };
+        // Hydra deletes the key from the target of the interpolation.
+        if item.kind == OverrideKind::Delete && has_interpolated_parent(&root, &item.key) {
+            merged.complete = false;
+        }
+        if merged.complete {
             errors.push(ComposeError {
                 cause: Cause::Override(index),
                 kind,
@@ -575,6 +580,13 @@ fn select<'a>(root: &'a ComposedNode, path: &[&str]) -> Option<&'a ComposedNode>
         ComposedKind::Sequence(items) => items.get(key.parse::<usize>().ok()?),
         _ => None,
     })
+}
+
+/// Whether a node above the end of the dotted `key` is an interpolation.
+fn has_interpolated_parent(root: &ComposedNode, key: &str) -> bool {
+    let path: Vec<&str> = key.split('.').collect();
+    (1..path.len())
+        .any(|end| select(root, &path[..end]).is_some_and(ComposedNode::is_interpolation))
 }
 
 fn select_mut<'a>(root: &'a mut ComposedNode, path: &[&str]) -> Option<&'a mut ComposedNode> {

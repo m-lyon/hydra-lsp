@@ -566,6 +566,23 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_through_an_interpolation_is_only_partly_known() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "train: {root: /d, batch: 8}\nval: ${train}\n",
+        );
+
+        let partial = composed(&fixture, "config", &["~val.root", "~train.root"]);
+        assert_eq!(partial.errors, []);
+        assert!(!partial.complete);
+
+        let composition = composed(&fixture, "config", &["~train.missing"]);
+        assert_eq!(composition.errors.len(), 1);
+        assert!(composition.complete);
+    }
+
+    #[test]
     fn each_value_keeps_the_file_and_range_that_supplied_it() {
         let fixture = app();
         let composition = composed(&fixture, "config", &[]);

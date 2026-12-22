@@ -211,7 +211,7 @@ impl ComposedNode {
     }
 
     /// Whether the whole value is `${...}`, which can name a mapping.
-    fn is_interpolation(&self) -> bool {
+    pub(super) fn is_interpolation(&self) -> bool {
         self.scalar()
             .is_some_and(|scalar| scalar.text.starts_with("${") && scalar.text.ends_with('}'))
     }
