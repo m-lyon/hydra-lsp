@@ -234,7 +234,8 @@ impl EditorLaunches<'_> {
     }
 
     /// Whether the diagnostics of `doc` can change when the file `path` changes, or is
-    /// opened or closed: a launch that `doc` shows loads it.
+    /// opened or closed. True for each document with no context of its own: `path` can be
+    /// what loaded it before the change.
     pub fn depends_on(
         &self,
         db: &dyn ty_python_semantic::Db,
@@ -242,15 +243,12 @@ impl EditorLaunches<'_> {
         doc: Document,
         path: &SystemPath,
     ) -> bool {
-        let Some(own_path) = doc.path(db) else {
-            return false;
+        let Some(own) = self.runnable_contexts(db, python, doc) else {
+            return doc.path(db).is_some();
         };
-        let contexts = self.runnable_contexts(db, python, doc);
-        self.launches(db, python, doc, contexts.as_ref())
+        own.contexts
             .iter()
-            .map(|(context, _)| compose(db, python, context))
-            .filter(|composition| contexts.is_some() || composition.loads(own_path))
-            .any(|composition| composition.reads(path))
+            .any(|context| compose(db, python, context).reads(path))
     }
 
     fn runnable_contexts(

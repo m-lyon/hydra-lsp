@@ -80,12 +80,13 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `diagnostic` (pull) | snapshot → **worker pool** |
-| `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. A `did_open` of a config pushes for every open document |
-| `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then push diagnostics for every open document, if the client uses push |
+| `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
+| `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
+| `refresh_dependents` | snapshot → **worker pool**: find the open documents that can depend on the config; then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document` and `refresh_dependents` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
@@ -259,7 +260,7 @@ The outbox helps a little: logging is a plain call, so the only `.await` in `did
 
 **Cold pushes can fill every handler slot.** For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
 
-**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, a change on disk pushes for every open document. Opening, closing or editing a config pushes for the open documents whose runtime contexts read it; a worker-pool job finds them.
+**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, a change on disk pushes for every open document. Opening, closing or editing a config pushes for the open documents whose runtime contexts read it, and for every open document with no runtime context of its own, because the config can be what loaded it before the change. A worker-pool job finds them.
 
 ## Where this lives in the code
 

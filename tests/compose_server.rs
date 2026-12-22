@@ -8,7 +8,9 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use tower_lsp::lsp_types::notification::{DidChangeTextDocument, DidChangeWatchedFiles};
+use tower_lsp::lsp_types::notification::{
+    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
+};
 use tower_lsp::lsp_types::request::DocumentDiagnosticRequest;
 use tower_lsp::lsp_types::*;
 
@@ -405,4 +407,57 @@ async fn test_an_edit_to_the_primary_config_refreshes_the_open_fragment() {
         published,
         [missing.to_string(), format!("2: {UNKNOWN_SIZE}")]
     );
+}
+
+/// Wait until the fragment `conf/db/mysql.yaml` is published with the diagnostics
+/// `expected`.
+async fn wait_for_fragment(ctx: &mut TestContext, expected: &[String]) {
+    let fragment = ctx.doc_uri("conf/db/mysql.yaml");
+    let mut last = None;
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let params = ctx.recv::<PublishDiagnosticsParams>().await;
+            if params.uri == fragment {
+                let published = described(&params.diagnostics);
+                if published == expected {
+                    return;
+                }
+                last = Some(published);
+            }
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "expected {expected:?}, last got {last:?}");
+}
+
+/// A fragment that the primary config stops loading loses the diagnostics of the launch.
+#[tokio::test]
+async fn test_a_fragment_is_refreshed_when_no_launch_loads_it_any_more() {
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.initialize().await;
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+        .await;
+    let alone = described(&next_publish(&mut ctx).await.diagnostics);
+    let launched = [format!("2: {UNKNOWN_SIZE}")];
+    assert_ne!(alone, launched);
+
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+        .await;
+    wait_for_fragment(&mut ctx, &launched).await;
+
+    let postgres = MODEL_PRIMARY.replace("mysql", "postgres");
+    change(&mut ctx, "conf/config.yaml", 2, &postgres).await;
+    wait_for_fragment(&mut ctx, &alone).await;
+
+    change(&mut ctx, "conf/config.yaml", 3, MODEL_PRIMARY).await;
+    wait_for_fragment(&mut ctx, &launched).await;
+
+    ctx.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+        text_document: TextDocumentIdentifier {
+            uri: ctx.doc_uri("conf/config.yaml"),
+        },
+    })
+    .await;
+    wait_for_fragment(&mut ctx, &alone).await;
 }

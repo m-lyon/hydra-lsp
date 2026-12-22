@@ -163,8 +163,7 @@ impl HydraLspBackend {
     }
 
     /// After a document is opened or closed: publish its diagnostics, for a push client and
-    /// while diagnostics are enabled, and refresh the open documents whose runtime contexts
-    /// read it.
+    /// while diagnostics are enabled, and refresh the open documents that depend on it.
     pub(super) async fn refresh_after_open_or_close(&self, uri: &Url, opened: bool) {
         if !self.settings.read().features.diagnostics {
             return;
@@ -175,8 +174,9 @@ impl HydraLspBackend {
         self.refresh_dependents(uri).await;
     }
 
-    /// Refresh the other open documents whose diagnostics depend on the config `uri`: a
-    /// runtime context they show reads it. A pull client re-pulls all of them.
+    /// Refresh the other open documents whose diagnostics can depend on the config
+    /// `uri`. A pull client re-pulls all of them. Retries a cancelled search, because an
+    /// edit to any document cancels it.
     async fn refresh_dependents(&self, uri: &Url) {
         let Ok(path) = uri.to_file_path() else {
             return;
@@ -191,35 +191,29 @@ impl HydraLspBackend {
         if negotiated.pull_diagnostics && !negotiated.diagnostic_refresh {
             return;
         }
-        let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
+        if self.worker_pool.get().is_none() {
             return;
-        };
-        let (rule_levels, defaults) = {
-            let settings = self.settings.read();
-            (settings.rule_levels.clone(), settings.instantiate_defaults)
-        };
-        let docs = self.documents();
-        let changed = uri.clone();
-        let job = move |db: &HydraDatabase| {
-            let open = open_set(&docs, db);
-            let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
-            let editor = EditorLaunches {
-                open: &open,
-                project: project.as_ref(),
-                defaults,
-                rule_levels: &rule_levels,
-                related_information: false,
+        }
+        let mut searched_version = None;
+        let dependents = loop {
+            let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
+                return;
             };
-            docs.iter()
-                .filter(|(uri, doc)| **uri != changed && !doc.text(db).is_empty())
-                .filter(|(_, doc)| editor.depends_on(db, python_config, **doc, &path))
-                .map(|(uri, _)| uri.clone())
-                .collect::<Vec<_>>()
-        };
-        let PoolOutcome::Completed(dependents) =
-            PoolOutcome::from_received(spawn_on_pool(&self.worker_pool, db, job).await)
-        else {
-            return;
+            // A newer edit of `uri` runs its own search.
+            let version = self.document(uri).map(|doc| doc.version(&db));
+            if *searched_version.get_or_insert(version) != version {
+                return;
+            }
+            let job = self.dependents_job(uri.clone(), path.clone(), python_config);
+            let outcome = spawn_on_pool(&self.worker_pool, db, job).await;
+            match PoolOutcome::from_received(outcome) {
+                PoolOutcome::Completed(dependents) => break dependents,
+                PoolOutcome::Cancelled => continue,
+                PoolOutcome::Panicked(msg) => {
+                    tracing::error!(%msg, "dependents task panicked");
+                    return;
+                }
+            }
         };
         if dependents.is_empty() {
             return;
@@ -234,6 +228,37 @@ impl HydraLspBackend {
                 .map(|uri| self.publish_diagnostics_for_document(uri)),
         )
         .await;
+    }
+
+    /// The job that finds the open documents to refresh after a change to `changed`, the
+    /// config at `path`.
+    fn dependents_job(
+        &self,
+        changed: Url,
+        path: SystemPathBuf,
+        python_config: PythonConfig,
+    ) -> impl FnOnce(&HydraDatabase) -> Vec<Url> + Send + 'static {
+        let (rule_levels, defaults) = {
+            let settings = self.settings.read();
+            (settings.rule_levels.clone(), settings.instantiate_defaults)
+        };
+        let docs = self.documents();
+        move |db| {
+            let open = open_set(&docs, db);
+            let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
+            let editor = EditorLaunches {
+                open: &open,
+                project: project.as_ref(),
+                defaults,
+                rule_levels: &rule_levels,
+                related_information: false,
+            };
+            docs.iter()
+                .filter(|(uri, doc)| **uri != changed && !doc.text(db).is_empty())
+                .filter(|(_, doc)| editor.depends_on(db, python_config, **doc, &path))
+                .map(|(uri, _)| uri.clone())
+                .collect()
+        }
     }
 
     /// Publish the diagnostics of every open document. For a push client only.
