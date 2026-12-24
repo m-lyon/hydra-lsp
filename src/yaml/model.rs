@@ -342,7 +342,7 @@ impl InstantiateDirectives {
     pub const RECURSIVE: &str = "recursive";
 
     /// The options the valid directives set.
-    pub(super) fn options(&self) -> InstantiateOptions {
+    pub(crate) fn options(&self) -> InstantiateOptions {
         InstantiateOptions {
             convert: self
                 .convert

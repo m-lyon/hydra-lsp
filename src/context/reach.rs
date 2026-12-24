@@ -5,9 +5,10 @@ use std::collections::HashSet;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
-use super::{Context, parent_group};
+use super::{Context, Override, parent_group};
 use crate::compose::{ConfigFile, OpenDocuments, Resolution, resolve_default};
 use crate::python::environment::PythonConfig;
+use crate::yaml::DefaultKind;
 
 /// A walk stops here and gives [`Reach::Uncertain`].
 const MAX_CONFIGS: usize = 2000;
@@ -16,7 +17,8 @@ const MAX_CONFIGS: usize = 2000;
 pub enum Reach {
     Reached,
     /// The walk did not find the file, and it could not read every config: a root with no
-    /// known directory, a name set at run time, or a config that `ConfigStore` can supply.
+    /// known directory, a name set at run time, a defaults entry that hydrust cannot read, or
+    /// a config that `ConfigStore` can supply.
     Uncertain,
     /// No root of the search path has the primary config.
     PrimaryNotFound(String),
@@ -43,11 +45,7 @@ pub fn reach(
             None => return Reach::PrimaryNotFound(primary.clone()),
         }
     }
-    for config_path in context
-        .overrides
-        .iter()
-        .filter_map(|item| item.config_path())
-    {
+    for config_path in context.overrides.iter().flat_map(Override::config_paths) {
         if let Some(file) = search_path.find_config(db, open, &config_path) {
             pending.push((file, parent_group(&config_path).to_string()));
         }
@@ -73,6 +71,7 @@ pub fn reach(
             continue;
         };
         for entry in &defaults.entries {
+            uncertain |= entry.kind == DefaultKind::Malformed;
             for resolved in resolve_default(db, &search_path, open, &group, entry) {
                 match resolved.resolution {
                     Resolution::Found(file) => pending.push((file, resolved.group_path)),
@@ -94,7 +93,6 @@ mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
     use crate::compose::{ConfigSearchPath, NoOpenDocuments, SearchPathRoot};
-    use crate::context::Override;
     use crate::python::test_support::test_db;
 
     fn context(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Context {
@@ -161,6 +159,12 @@ mod tests {
             reach_of(&fixture, &overridden, "conf/experiment/a.yaml"),
             Reach::Reached
         );
+
+        let postgres = "conf/db/postgres.yaml";
+        let list = context(&fixture, "config", &["db=[mysql, 'postgres']"]);
+        assert_eq!(reach_of(&fixture, &list, postgres), Reach::Reached);
+        let without = context(&fixture, "config", &["db=[mysql]"]);
+        assert_eq!(reach_of(&fixture, &without, postgres), Reach::NotReached);
     }
 
     #[test]
@@ -181,8 +185,16 @@ mod tests {
         let fixture = fixture();
         fixture.write("conf/dynamic.yaml", "defaults:\n  - db: ${choice}\n");
         fixture.write("conf/store.yaml", "defaults:\n  - schema\n");
+        fixture.write(
+            "conf/old_form.yaml",
+            "defaults:\n  - {db: postgres, optional: true}\n",
+        );
         let target = "conf/db/postgres.yaml";
 
+        assert_eq!(
+            reach_of(&fixture, &context(&fixture, "old_form", &[]), target),
+            Reach::Uncertain
+        );
         assert_eq!(
             reach_of(&fixture, &context(&fixture, "dynamic", &[]), target),
             Reach::Uncertain

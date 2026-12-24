@@ -171,7 +171,7 @@ impl TestContext {
 
     /// The initialize params of a real client, with the optional capabilities
     /// in `client` turned on and `settings` sent as initialization options.
-    fn initialize_params(
+    pub fn initialize_params(
         &self,
         client: NegotiatedFeatures,
         settings: Option<serde_json::Value>,

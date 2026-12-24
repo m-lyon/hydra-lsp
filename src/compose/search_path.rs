@@ -5,8 +5,10 @@ use ruff_db::files::{FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::source::{ConfigDocument, OpenDocuments};
+use super::tree::Source;
+use super::value::parse_value;
 use super::version_base::VersionBase;
-use crate::context::CONFIG_EXTENSION;
+use crate::context::{CONFIG_EXTENSION, Override, OverrideKind};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 use crate::yaml::ConfigNode;
@@ -93,6 +95,34 @@ pub fn hydra_searchpath(tree: &ConfigNode) -> Vec<SearchPathRoot> {
         .collect()
 }
 
+/// The roots of the `hydra.searchpath=[...]` override, which Hydra uses in place of the key
+/// in the primary config. Hydra reads the first one, and only with no `+` or `++`. `None`
+/// when there is no such override, or when it is `null`.
+pub(crate) fn searchpath_override(overrides: &[Override]) -> Option<Vec<SearchPathRoot>> {
+    let (index, item) = overrides.iter().enumerate().find(|(_, item)| {
+        item.kind == OverrideKind::Change
+            && item.package.is_none()
+            && item.key == "hydra.searchpath"
+    })?;
+    let text = item.value.as_deref()?;
+    let value = parse_value(text, Source::Override(index));
+    if value.is_null() {
+        return None;
+    }
+    let Some(items) = value.items() else {
+        return Some(vec![SearchPathRoot::Unsupported(text.to_string())]);
+    };
+    Some(
+        items
+            .iter()
+            .map(|item| match item.scalar() {
+                Some(scalar) => SearchPathRoot::parse(&scalar.text),
+                None => SearchPathRoot::Unsupported(text.to_string()),
+            })
+            .collect(),
+    )
+}
+
 /// A config search path as it is declared: an ordered list of roots.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ConfigSearchPath {
@@ -110,6 +140,10 @@ impl ConfigSearchPath {
 
     pub fn push(&mut self, root: SearchPathRoot) {
         self.roots.push(root);
+    }
+
+    pub fn extend(&mut self, roots: Vec<SearchPathRoot>) {
+        self.roots.extend(roots);
     }
 
     /// Append the roots of the `hydra.searchpath` key of the primary config `tree`.
@@ -334,6 +368,43 @@ mod tests {
             "nested:\n  hydra:\n    searchpath: [conf]\n",
         ] {
             assert_eq!(hydra_searchpath(&tree(content)), [], "{content:?}");
+        }
+    }
+
+    #[test]
+    fn reads_the_first_hydra_searchpath_override() {
+        let read = |texts: &[&str]| {
+            let overrides: Vec<Override> = texts
+                .iter()
+                .map(|text| Override::parse(text).unwrap())
+                .collect();
+            searchpath_override(&overrides)
+        };
+        assert_eq!(
+            read(&[
+                "db=mysql",
+                "hydra.searchpath=[file://extra, 'pkg://shared.conf']",
+                "hydra.searchpath=[other]",
+            ]),
+            Some(vec![
+                SearchPathRoot::Directory("extra".into()),
+                SearchPathRoot::Package("shared.conf".to_string()),
+            ])
+        );
+        assert_eq!(read(&["hydra.searchpath=[]"]), Some(Vec::new()));
+        assert_eq!(
+            read(&["hydra.searchpath=file://extra"]),
+            Some(vec![SearchPathRoot::Unsupported(
+                "file://extra".to_string()
+            )])
+        );
+        for text in [
+            "db=mysql",
+            "hydra.searchpath=null",
+            "+hydra.searchpath=[extra]",
+            "~hydra.searchpath",
+        ] {
+            assert_eq!(read(&[text]), None, "{text}");
         }
     }
 

@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::compose::{option_list, split_top_level};
+
 /// What the prefix of an override asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OverrideKind {
@@ -87,26 +89,7 @@ impl Override {
         let Some(value) = &self.value else {
             return Vec::new();
         };
-        let mut choices = Vec::new();
-        let mut depth = 0usize;
-        let mut quote = None;
-        let mut start = 0;
-        for (index, char) in value.char_indices() {
-            match (quote, char) {
-                (Some(open), _) if char == open => quote = None,
-                (Some(_), _) => {}
-                (None, '\'' | '"') => quote = Some(char),
-                (None, '[' | '{' | '(') => depth += 1,
-                (None, ']' | '}' | ')') => depth = depth.saturating_sub(1),
-                (None, ',') if depth == 0 => {
-                    choices.push(&value[start..index]);
-                    start = index + 1;
-                }
-                _ => {}
-            }
-        }
-        choices.push(&value[start..]);
-        choices
+        split_top_level(value, ',')
     }
 
     pub fn is_sweep(&self) -> bool {
@@ -134,6 +117,18 @@ impl Override {
             && !value.contains(['[', '{', '(', '\'', '"', '$', ' '])
             && value != "null";
         (is_name && !group.is_empty()).then(|| format!("{group}/{value}"))
+    }
+
+    /// As [`Self::config_path`], with one path for each option of `group=[a,b]`.
+    pub fn config_paths(&self) -> Vec<String> {
+        let group = self.key.trim_matches('/');
+        match self.value.as_deref().and_then(option_list) {
+            Some(options) if self.kind != OverrideKind::Delete && !group.is_empty() => options
+                .iter()
+                .map(|option| format!("{group}/{option}"))
+                .collect(),
+            _ => self.config_path().into_iter().collect(),
+        }
     }
 }
 
@@ -246,7 +241,14 @@ mod tests {
         assert!(sweep.is_sweep());
         assert_eq!(sweep.config_path(), None);
 
-        for single in ["dims=[1,2]", "name='a,b'", "opt={a:1,b:2}", "db=mysql"] {
+        for single in [
+            "dims=[1,2]",
+            "name='a,b'",
+            r"msg='it\'s, ok'",
+            r"name=a\,b",
+            "opt={a:1,b:2}",
+            "db=mysql",
+        ] {
             assert!(!Override::parse(single).unwrap().is_sweep(), "{single}");
         }
     }

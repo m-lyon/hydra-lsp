@@ -38,21 +38,23 @@ enum Options {
 impl Options {
     /// Read the value of a `group=option` override.
     fn from_override(value: &str) -> Self {
-        let value = value.trim();
-        match value
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-        {
-            Some(items) => Self::Many(
-                split_top_level(items, ',')
-                    .into_iter()
-                    .map(|item| unquote(item.trim()).to_string())
-                    .filter(|item| !item.is_empty())
-                    .collect(),
-            ),
-            None => Self::One(unquote(value).to_string()),
+        match option_list(value) {
+            Some(options) => Self::Many(options),
+            None => Self::One(unquote(value.trim()).to_string()),
         }
     }
+}
+
+/// The options of a `group=[option, ...]` override. `None` when `value` is not a list.
+pub(crate) fn option_list(value: &str) -> Option<Vec<String>> {
+    let items = value.trim().strip_prefix('[')?.strip_suffix(']')?;
+    Some(
+        split_top_level(items, ',')
+            .into_iter()
+            .map(|item| unquote(item.trim()).to_string())
+            .filter(|item| !item.is_empty())
+            .collect(),
+    )
 }
 
 fn unquote(text: &str) -> &str {
@@ -334,6 +336,23 @@ struct Builder<'a> {
     stack: Vec<String>,
 }
 
+/// Whether `item` reads as `+group=option`, which adds a value when the group does not exist.
+fn can_add_group(item: &Override) -> bool {
+    item.kind == OverrideKind::Add
+        && is_group_key(&item.key)
+        && item
+            .value
+            .as_deref()
+            .is_some_and(|value| !value.trim_start().starts_with(['{', '[']))
+}
+
+/// Whether `item` names a key below `key`: `db.port` for `db`.
+fn is_below(item: &Override, key: &str) -> bool {
+    item.key
+        .strip_prefix(key)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
 /// Find the merge order of the launch of `primary` with `overrides`.
 pub(super) fn merge_order(
     db: &dyn ruff_db::Db,
@@ -373,9 +392,16 @@ pub(super) fn merge_order(
         }
         let is_dict = value.is_some_and(|value| value.trim_start().starts_with('{'));
         if is_dict || !search_path.has_group(db, group) {
-            // With a package, Hydra reads a group that only `ConfigStore` can have.
-            if item.package.is_none() {
+            // With a package or a `/`, Hydra reads a group that only `ConfigStore` can have.
+            if item.package.is_none() && !item.key.contains('/') {
                 config_overrides.push(index);
+                if can_add_group(item)
+                    && overrides[index + 1..]
+                        .iter()
+                        .any(|other| is_below(other, &item.key))
+                {
+                    builder.complete = false;
+                }
             } else {
                 builder.complete = false;
             }
@@ -392,21 +418,18 @@ pub(super) fn merge_order(
             Some(package) => format!("{group}@{package}"),
             None => group.to_string(),
         };
+        let is_null = value.is_none_or(|value| value.trim().eq_ignore_ascii_case("null"));
         match (item.kind, value) {
-            // Hydra rejects `++group=option`, and `group=null`.
-            (OverrideKind::ForceAdd, _) | (OverrideKind::Change | OverrideKind::Add, None) => {}
-            (OverrideKind::Change | OverrideKind::Add, Some(value))
-                if value.trim().eq_ignore_ascii_case("null") => {}
             (OverrideKind::Delete, option) => builder.deletions.push(Deletion {
                 key,
                 option: option.map(|option| unquote(option.trim()).to_string()),
                 used: false,
                 index,
             }),
-            (OverrideKind::Add, Some(value)) => {
+            (OverrideKind::Add, Some(value)) if !is_null => {
                 appended.push((index, group, Options::from_override(value)));
             }
-            (OverrideKind::Change, Some(value)) => {
+            (OverrideKind::Change, Some(value)) if !is_null => {
                 builder.choices.retain(|choice| choice.key != key);
                 builder.choices.push(Choice {
                     key,
@@ -415,6 +438,14 @@ pub(super) fn merge_order(
                     cause: Cause::Override(index),
                     fixes: Vec::new(),
                 });
+            }
+            // Hydra rejects `++group=option`, and `group=null`.
+            _ => {
+                builder.complete = false;
+                builder.error(
+                    Cause::Override(index),
+                    ComposeErrorKind::InvalidGroupOverride { key },
+                );
             }
         }
     }
@@ -480,6 +511,11 @@ pub(super) fn merge_order(
                 },
             });
         }
+    } else {
+        // What was not read can select the option.
+        builder
+            .errors
+            .retain(|error| !matches!(error.kind, ComposeErrorKind::MissingChoice { .. }));
     }
     MergeOrder {
         configs: builder.configs,
@@ -596,9 +632,20 @@ impl Builder<'_> {
         // own, and Hydra stops there.
         self.set_known_choice(key, &default);
         let parsed = file.document.parsed(self.db);
-        let Ok(content) = parsed.result() else {
-            self.complete = false;
-            return None;
+        let content = match parsed.result() {
+            Ok(content) => content,
+            Err(error) => {
+                self.complete = false;
+                // The check of the primary config itself gives its parse error.
+                if default.cause != Cause::Primary {
+                    let kind = ComposeErrorKind::ConfigNotParsed {
+                        path: file.path.clone(),
+                        error: error.to_string(),
+                    };
+                    self.error(default.choice.unwrap_or(default.cause), kind);
+                }
+                return None;
+            }
         };
 
         let header = content
@@ -625,6 +672,17 @@ impl Builder<'_> {
             .iter()
             .filter_map(|entry| self.item(entry, id, &file.path, &group_path, &package))
             .collect();
+        let second_self = entries
+            .iter()
+            .filter(|entry| matches!(entry.kind, DefaultKind::SelfConfig))
+            .nth(1);
+        if let Some(entry) = second_self {
+            let cause = Cause::Entry {
+                path: file.path.clone(),
+                range: entry.range,
+            };
+            self.error(cause, ComposeErrorKind::DuplicateSelf);
+        }
         let has_self = items.iter().any(|item| matches!(item, Item::SelfConfig));
         let has_default = items.iter().any(|item| matches!(item, Item::Default(..)));
         // As Hydra does, a list of `override` entries only gets no `_self_`.
@@ -781,7 +839,7 @@ impl Builder<'_> {
     /// Read the entry `entry` of the defaults list of the config `id`, which is at
     /// `path`, in the group `group` and at the package `package`.
     fn item(
-        &self,
+        &mut self,
         entry: &DefaultsEntry,
         id: ConfigId,
         path: &SystemPathBuf,
@@ -808,7 +866,11 @@ impl Builder<'_> {
             };
         match &entry.kind {
             DefaultKind::SelfConfig => Some(Item::SelfConfig),
-            DefaultKind::Malformed => None,
+            // It can be valid in Hydra, as `{db: mysql, optional: true}` is below 1.2.
+            DefaultKind::Malformed => {
+                self.complete = false;
+                None
+            }
             DefaultKind::Config(config) => Some(Item::Default(
                 default(
                     Target::Config {

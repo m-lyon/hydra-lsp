@@ -1,87 +1,265 @@
-//! The diagnostics for a launch that Hydra rejects, and for a launch that hydrust does not
-//! compose.
+//! The diagnostics of a launch, each in the file that causes it: what Hydra rejects, what
+//! hydrust does not compose, the defaults-list entries that resolve to no file, and the
+//! `_target_` and argument rules on the composed config.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use ruff_db::system::SystemPath;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
-use super::context::DocumentContexts;
+use super::composed::{Place, composed_diagnostics, is_checked};
 use super::diagnostic_in;
-use crate::compose::{Cause, NotComposed, compose, same_path};
+use super::unresolved_default::unresolved_defaults;
+use crate::compose::{Cause, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path};
+use crate::context::{Context, ContextOrigin, parent_group};
 use crate::python::environment::PythonConfig;
-use crate::rules::DiagnosticRule;
-use crate::yaml::inline_suppressions;
+use crate::rules::{DiagnosticRule, RuleSeverities};
+use crate::yaml::{InstantiateDefaults, inline_suppressions};
 
-/// Compose each context of the document at `path` and report what Hydra rejects.
-pub(super) fn launch_diagnostics(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchDiagnostic {
+    pub place: Place,
+    pub diagnostic: Diagnostic,
+    /// Whether an argument rule on the composed config reports it.
+    pub argument: bool,
+}
+
+/// One composed launch and its diagnostics.
+pub struct LaunchCheck {
+    pub context: Context,
+    pub composition: Arc<Composition>,
+    pub diagnostics: Vec<LaunchDiagnostic>,
+}
+
+impl LaunchCheck {
+    /// The positions of the `_target_` keys of the file `path` that this launch covers. A key
+    /// that another config or an override replaces is one of them: the launch does not
+    /// build it.
+    pub fn composed_targets(&self, path: &SystemPath) -> Vec<(u32, u32)> {
+        if !is_checked(&self.composition) {
+            return Vec::new();
+        }
+        self.composition
+            .loaded_targets
+            .iter()
+            .filter_map(|source| self.composition.location(*source))
+            .filter(|(file, _)| same_path(file, path))
+            .map(|(_, range)| (range.start.line, range.start.character))
+            .collect()
+    }
+
+    /// The range of the defaults-list entry in the file `holder` that makes the launch load
+    /// the file `path`.
+    pub fn entry_loading(&self, holder: &SystemPath, path: &SystemPath) -> Option<Range> {
+        let composition = &self.composition;
+        let config = composition.configs_at(path).next()?;
+        composition
+            .inclusion_chain(config)
+            .into_iter()
+            .find_map(|inclusion| match inclusion {
+                Inclusion::Entry { config, entry, .. }
+                    if same_path(&composition.config(*config).path, holder) =>
+                {
+                    Some(*entry)
+                }
+                _ => None,
+            })
+    }
+}
+
+/// Compose `context` and find its diagnostics. A diagnostic that an `ignore` comment or a
+/// file header turns off in the file that causes it is left out.
+pub fn check_launch(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    path: &SystemPath,
-    text: &str,
-    document: &DocumentContexts<'_>,
-    suppressions: &HashSet<DiagnosticRule>,
-) -> Vec<Diagnostic> {
-    let invalid = DiagnosticRule::InvalidRuntimeContext;
-    let unsupported = DiagnosticRule::UnsupportedOverride;
-    if suppressions.contains(&invalid) && suppressions.contains(&unsupported) {
-        return Vec::new();
-    }
-    let ignored_on_line = |range: Range, rule: DiagnosticRule| {
-        text.lines()
-            .nth(range.start.line as usize)
-            .is_some_and(|line| inline_suppressions(line).contains(&rule))
-    };
+    context: &Context,
+    origin: Option<&ContextOrigin>,
+    defaults: InstantiateDefaults,
+    rule_levels: &RuleSeverities,
+) -> LaunchCheck {
+    let composition = compose(db, python, context);
     let mut diagnostics = Vec::new();
-    let mut reported: HashSet<(u32, u32, String)> = HashSet::new();
-    let mut report = |range: Range, rule: DiagnosticRule, message: String| {
-        let key = (range.start.line, range.start.character, message.clone());
-        if suppressions.contains(&rule) || !reported.insert(key) {
-            return;
-        }
-        diagnostics.push(diagnostic_in(
-            range,
-            rule.default_severity(),
-            Some(rule),
-            message,
-        ));
+    let mut report = |place: Place, rule: DiagnosticRule, message: String| {
+        let range = match &place {
+            Place::File { range, .. } => *range,
+            Place::Launch => Range::default(),
+        };
+        diagnostics.push(LaunchDiagnostic {
+            place,
+            diagnostic: diagnostic_in(range, rule.default_severity(), Some(rule), message),
+            argument: false,
+        });
     };
 
-    let contexts = document.contexts;
-    for (index, context) in contexts.contexts.iter().enumerate() {
-        let origin = contexts.origins.get(index);
-        let declared_at = origin
-            .and_then(|origin| origin.directive)
-            .unwrap_or_default();
-        // The launches of a wildcard option get one message, with the override as the
-        // project file writes it.
-        let overrides = origin
-            .and_then(|origin| origin.pattern.as_deref())
-            .unwrap_or(&context.overrides);
-        let composition = compose(db, python, document.open, context);
-        if let Some(NotComposed::SweepFunction { index, function }) = &composition.not_composed {
-            report(
-                declared_at,
-                unsupported,
-                format!(
-                    "The override `{}` calls the sweep function `{function}()`, which hydrust does not read: this runtime context is not composed",
-                    overrides[*index]
-                ),
-            );
-        }
-        for error in &composition.errors {
-            let range = match &error.cause {
-                Cause::Entry { path: file, range } if same_path(file, path) => {
-                    if ignored_on_line(*range, invalid) {
-                        continue;
-                    }
-                    *range
-                }
-                Cause::Entry { .. } => continue,
-                Cause::Override(_) | Cause::Primary => declared_at,
+    // The launches of a wildcard option get one message, with the override as the project
+    // file writes it.
+    let overrides = origin
+        .and_then(|origin| origin.pattern.as_deref())
+        .unwrap_or(&context.overrides);
+    if let Some(NotComposed::SweepFunction { index, function }) = &composition.not_composed {
+        report(
+            Place::Launch,
+            DiagnosticRule::UnsupportedOverride,
+            format!(
+                "The override `{}` calls the sweep function `{function}()`, which hydrust does not read: this runtime context is not composed",
+                overrides[*index]
+            ),
+        );
+    }
+    for error in &composition.errors {
+        let place = match &error.cause {
+            Cause::Entry { path, range } => Place::File {
+                path: path.clone(),
+                range: *range,
+            },
+            Cause::Override(_) | Cause::Primary => Place::Launch,
+        };
+        report(
+            place,
+            DiagnosticRule::InvalidRuntimeContext,
+            error.message(overrides),
+        );
+    }
+
+    if composition.is_composed() {
+        let open = EditorOpen::new(db);
+        let search_path = context.resolve(db, python, &open);
+        let mut checked: Vec<&SystemPathBuf> = Vec::new();
+        for config in &composition.configs {
+            if checked.iter().any(|path| same_path(path, &config.path)) {
+                continue;
+            }
+            checked.push(&config.path);
+            let parsed = config.document.parsed(db);
+            let Some(defaults) = parsed
+                .result()
+                .ok()
+                .and_then(|parsed| parsed.defaults.as_ref())
+            else {
+                continue;
             };
-            report(range, invalid, error.message(overrides));
+            let group = parent_group(&config.config_path);
+            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults) {
+                report(
+                    Place::File {
+                        path: config.path.clone(),
+                        range: unresolved.range,
+                    },
+                    DiagnosticRule::UnresolvedDefault,
+                    unresolved.message(),
+                );
+            }
         }
     }
-    diagnostics
+
+    let check_types = !rule_levels.is_off(DiagnosticRule::InvalidArgumentType);
+    let composed = composed_diagnostics(db, python, context, defaults, check_types);
+    diagnostics.extend(composed.iter().cloned());
+
+    diagnostics.retain(|found| !ignored_where_caused(db, &composition, found));
+    LaunchCheck {
+        context: context.clone(),
+        composition,
+        diagnostics,
+    }
+}
+
+fn ignored_where_caused(
+    db: &dyn ty_python_semantic::Db,
+    composition: &Composition,
+    found: &LaunchDiagnostic,
+) -> bool {
+    let Place::File { path, range } = &found.place else {
+        return false;
+    };
+    let Some(rule) = rule_of(&found.diagnostic) else {
+        return false;
+    };
+    let Some(config) = composition.configs_at(path).next() else {
+        return false;
+    };
+    let document = composition.config(config).document;
+    let parsed = document.parsed(db);
+    let in_header = parsed
+        .result()
+        .is_ok_and(|parsed| parsed.file_suppressions.contains(&rule));
+    in_header
+        || document
+            .line(db, range.start.line)
+            .is_some_and(|line| inline_suppressions(&line).contains(&rule))
+}
+
+pub(crate) fn rule_of(diagnostic: &Diagnostic) -> Option<DiagnosticRule> {
+    match &diagnostic.code {
+        Some(tower_lsp::lsp_types::NumberOrString::String(code)) => DiagnosticRule::from_code(code),
+        _ => None,
+    }
+}
+
+/// Name the launch in each argument diagnostic that another checked launch of the same
+/// file does not give.
+pub fn label_disagreements(checks: &mut [LaunchCheck]) {
+    let key = |path: &SystemPath, diagnostic: &Diagnostic| {
+        (
+            path.as_str().to_string(),
+            (
+                diagnostic.range.start.line,
+                diagnostic.range.start.character,
+            ),
+            diagnostic.message.clone(),
+        )
+    };
+    let mut given: HashMap<_, usize> = HashMap::new();
+    let mut checking: HashMap<String, usize> = HashMap::new();
+    for check in checks.iter() {
+        if !is_checked(&check.composition) {
+            continue;
+        }
+        let mut paths: Vec<&str> = check
+            .composition
+            .configs
+            .iter()
+            .map(|config| config.path.as_str())
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        for path in paths {
+            *checking.entry(path.to_string()).or_default() += 1;
+        }
+        let keys: HashSet<_> = check
+            .diagnostics
+            .iter()
+            .filter_map(|found| match &found.place {
+                Place::File { path, .. } if found.argument => Some(key(path, &found.diagnostic)),
+                _ => None,
+            })
+            .collect();
+        for key in keys {
+            *given.entry(key).or_default() += 1;
+        }
+    }
+    for check in checks.iter_mut() {
+        let label = launch_label(&check.context);
+        for found in &mut check.diagnostics {
+            let Place::File { path, .. } = &found.place else {
+                continue;
+            };
+            if !found.argument {
+                continue;
+            }
+            let count = given.get(&key(path, &found.diagnostic)).copied();
+            if count < checking.get(path.as_str()).copied() {
+                found.diagnostic.message =
+                    format!("{} (runtime context: {label})", found.diagnostic.message);
+            }
+        }
+    }
+}
+
+/// The launch as a command line: its primary config and overrides.
+fn launch_label(context: &Context) -> String {
+    let mut parts: Vec<String> = context.primary_config.iter().cloned().collect();
+    parts.extend(context.overrides.iter().map(ToString::to_string));
+    parts.join(" ")
 }

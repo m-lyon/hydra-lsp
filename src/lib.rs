@@ -24,8 +24,9 @@ pub use context::{
 };
 pub use database::HydraDatabase;
 pub use ide::diagnostics::{
-    DocumentContexts, UnresolvedDefault, document_file_contexts, validate_document,
-    validate_document_in_contexts,
+    DocumentContexts, DocumentLaunches, LaunchCheck, LaunchDiagnostic, Place, UnresolvedDefault,
+    check_launch, document_file_contexts, label_disagreements, sort_and_deduplicate,
+    validate_document, validate_document_in_contexts,
 };
 pub use ide::semantic_tokens::SemanticTokenType;
 pub use python::call_check::DocumentCallChecks;

@@ -15,12 +15,15 @@ pub use composition::{
     NotComposed, OverrideFix, compose,
 };
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
+pub(crate) use order::option_list;
+pub(crate) use search_path::searchpath_override;
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
-pub(crate) use source::same_path;
-pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet};
+pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet, add_editor_document};
+pub(crate) use source::{EditorOpen, create_editor_documents, path_key, same_path};
 pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
+pub(crate) use value::split_top_level;
 pub use version_base::{VersionBase, YML_EXTENSION};
 
 /// Fixtures for the tests of config composition and of the checks that use it.
@@ -138,8 +141,8 @@ mod tests {
     use super::composition::test_support::{composed, context, env, json};
     use super::test_support::Fixture;
     use super::{
-        Cause, ComposeErrorKind, ComposedConfig, Composition, Inclusion, NotComposed, OpenSet,
-        Source, VersionBase, compose,
+        Cause, ComposeErrorKind, ComposedConfig, Composition, Inclusion, NotComposed, Source,
+        VersionBase, add_editor_document, compose,
     };
     use crate::yaml::document::Document;
 
@@ -461,7 +464,7 @@ mod tests {
         let of = |primary: &str, version_base| {
             let mut launch = context(&fixture, primary, &[]);
             launch.version_base = version_base;
-            json(&compose(&db, python, &OpenSet::default(), &launch).root)
+            json(&compose(&db, python, &launch).root)
         };
 
         for legacy in [VersionBase::Compat, VersionBase::Unknown] {
@@ -500,6 +503,110 @@ mod tests {
                 r#""to_map":{"k":1},"only_base":"${scalar}","nested_defaults":{"defaults":[1]},"added":1}"#
             )
         );
+    }
+
+    #[test]
+    fn applies_yaml_merge_keys() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            concat!(
+                "common: &common {port: 1, host: a}\n",
+                "other: &other {port: 5, user: root}\n",
+                "nested: &nested {<<: *other, user: me}\n",
+                "db: {host: x, <<: *common}\n",
+                "list: {<<: [*common, *nested]}\n",
+                "quoted: {\"<<\": *common}\n",
+            ),
+        );
+
+        assert_eq!(
+            config(&fixture, "config", &["db.port=2"]),
+            concat!(
+                r#"{"common":{"port":1,"host":"a"},"other":{"port":5,"user":"root"},"#,
+                r#""nested":{"port":5,"user":"me"},"db":{"port":2,"host":"x"},"#,
+                r#""list":{"port":1,"user":"me","host":"a"},"#,
+                r#""quoted":{"<<":{"port":1,"host":"a"}}}"#
+            )
+        );
+        assert_eq!(
+            errors(&fixture, "config", &["db.prot=2"]),
+            [
+                "Hydra rejects the override `db.prot=2`: Could not override `db.prot`: the config has no such key. To add the key, use `+db.prot=2`"
+            ]
+        );
+    }
+
+    /// OmegaConf merges the mapping into a copy of what the interpolation names.
+    #[test]
+    fn a_mapping_merged_onto_an_interpolation_is_only_partly_known() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "defaults: [_self_, {experiment: null}]\ntrain: {root: /d, batch: 8}\nval: ${train}\nname: run-${train.batch}\n",
+        );
+        fixture.write(
+            "conf/experiment/fast.yaml",
+            "# @package _global_\nval: {batch: 2}\n",
+        );
+        fixture.write(
+            "conf/experiment/named.yaml",
+            "# @package _global_\nname: {first: a}\n",
+        );
+
+        let partial = composed(&fixture, "config", &["experiment=fast", "val.root=/x"]);
+        assert_eq!(partial.errors, []);
+        assert!(!partial.complete);
+
+        for overrides in [&["val.root=/x"][..], &["experiment=named", "val.root=/x"]] {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.complete, "{overrides:?}");
+        }
+    }
+
+    /// OmegaConf merges an override into the target of the interpolation only when the
+    /// mapping of the override is above the interpolation.
+    #[test]
+    fn an_override_merged_onto_a_nested_interpolation_is_only_partly_known() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "x: {c: 0, d: 1}\na: {b: \"${x}\"}\n");
+
+        for merge in ["++a={b: {c: 1}}", "+a={b: {c: 1}}", "a={b: {c: 1}}"] {
+            let partial = composed(&fixture, "config", &[merge, "a.b.d=2"]);
+            assert_eq!(partial.errors, [], "{merge}");
+            assert!(!partial.complete, "{merge}");
+        }
+
+        let rejected: [&[&str]; 5] = [
+            &["a.b.d=2"],
+            &["++a.b.c=1", "a.b.d=2"],
+            &["++a.b={c: 1}", "a.b.d=2"],
+            &["++a={b: 5}", "a.b.d=2"],
+            &["++a={n: {c: 1}}", "a.n.d=2"],
+        ];
+        for overrides in rejected {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.complete, "{overrides:?}");
+        }
+    }
+
+    #[test]
+    fn a_delete_through_an_interpolation_is_only_partly_known() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "train: {root: /d, batch: 8}\nval: ${train}\n",
+        );
+
+        let partial = composed(&fixture, "config", &["~val.root", "~train.root"]);
+        assert_eq!(partial.errors, []);
+        assert!(!partial.complete);
+
+        let composition = composed(&fixture, "config", &["~train.missing"]);
+        assert_eq!(composition.errors.len(), 1);
+        assert!(composition.complete);
     }
 
     #[test]
@@ -766,6 +873,48 @@ mod tests {
     }
 
     #[test]
+    fn an_override_that_can_add_a_config_store_group_is_opaque() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "name: app\nmodel: {hidden: 8}\n");
+
+        let opaque: [&[&str]; 2] = [
+            &["+model/encoder=vit", "model.encoder.depth=3"],
+            &["+db=mysql", "db.port=1"],
+        ];
+        for overrides in opaque {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors, [], "{overrides:?}");
+            assert!(!composition.complete, "{overrides:?}");
+        }
+
+        let rejected: [&[&str]; 4] = [
+            &["model.hiden=3"],
+            &["+name=other"],
+            &["+db=mysql", "model.hiden=3"],
+            &["+db={host: a}", "db.port=1"],
+        ];
+        for overrides in rejected {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.complete, "{overrides:?}");
+        }
+    }
+
+    #[test]
+    fn a_defaults_entry_that_is_not_read_is_opaque() {
+        let fixture = app();
+        fixture.write(
+            "conf/old.yaml",
+            "defaults:\n  - {db: mysql, optional: true}\n  - server: apache\n",
+        );
+
+        let composition = composed(&fixture, "old", &["db=postgres", "db.port=1"]);
+
+        assert_eq!(composition.errors, []);
+        assert!(!composition.complete);
+    }
+
+    #[test]
     fn an_interpolation_stays_as_text_and_makes_an_entry_opaque() {
         let fixture = app();
         fixture.write(
@@ -816,15 +965,14 @@ mod tests {
         let fixture = app();
         let (db, python) = env(&fixture);
         let mut launch = context(&fixture, "absent", &[]);
-        let open = OpenSet::default();
 
         assert_eq!(
-            compose(&db, python, &open, &launch).not_composed,
+            compose(&db, python, &launch).not_composed,
             Some(NotComposed::PrimaryNotFound)
         );
         launch.primary_config = None;
         assert_eq!(
-            compose(&db, python, &open, &launch).not_composed,
+            compose(&db, python, &launch).not_composed,
             Some(NotComposed::NoPrimary)
         );
     }
@@ -1089,6 +1237,13 @@ mod tests {
             }
         );
         assert_eq!(errors(&fixture, "required", &["db=postgres"]), [""; 0]);
+        // The skipped override can select the option.
+        let (db, python) = env(&fixture);
+        let mut skipped = context(&fixture, "required", &["db=*"]);
+        skipped.unexpanded_wildcards = true;
+        let composition = compose(&db, python, &skipped);
+        assert_eq!(composition.errors, []);
+        assert!(!composition.complete);
         fixture.write(
             "conf/order.yaml",
             "defaults:\n  - override db: postgres\n  - db: mysql\n  - _self_\n",
@@ -1125,6 +1280,152 @@ mod tests {
                 "Hydra rejects the override `~db.user`: Could not delete `db.user`: the config has no such key",
             ]
         );
+    }
+
+    #[test]
+    fn reports_a_delete_that_names_another_value() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\nquoted: \"3\"\nint: 3\noctal: 010\nfloat: 1e3\nyes: yes\n\"on\": on\nempty: \"\"\n",
+        );
+
+        for (text, written, value) in [
+            ("~name=other", "other", "app"),
+            ("~name='null'", "'null'", "app"),
+            ("~name=", "''", "app"),
+            ("~int=4", "4", "3"),
+            ("~int='3'", "'3'", "3"),
+            ("~int=3.5", "3.5", "3"),
+            ("~quoted=3", "3", "'3'"),
+            ("~octal=10", "10", "8"),
+            ("~float=1001", "1001", "1e3"),
+            ("~on=yes", "yes", "true"),
+            ("~on=false", "false", "true"),
+            ("~empty=x", "x", "''"),
+        ] {
+            let key = text[1..].split('=').next().unwrap();
+            assert_eq!(
+                errors(&fixture, "config", &[text]),
+                [format!(
+                    "Hydra rejects the override `{text}`: Could not delete `{key}={written}`: the value of this key is `{value}`. To delete the key, use `~{key}`"
+                )]
+            );
+        }
+        assert_eq!(
+            errors(&fixture, "config", &["~name=other", "name=x"]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_delete_that_names_the_same_value_deletes_the_key() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\nquoted: \"3\"\nint: 3\none: 1\noctal: 010\nfloat: 1e3\n\"on\": on\nempty: \"\"\n",
+        );
+
+        for text in [
+            "~name",
+            "~name=app",
+            "~name='app'",
+            "~name=null",
+            "~quoted='3'",
+            "~int=3",
+            "~int=3.0",
+            "~one=true",
+            "~octal=8",
+            "~float=1000",
+            "~on=true",
+            "~on=1",
+            "~empty=",
+            "~empty=''",
+        ] {
+            let composition = composed(&fixture, "config", &[text]);
+            let key = text[1..].split('=').next().unwrap();
+            assert_eq!(composition.errors, [], "{text}");
+            assert_eq!(composition.get_path(&[key]), None, "{text}");
+        }
+    }
+
+    /// Hydra rejects some of these. hydrust does not compare the values.
+    #[test]
+    fn a_delete_with_a_value_that_is_not_compared_is_not_reported() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\ninterpolated: ${name}\npartial: pre-${name}\nlist: [1, 2]\nmapping: {c: 0}\ncomma: a,b\nbackslash: 'a\\b'\nnot_a_number: .nan\n",
+        );
+
+        for text in [
+            "~interpolated=app",
+            "~interpolated=other",
+            "~partial=pre-app",
+            "~name=${interpolated}",
+            "~name=str(app)",
+            "~name=[app]",
+            "~name=app,other",
+            "~list=[1,2]",
+            "~list=[1]",
+            "~mapping={c: 0}",
+            "~mapping=1",
+            "~comma=a\\,b",
+            "~backslash=a\\\\b",
+            "~backslash='a\\b'",
+            "~not_a_number=nan",
+        ] {
+            assert_eq!(errors(&fixture, "config", &[text]), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn reports_a_second_self_entry() {
+        let fixture = Fixture::new();
+        fixture.write("conf/db/mysql.yaml", "port: 1\n");
+        fixture.write(
+            "conf/twice.yaml",
+            "defaults:\n  - _self_\n  - db: mysql\n  - _self_\nname: app\n",
+        );
+        fixture.write(
+            "conf/three_times.yaml",
+            "defaults: [_self_, _self_, _self_]\n",
+        );
+        fixture.write(
+            "conf/nested.yaml",
+            "defaults:\n  - cache: twice\n  - _self_\n",
+        );
+        fixture.write(
+            "conf/cache/twice.yaml",
+            "defaults:\n  - _self_\n  - _self_\nttl: 1\n",
+        );
+        fixture.write(
+            "conf/once_each.yaml",
+            "defaults:\n  - _self_\n  - cache: once\n",
+        );
+        fixture.write("conf/cache/once.yaml", "defaults:\n  - _self_\nttl: 1\n");
+
+        for (primary, path, second_self) in [
+            ("twice", "conf/twice.yaml", range(3, 4, 10)),
+            ("three_times", "conf/three_times.yaml", range(0, 19, 25)),
+            ("nested", "conf/cache/twice.yaml", range(2, 4, 10)),
+        ] {
+            assert_eq!(
+                errors(&fixture, primary, &[]),
+                [
+                    "Hydra rejects this runtime context: The defaults list has more than one `_self_` entry. Keep only one"
+                ],
+                "{primary}"
+            );
+            assert_eq!(
+                composed(&fixture, primary, &[]).errors[0].cause,
+                Cause::Entry {
+                    path: fixture.path(path),
+                    range: second_self,
+                }
+            );
+        }
+        assert_eq!(errors(&fixture, "once_each", &[]), [""; 0]);
     }
 
     #[test]
@@ -1180,7 +1481,7 @@ mod tests {
             .search_path
             .push(SearchPathRoot::parse("pkg://not_installed.conf"));
 
-        let composition = compose(&db, python, &OpenSet::default(), &launch);
+        let composition = compose(&db, python, &launch);
 
         assert_eq!(composition.errors, []);
         assert!(!composition.complete);
@@ -1263,11 +1564,10 @@ mod tests {
         let fixture = app();
         let (mut db, python) = env(&fixture);
         let launch = context(&fixture, "config", &[]);
-        let open = OpenSet::default();
         let port = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
 
-        let first = compose(&db, python, &open, &launch);
-        assert!(Arc::ptr_eq(&first, &compose(&db, python, &open, &launch)));
+        let first = compose(&db, python, &launch);
+        assert!(Arc::ptr_eq(&first, &compose(&db, python, &launch)));
         assert_eq!(port(&first), Some(r#""localhost""#.to_string()));
 
         // A file that the launch does not reach: the cached composition stays.
@@ -1275,12 +1575,12 @@ mod tests {
         File::sync_path(&mut db, &unreached);
         let created = fixture.write("conf/other/new.yaml", "a: 1\n");
         File::sync_path(&mut db, &created);
-        assert!(Arc::ptr_eq(&first, &compose(&db, python, &open, &launch)));
+        assert!(Arc::ptr_eq(&first, &compose(&db, python, &launch)));
 
         // A file that the launch reaches.
         let reached = fixture.write("conf/db/mysql.yaml", "host: remote\n");
         File::sync_path(&mut db, &reached);
-        let second = compose(&db, python, &open, &launch);
+        let second = compose(&db, python, &launch);
         assert_eq!(port(&second), Some(r#""remote""#.to_string()));
         assert_eq!(
             merge_order(&second),
@@ -1293,12 +1593,12 @@ mod tests {
             "defaults:\n  - db: mysql\n  - optional cache: redis\n",
         );
         File::sync_path(&mut db, &optional);
-        let third = compose(&db, python, &open, &launch);
+        let third = compose(&db, python, &launch);
         assert_eq!(merge_order(&third), ["db/mysql", "config"]);
         let cache = fixture.write("conf/cache/redis.yaml", "ttl: 60\n");
         File::sync_path(&mut db, &cache);
         assert_eq!(
-            merge_order(&compose(&db, python, &open, &launch)),
+            merge_order(&compose(&db, python, &launch)),
             ["db/mysql", "cache/redis", "config"]
         );
     }
@@ -1322,11 +1622,12 @@ mod tests {
             1,
             Some(fixture.path("conf/server/lighttpd.yaml")),
         );
-        let open = OpenSet::new(&db, [buffer, unsaved]);
 
-        let on_disk = compose(&db, python, &OpenSet::default(), &launch);
+        let on_disk = compose(&db, python, &launch);
         assert_eq!(host(&on_disk), Some(r#""localhost""#.to_string()));
-        let with_buffer = compose(&db, python, &open, &launch);
+        add_editor_document(&mut db, buffer);
+        add_editor_document(&mut db, unsaved);
+        let with_buffer = compose(&db, python, &launch);
         assert_eq!(host(&with_buffer), Some(r#""buffer""#.to_string()));
         let mysql = with_buffer
             .configs
@@ -1336,7 +1637,7 @@ mod tests {
         assert_eq!(mysql.document, super::ConfigDocument::Open(buffer));
 
         let lighttpd = context(&fixture, "config", &["server=lighttpd"]);
-        let composition = compose(&db, python, &open, &lighttpd);
+        let composition = compose(&db, python, &lighttpd);
         assert_eq!(composition.errors, []);
         assert_eq!(
             composition.get_path(&["server", "name"]).map(json),
@@ -1346,9 +1647,9 @@ mod tests {
         // An edit of the buffer is a new composition. An edit of a buffer that the launch
         // does not read is not.
         buffer.set_text(&mut db).to("host: edited\n".to_string());
-        let edited = compose(&db, python, &open, &launch);
+        let edited = compose(&db, python, &launch);
         assert_eq!(host(&edited), Some(r#""edited""#.to_string()));
         unsaved.set_text(&mut db).to("name: changed\n".to_string());
-        assert!(Arc::ptr_eq(&edited, &compose(&db, python, &open, &launch)));
+        assert!(Arc::ptr_eq(&edited, &compose(&db, python, &launch)));
     }
 }

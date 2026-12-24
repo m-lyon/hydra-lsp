@@ -77,8 +77,12 @@ fn workspace() -> TempDir {
     dir
 }
 
+const NO_CONTEXT_BASELINE: &str = "conf/experiment/baseline.yaml:2:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
+
 const NO_EXPERIMENT: &str = "Hydra rejects the override `experiment=baseline`: Could not override `experiment`: no defaults list selects this config group. To add the group, use `+experiment=baseline`";
 const DB_TWICE: &str = "Hydra rejects the override `+db=postgres`: The defaults list selects the config group `db` more than once. To change its option, use `db=postgres`";
+const DB_FORCE_ADDED: &str = "Hydra rejects the override `++db=postgres`: `db` is a config group. Use `db=<option>` to change its option, `+db=<option>` to add the group, or `~db` to remove it";
+const DB_NULL: &str = "Hydra rejects the override `db=null`: `db` is a config group. Use `db=<option>` to change its option, `+db=<option>` to add the group, or `~db` to remove it";
 const NO_ORACLE: &str = "Hydra rejects the override `db=oracle`: Could not find the config `db/oracle`: the config group `db` has no such option";
 
 #[test]
@@ -89,9 +93,15 @@ fn test_check_call_reports_a_launch_that_hydra_rejects() {
         (vec!["experiment=baseline"], NO_EXPERIMENT),
         (vec!["+db=postgres"], DB_TWICE),
         (vec!["db=oracle"], NO_ORACLE),
+        (vec!["++db=postgres"], DB_FORCE_ADDED),
+        (vec!["db=null"], DB_NULL),
         (
             vec!["nme=other"],
             "Hydra rejects the override `nme=other`: Could not override `nme`: the config has no such key. To add the key, use `+nme=other`",
+        ),
+        (
+            vec!["~name=other"],
+            "Hydra rejects the override `~name=other`: Could not delete `name=other`: the value of this key is `app`. To delete the key, use `~name`",
         ),
     ] {
         let result = call_in(dir.path(), &overrides);
@@ -116,6 +126,11 @@ fn test_check_call_is_silent_for_a_launch_that_hydra_accepts() {
         vec!["db=postgres"],
         vec!["+experiment=baseline", "name=other", "+seed=1"],
         vec!["~db", "++db.port=1"],
+        vec!["++db={port: 1}", "++name=x"],
+        vec!["name=null"],
+        vec!["~name=app"],
+        vec!["++name=a\\,b", "~name=a\\,b"],
+        vec!["++name=a\\,b", "~name='a,b'"],
         vec!["hydra.run.dir=out", "hydra/launcher=joblib"],
     ] {
         let result = call_in(dir.path(), &overrides);
@@ -123,6 +138,95 @@ fn test_check_call_is_silent_for_a_launch_that_hydra_accepts() {
         assert_eq!(result.code, 0, "got: {}", result.stderr);
         assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
     }
+}
+
+#[test]
+fn test_an_override_below_a_merged_interpolation_is_not_reported() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "x: {c: 0, d: 1}\na: {b: \"${x}\"}\n",
+    );
+
+    let merged = call_in(dir.path(), &["++a={b: {c: 1}}", "a.b.d=2"]);
+    assert_eq!(merged.code, 0, "got: {}", merged.stderr);
+    assert_eq!(merged.lines(), Vec::<&str>::new());
+
+    for overrides in [vec!["a.b.d=2"], vec!["++a.b.c=1", "a.b.d=2"]] {
+        let result = call_in(dir.path(), &overrides);
+        assert_eq!(
+            result.lines(),
+            [
+                "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `a.b.d=2`: Could not override `a.b.d`: the config has no such key. To add the key, use `+a.b.d=2`"
+            ],
+            "{overrides:?}"
+        );
+    }
+}
+
+#[test]
+fn test_a_second_self_entry_is_reported_once_at_the_entry() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db@first: twice\n  - db@second: twice\n  - _self_\n",
+    );
+    write(
+        dir.path(),
+        "conf/db/twice.yaml",
+        "defaults:\n  - _self_\n  - _self_\nport: 1\n",
+    );
+
+    let result = call_in(dir.path(), &[]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/db/twice.yaml:3:5: error: [invalid-runtime-context] Hydra rejects this runtime context: The defaults list has more than one `_self_` entry. Keep only one"
+        ]
+    );
+}
+
+#[test]
+fn test_a_missing_value_can_be_added_and_not_deleted() {
+    let dir = workspace();
+    write(dir.path(), "conf/config.yaml", "name: ???\n");
+
+    for overrides in [["+name=run1"], ["name=run1"]] {
+        let result = call_in(dir.path(), &overrides);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
+    }
+    assert_eq!(call_in(dir.path(), &["~name"]).code, 1);
+
+    write(dir.path(), "conf/config.yaml", "name: app\n");
+    assert_eq!(call_in(dir.path(), &["+name=run1"]).code, 1);
+}
+
+#[test]
+fn test_a_searchpath_override_replaces_the_key_of_the_primary_config() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: mysql\nhydra:\n  searchpath: [file://main]\n",
+    );
+    write(dir.path(), "main/db/sqlite.yaml", "port: 0\n");
+    write(dir.path(), "extra/db/oracle.yaml", "port: 1521\n");
+
+    let added = "hydra.searchpath=[file://extra]";
+    for overrides in [
+        vec![added, "db=oracle"],
+        vec!["db=sqlite"],
+        vec!["hydra.searchpath=${roots}", "db=other"],
+    ] {
+        let result = call_in(dir.path(), &overrides);
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
+    }
+    assert_eq!(call_in(dir.path(), &[added, "db=sqlite"]).code, 1);
 }
 
 /// A config that `ConfigStore` can supply makes the launch not fully read, so an override
@@ -295,6 +399,7 @@ fn test_an_entry_of_a_fragment_is_reported_in_the_fragment() {
     assert_eq!(
         result.lines(),
         [
+            NO_CONTEXT_BASELINE,
             "conf/experiment/nested.yaml:3:5: error: [invalid-runtime-context] Hydra rejects this runtime context: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
         ]
     );
@@ -334,7 +439,13 @@ fn test_a_file_with_no_context_gets_no_launch_diagnostics() {
     let result = check_in(dir.path(), &["conf"]);
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), Vec::<&str>::new());
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked",
+            NO_CONTEXT_BASELINE,
+        ]
+    );
 }
 
 const EXPERIMENTS: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n";
@@ -393,7 +504,8 @@ fn test_no_expand_checks_the_primary_config_without_the_override() {
 }
 
 /// One launch has an error that an entry of the experiment file causes. It is reported in
-/// that file, and not on the first line of the primary config.
+/// that file, also when only the primary config is checked, and not on the first line of
+/// the primary config.
 #[test]
 fn test_an_error_of_one_launch_is_not_reported_on_the_primary_config() {
     let dir = workspace();
@@ -405,18 +517,15 @@ fn test_an_error_of_one_launch_is_not_reported_on_the_primary_config() {
         "defaults:\n  - override /db: postgres\n",
     );
 
+    let nested = "conf/experiment/nested.yaml:2:5: error: [invalid-runtime-context] Hydra rejects this runtime context: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`";
+
     let primary = check_in(dir.path(), &["conf/config.yaml"]);
-    assert_eq!(primary.code, 0, "got: {}", primary.stderr);
-    assert_eq!(primary.lines(), Vec::<&str>::new());
+    assert_eq!(primary.code, 1, "got: {}", primary.stderr);
+    assert_eq!(primary.lines(), [nested]);
 
     let all = check_in(dir.path(), &["conf"]);
     assert_eq!(all.code, 1, "got: {}", all.stderr);
-    assert_eq!(
-        all.lines(),
-        [
-            "conf/experiment/nested.yaml:2:5: error: [invalid-runtime-context] Hydra rejects this runtime context: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
-        ]
-    );
+    assert_eq!(all.lines(), [nested]);
 }
 
 #[test]
@@ -454,4 +563,297 @@ fn test_check_call_does_not_expand_a_wildcard_option() {
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+const MODEL_SOURCE: &str =
+    "class Model:\n    def __init__(self, size: int, name: str) -> None: ...\n";
+
+/// A config root whose primary config builds `my_app.models.Model`, with `size` from the
+/// primary config and `name` from the option of `db`.
+fn model_workspace() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "my_app/__init__.py", "");
+    write(dir.path(), "my_app/models.py", MODEL_SOURCE);
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
+    );
+    write(
+        dir.path(),
+        "conf/db/mysql.yaml",
+        "# @package _global_\nmodel:\n  name: main\n  port: 3306\n",
+    );
+    write(dir.path(), "conf/db/postgres.yaml", "port: 5432\n");
+    dir
+}
+
+/// The arguments are checked after the merge, and each problem is reported where it is
+/// written, also in a file outside the given paths.
+#[test]
+fn test_arguments_are_checked_in_the_composed_config() {
+    let dir = model_workspace();
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/db/mysql.yaml:4:3: error: [unknown-argument] Unknown parameter 'port' for 'Model.__init__'"
+        ]
+    );
+
+    write(
+        dir.path(),
+        "conf/db/mysql.yaml",
+        "# @package _global_\nmodel:\n  name: main\n  port: 3306 # hydrust: ignore[unknown-argument]\n",
+    );
+    let ignored = check_in(dir.path(), &["conf"]);
+    assert_eq!(ignored.code, 0, "got: {}", ignored.stderr);
+    assert_eq!(ignored.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_a_file_outside_the_given_paths_is_not_listed_when_its_rules_are_off() {
+    let dir = model_workspace();
+
+    let result = check_in(
+        dir.path(),
+        &["conf/config.yaml", "--ignore", "unknown-argument"],
+    );
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(
+        result.stdout.trim(),
+        "OK - no issues found across 1 file(s)"
+    );
+}
+
+/// A problem that only some launches of a file have names its launch.
+#[test]
+fn test_a_problem_of_one_launch_names_the_launch() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "conf/db/mysql.yaml",
+        "# @package _global_\nmodel:\n  name: main\n",
+    );
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config], run[-cp . -cn config db=postgres]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
+    );
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:6:13: error: [missing-argument] Missing required parameter 'name' for 'Model.__init__' (runtime context: config db=postgres)"
+        ]
+    );
+}
+
+/// One launch gives the same problem twice, because it loads one config at two packages.
+/// It counts as one launch.
+#[test]
+fn test_a_problem_that_one_launch_gives_twice_names_the_launch() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config], run[-cp . -cn config +gen.name=a +disc.name=b]\ndefaults:\n  - optim@gen: adam\n  - optim@disc: adam\n",
+    );
+    write(
+        dir.path(),
+        "conf/optim/adam.yaml",
+        "_target_: my_app.models.Model\nsize: 1\n",
+    );
+
+    let result = check_in(dir.path(), &["conf"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/optim/adam.yaml:1:11: error: [missing-argument] Missing required parameter 'name' for 'Model.__init__' (runtime context: config)"
+        ]
+    );
+}
+
+#[test]
+fn test_a_problem_of_several_launches_outside_the_given_paths_is_reported_once() {
+    let dir = model_workspace();
+    write(dir.path(), "hydrust.toml", EXPERIMENTS);
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
+    );
+    for name in ["small", "large"] {
+        write(
+            dir.path(),
+            &format!("conf/experiment/{name}.yaml"),
+            &format!("# @package _global_\nname: {name}\n"),
+        );
+    }
+
+    for path in ["conf/config.yaml", "conf"] {
+        let result = check_in(dir.path(), &[path]);
+
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+        assert_eq!(
+            result.lines(),
+            [
+                "conf/db/mysql.yaml:4:3: error: [unknown-argument] Unknown parameter 'port' for 'Model.__init__'"
+            ],
+            "{path}"
+        );
+    }
+}
+
+/// The launch does not build a `_target_` that another config or an override replaces or
+/// deletes, so its arguments are not checked. Hydra's own config is not composed, so a
+/// `_target_` in it is still checked alone.
+#[test]
+fn test_a_replaced_target_is_not_checked_alone() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "my_app/models.py",
+        &format!("{MODEL_SOURCE}class Derived:\n    def __init__(self, size: int) -> None: ...\n"),
+    );
+    write(
+        dir.path(),
+        "conf/model/base.yaml",
+        "_target_: my_app.models.Model\nsize: 1\n",
+    );
+    let config = |run: &str, rest: &str| {
+        write(
+            dir.path(),
+            "conf/config.yaml",
+            &format!(
+                "# hydrust: run[-cp . -cn config{run}]\ndefaults:\n  - model: base\n  - _self_\n{rest}"
+            ),
+        );
+    };
+    let derived = "model:\n  _target_: my_app.models.Derived\n";
+
+    for (run, rest) in [
+        ("", derived),
+        (" model._target_=my_app.models.Derived", ""),
+        (" ~model._target_", ""),
+    ] {
+        config(run, rest);
+        let result = check_in(dir.path(), &["conf"]);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{run} {rest}");
+        assert_eq!(result.code, 0, "got: {}", result.stderr);
+    }
+
+    config("", &format!("{derived}  depth: 2\n"));
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:7:3: error: [unknown-argument] Unknown parameter 'depth' for 'Derived.__init__'"
+        ]
+    );
+
+    config(
+        "",
+        &format!("{derived}hydra:\n  launcher:\n    _target_: my_app.models.Derived\n"),
+    );
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:9:15: error: [missing-argument] Missing required parameter 'size' for 'Derived.__init__'"
+        ]
+    );
+}
+
+#[test]
+fn test_an_unresolved_target_is_reported_where_it_is_written() {
+    let dir = model_workspace();
+    let typo = "error: [unresolved-reference] Symbol 'Typo' not found in module 'my_app.models'";
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config], run[-cp . -cn config +seed=1]\ndefaults:\n  - model: resnet\n",
+    );
+    let resnet = |target: &str| {
+        write(
+            dir.path(),
+            "conf/model/resnet.yaml",
+            &format!("_target_: {target}\nsize: 1\nname: a\n"),
+        );
+    };
+
+    resnet("my_app.models.Typo");
+    let expected = format!("conf/model/resnet.yaml:1:11: {typo}");
+    for result in [
+        call_in(dir.path(), &[]),
+        check_in(dir.path(), &["conf/config.yaml"]),
+        check_in(dir.path(), &["conf"]),
+    ] {
+        assert_eq!(result.lines(), [expected.as_str()]);
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+    }
+
+    resnet("my_app.models.Typo # hydrust: ignore[unresolved-reference]");
+    let ignored = call_in(dir.path(), &[]);
+    assert_eq!(ignored.lines(), Vec::<&str>::new());
+
+    resnet("my_app.models.Model");
+    let result = call_in(dir.path(), &["model._target_=my_app.models.Typo"]);
+    assert_eq!(result.lines(), [format!("conf/config.yaml:1:1: {typo}")]);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+
+    let result = call_in(
+        dir.path(),
+        &["model._target_=${cls}", "+cls=my_app.models.Model"],
+    );
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_a_loaded_config_that_does_not_parse_is_reported() {
+    let dir = workspace();
+    write(dir.path(), "conf/db/mysql.yaml", "port: [\n");
+
+    for (overrides, place, reason) in [
+        (
+            vec!["nme=other"],
+            "conf/config.yaml:2:5",
+            "Hydra rejects this runtime context",
+        ),
+        (
+            vec!["db=mysql"],
+            "conf/config.yaml:1:1",
+            "Hydra rejects the override `db=mysql`",
+        ),
+    ] {
+        let result = call_in(dir.path(), &overrides);
+        let lines = result.lines();
+
+        assert_eq!(lines.len(), 1, "got: {lines:?}");
+        assert!(
+            lines[0].starts_with(&format!(
+                "{place}: error: [invalid-runtime-context] {reason}: Could not parse `"
+            )),
+            "got: {lines:?}"
+        );
+        assert!(lines[0].contains("mysql.yaml`: "), "got: {lines:?}");
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+    }
+
+    let result = call_in(dir.path(), &["db=postgres"]);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+
+    write(dir.path(), "conf/config.yaml", "name: [\n");
+    let result = call_in(dir.path(), &[]);
+    assert_eq!(result.lines().len(), 1, "got: {:?}", result.lines());
+    assert!(!result.stdout.contains("invalid-runtime-context"));
 }
