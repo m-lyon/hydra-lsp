@@ -12,7 +12,12 @@ cargo clippy
 
 ## Code comments
 
-Use comments sparingly. Add one only when the code cannot explain itself, such as a non-obvious reason or constraint. Keep each comment short. Do not restate what the code does.
+Use comments sparingly. Add one only when the code cannot explain itself, such as a non-obvious reason or constraint. Keep each comment short. Do not restate what the code does. Prefer self describing variable and function names over an ambiguous name with a comment.
+
+- Do not add a doc comment that only repeats the name of a function, field or enum variant.
+- Keep a module doc comment to one line.
+- Do not describe cost, caching or other internals in a comment unless the code depends on them.
+- Let a test name say the behaviour under test. Add a comment to a test only for a non-obvious setup.
 
 ## Adding a feature
 
