@@ -15,6 +15,12 @@ pub enum OverrideKind {
     Delete,
 }
 
+/// Whether `key` can name a config group. A group path has no `.`, so `data.glob=*.csv`
+/// sets a value.
+pub(crate) fn is_group_key(key: &str) -> bool {
+    !key.contains('.')
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Override {
     pub kind: OverrideKind,

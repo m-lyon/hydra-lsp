@@ -5,9 +5,10 @@ use std::collections::HashSet;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
 use super::diagnostic_in;
+use super::launch::launch_diagnostics;
 use super::unresolved_default::unresolved_defaults;
-use crate::compose::OpenDocuments;
-use crate::context::{FileContexts, ProjectFile, file_contexts};
+use crate::compose::{OpenDocuments, OpenSet};
+use crate::context::{FileContexts, ProjectFile, WildcardOptions, file_contexts};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
@@ -16,7 +17,7 @@ use crate::yaml::{ParsedContent, inline_suppressions};
 /// A document as the contexts see it: among the documents that are `open` in the editor.
 pub struct DocumentContexts<'a> {
     pub contexts: &'a FileContexts,
-    pub open: &'a dyn OpenDocuments,
+    pub open: &'a OpenSet,
 }
 
 /// The contexts of the document `doc`: from its `run` directives, else from `project`.
@@ -26,6 +27,7 @@ pub fn document_file_contexts(
     python: PythonConfig,
     open: &dyn OpenDocuments,
     project: Option<&ProjectFile>,
+    wildcards: WildcardOptions,
     doc: Document,
 ) -> Option<FileContexts> {
     let path = doc.path(db)?;
@@ -39,13 +41,14 @@ pub fn document_file_contexts(
         python,
         open,
         project,
+        wildcards,
         path,
         run_directives,
     ))
 }
 
-/// The `run` directives that give no context, and the defaults-list entries that resolve
-/// to no file in a context of the document.
+/// The `run` directives that give no context, the launches that Hydra rejects, and the
+/// defaults-list entries that resolve to no file in a context of the document.
 pub(super) fn context_diagnostics(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -68,6 +71,19 @@ pub(super) fn context_diagnostics(
         }));
     }
 
+    let Some(path) = doc.path(db) else {
+        return diagnostics;
+    };
+    let text = doc.text(db);
+    diagnostics.extend(launch_diagnostics(
+        db,
+        python,
+        path,
+        text,
+        document,
+        suppressions,
+    ));
+
     let rule = DiagnosticRule::UnresolvedDefault;
     let Some(defaults) = &parsed.defaults else {
         return diagnostics;
@@ -75,10 +91,6 @@ pub(super) fn context_diagnostics(
     if suppressions.contains(&rule) {
         return diagnostics;
     }
-    let Some(path) = doc.path(db) else {
-        return diagnostics;
-    };
-    let text = doc.text(db);
     let ignored_on_line = |range: Range| {
         text.lines()
             .nth(range.start.line as usize)

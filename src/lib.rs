@@ -11,13 +11,16 @@ mod yaml;
 
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
 pub use compose::{
-    ConfigDocument, ConfigFile, ConfigLocation, ConfigSearchPath, NoOpenDocuments, OpenDocuments,
-    Resolution, ResolvedDefault, ResolvedSearchPath, SearchPathRoot,
+    Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedEntry, ComposedKind,
+    ComposedMapping, ComposedNode, ComposedTarget, Composition, ConfigDocument, ConfigFile,
+    ConfigId, ConfigLocation, ConfigSearchPath, Inclusion, NoOpenDocuments, NotComposed,
+    OpenDocuments, OpenSet, OverrideFix, Resolution, ResolvedDefault, ResolvedSearchPath,
+    SearchPathRoot, Source, compose,
 };
 pub use context::{
-    Context, ContextBlock, DirectiveError, FileContexts, FileStatus, HydraMain, HydraMainError,
-    Launch, LaunchError, Override, OverrideError, OverrideKind, ProjectFile, Reach,
-    is_override_argument, load_project_file, long_flag, reach,
+    Context, ContextBlock, ContextOrigin, DirectiveError, FileContexts, FileStatus, HydraMain,
+    HydraMainError, Launch, LaunchError, Override, OverrideError, OverrideKind, ProjectFile, Reach,
+    WildcardOptions, is_override_argument, load_project_file, long_flag, reach,
 };
 pub use database::HydraDatabase;
 pub use ide::diagnostics::{

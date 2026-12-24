@@ -1,6 +1,7 @@
 //! The project file: `hydrust.toml`, or `[tool.hydrust]` in `pyproject.toml`, with the
 //! `[[context]]` blocks that say which launches the project has.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ruff_db::files::{File, system_path_to_file};
@@ -8,14 +9,15 @@ use ruff_db::source::source_text;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde::Deserialize;
 
+use super::expand::expand_wildcards;
 use super::glob::{
     has_wildcard, matches_absolute, matches_path, matching_ancestors, normalize, relative_from,
 };
 use super::launch::{root_directory, search_path_root, strip_extension};
 use super::main_decorator::project_main;
-use super::overrides::{Override, expand_sweeps};
-use super::{CONFIG_EXTENSION, Context, FileContexts, FileStatus};
-use crate::compose::{ConfigSearchPath, SearchPathRoot, VersionBase, YML_EXTENSION};
+use super::overrides::{Override, expand_sweeps, is_group_key};
+use super::{CONFIG_EXTENSION, Context, ContextOrigin, FileContexts, FileStatus, WildcardOptions};
+use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, YML_EXTENSION};
 use crate::python::environment::PythonConfig;
 
 const HYDRUST_TOML: &str = "hydrust.toml";
@@ -264,16 +266,32 @@ impl ProjectFile {
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
+        open: &dyn OpenDocuments,
+        wildcards: WildcardOptions,
         path: &SystemPath,
     ) -> FileContexts {
         let mut inside = false;
         let mut contexts: Vec<Context> = Vec::new();
+        let mut origins: Vec<ContextOrigin> = Vec::new();
+        let mut seen: HashSet<Context> = HashSet::new();
         for block in &self.blocks {
             let found = block.match_file(db, python, self.directory(), path);
             inside |= found.inside;
             for context in found.contexts {
-                if !contexts.contains(&context) {
-                    contexts.push(context);
+                let written = context.overrides.clone();
+                let launches = match wildcards {
+                    WildcardOptions::Expand => expand_wildcards(db, python, open, context),
+                    WildcardOptions::Skip => vec![context],
+                };
+                let expanded = launches.len() != 1 || launches[0].overrides != written;
+                for launch in launches {
+                    if seen.insert(launch.clone()) {
+                        contexts.push(launch);
+                        origins.push(ContextOrigin {
+                            directive: None,
+                            pattern: expanded.then(|| written.clone()),
+                        });
+                    }
                 }
             }
         }
@@ -286,6 +304,7 @@ impl ProjectFile {
         };
         FileContexts {
             status,
+            origins,
             contexts,
             errors: Vec::new(),
         }
@@ -418,12 +437,16 @@ impl BlockLaunch<'_> {
     }
 
     fn context(&self, primary: Option<String>, overrides: Vec<Override>) -> Context {
+        let unexpanded_wildcards = overrides
+            .iter()
+            .any(|item| is_group_key(&item.key) && item.value.as_deref().is_some_and(has_wildcard));
         Context {
             primary_config: primary,
             search_path: self.search_path.clone(),
             overrides,
             base_directory: self.base.to_path_buf(),
             version_base: self.version_base,
+            unexpanded_wildcards,
         }
     }
 
@@ -516,6 +539,7 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::Fixture;
+    use crate::compose::{NoOpenDocuments, OpenSet, compose};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
 
@@ -881,12 +905,21 @@ overrides = [[], ["predictor=baseline"]]
         assert_eq!(load(&fixture, &db), Ok(None));
     }
 
+    fn skipped_wildcards(
+        project: &ProjectFile,
+        db: &HydraDatabase,
+        python: PythonConfig,
+        path: &SystemPath,
+    ) -> FileContexts {
+        project.file_contexts(db, python, &NoOpenDocuments, WildcardOptions::Skip, path)
+    }
+
     /// The status of `path` and its contexts as `primary | roots | overrides`, with paths
     /// from the fixture.
     fn contexts(fixture: &Fixture, path: &str) -> (FileStatus, Vec<String>) {
         let (db, python) = env(fixture);
         let project = load(fixture, &db).unwrap().unwrap();
-        let found = project.file_contexts(&db, python, &fixture.path(path));
+        let found = skipped_wildcards(&project, &db, python, &fixture.path(path));
         let root = fixture.path(".");
         let described = found
             .contexts
@@ -1017,6 +1050,79 @@ overrides = [[], ["predictor=baseline"]]
                 "../full/benchmark/sbc | pkg://my_app.conf.benchmark | predictor=baseline",
             ])
         );
+    }
+
+    /// With [`WildcardOptions::Skip`], the primary config does not get the launches of the
+    /// files that a wildcard option matches.
+    #[test]
+    fn a_skipped_wildcard_option_gives_a_launch_only_to_the_config_it_matches() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"db=*\", \"data.glob=*.csv\"]\n",
+        );
+        fixture.write(
+            "conf/config.yaml",
+            "defaults:\n  - db: mysql\ndata:\n  glob: a\n",
+        );
+        fixture.write("conf/db/mysql.yaml", "port: 3306\n");
+        fixture.write("conf/experiment/large.yaml", "# @package _global_\na: 2\n");
+        for (path, expected) in [
+            ("conf/config.yaml", "+experiment=* db=* data.glob=*.csv"),
+            (
+                "conf/experiment/large.yaml",
+                "+experiment=large db=* data.glob=*.csv",
+            ),
+            (
+                "conf/db/mysql.yaml",
+                "+experiment=* db=mysql data.glob=*.csv",
+            ),
+        ] {
+            assert_eq!(
+                contexts(&fixture, path),
+                (
+                    FileStatus::Runnable,
+                    vec![format!("config | conf | {expected}")]
+                )
+            );
+        }
+
+        let (db, python) = env(&fixture);
+        let project = load(&fixture, &db).unwrap().unwrap();
+        let primary = skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
+        let composition = compose(&db, python, &OpenSet::default(), &primary.contexts[0]);
+        assert!(composition.is_composed());
+        assert!(!composition.complete);
+        assert_eq!(composition.errors, []);
+        assert_eq!(
+            composition
+                .get_path(&["data", "glob"])
+                .unwrap()
+                .scalar()
+                .unwrap()
+                .text,
+            "*.csv"
+        );
+    }
+
+    /// `*` in the value of a dotted key is a value.
+    #[test]
+    fn only_the_option_of_a_config_group_is_a_pattern() {
+        for (item, is_pattern) in [("data.glob=*.csv", false), ("db=*", true)] {
+            let fixture = Fixture::new();
+            fixture.write(
+                "hydrust.toml",
+                &format!("[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"{item}\"]\n"),
+            );
+            let (db, python) = env(&fixture);
+            let project = load(&fixture, &db).unwrap().unwrap();
+            let primary =
+                skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
+            assert_eq!(
+                primary.contexts[0].unexpanded_wildcards, is_pattern,
+                "{item}"
+            );
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod argument_types;
 mod context;
 mod hydra_keywords;
+mod launch;
 mod missing_values;
 mod parameters;
 pub(crate) mod report;

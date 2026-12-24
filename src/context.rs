@@ -2,6 +2,7 @@
 //! path and overrides. The project file, the `run` header directive and the flags of
 //! `hydrust check call` define the contexts.
 
+mod expand;
 mod glob;
 mod launch;
 mod main_decorator;
@@ -12,8 +13,10 @@ mod reach;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
+pub(crate) use glob::has_wildcard;
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
+pub(crate) use overrides::is_group_key;
 pub use overrides::{Override, OverrideError, OverrideKind};
 pub use project::{
     ContextBlock, PROJECT_FILE_NAMES, ProjectFile, is_project_file_name, load_project_file,
@@ -29,13 +32,16 @@ use crate::yaml::RunDirective;
 pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
 
 /// One Hydra launch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Context {
     pub primary_config: Option<String>,
     pub search_path: ConfigSearchPath,
     pub overrides: Vec<Override>,
     pub base_directory: SystemPathBuf,
     pub version_base: VersionBase,
+    /// Whether a `*` or `?` in the option of an override is a pattern. The composition
+    /// skips that override, because its option is not known.
+    pub unexpanded_wildcards: bool,
 }
 
 impl Context {
@@ -101,6 +107,12 @@ pub(crate) fn parent_group(config_path: &str) -> &str {
     config_path.rsplit_once('/').map_or("", |(group, _)| group)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WildcardOptions {
+    Expand,
+    Skip,
+}
+
 /// How a file takes part in the declared launches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileStatus {
@@ -126,7 +138,17 @@ pub struct DirectiveError {
 pub struct FileContexts {
     pub status: FileStatus,
     pub contexts: Vec<Context>,
+    pub origins: Vec<ContextOrigin>,
     pub errors: Vec<DirectiveError>,
+}
+
+/// What declares a context of a file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextOrigin {
+    /// The range of the `run` directive that declares the context.
+    pub directive: Option<Range>,
+    /// The overrides given by the project file, when its wildcard options were expanded.
+    pub pattern: Option<Vec<Override>>,
 }
 
 impl FileContexts {
@@ -134,6 +156,7 @@ impl FileContexts {
         Self {
             status: FileStatus::Unknown,
             contexts: Vec::new(),
+            origins: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -142,6 +165,7 @@ impl FileContexts {
     pub fn explicit(contexts: Vec<Context>) -> Self {
         Self {
             status: FileStatus::Runnable,
+            origins: vec![ContextOrigin::default(); contexts.len()],
             contexts,
             errors: Vec::new(),
         }
@@ -159,11 +183,12 @@ pub fn file_contexts(
     python: PythonConfig,
     open: &dyn OpenDocuments,
     project: Option<&ProjectFile>,
+    wildcards: WildcardOptions,
     path: &SystemPath,
     run_directives: &[RunDirective],
 ) -> FileContexts {
     let mut found = match project {
-        Some(project) => project.file_contexts(db, python, path),
+        Some(project) => project.file_contexts(db, python, open, wildcards, path),
         None => FileContexts::unknown(),
     };
     let directory = path.parent().unwrap_or(path);
@@ -171,8 +196,19 @@ pub fn file_contexts(
         match directive_contexts(db, python, open, directory, path, &directive.text) {
             Ok(contexts) => {
                 for context in contexts {
-                    if !found.contexts.contains(&context) {
-                        found.contexts.push(context);
+                    match found.contexts.iter().position(|known| *known == context) {
+                        Some(index) => {
+                            found.origins[index]
+                                .directive
+                                .get_or_insert(directive.range);
+                        }
+                        None => {
+                            found.contexts.push(context);
+                            found.origins.push(ContextOrigin {
+                                directive: Some(directive.range),
+                                pattern: None,
+                            });
+                        }
                     }
                 }
             }
@@ -213,7 +249,8 @@ fn directive_contexts(
             }
             Reach::NotReached => {
                 let mut message =
-                    "Invalid 'run' directive: the launch does not reach this file".to_string();
+                    "Invalid 'run' directive: the runtime context does not reach this file"
+                        .to_string();
                 if context.primary_config.is_none() {
                     message.push_str(
                         ": it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`",
@@ -231,8 +268,8 @@ mod tests {
     use tower_lsp::lsp_types::Position;
 
     use super::*;
-    use crate::compose::NoOpenDocuments;
     use crate::compose::test_support::Fixture;
+    use crate::compose::{NoOpenDocuments, OpenSet, compose};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::parse;
@@ -254,6 +291,7 @@ mod tests {
             python,
             &NoOpenDocuments,
             None,
+            WildcardOptions::Expand,
             &path,
             &parsed.run_directives,
         )
@@ -287,7 +325,7 @@ mod tests {
         assert_eq!(
             messages(&empty),
             [
-                "Invalid 'run' directive: the launch does not reach this file: it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`"
+                "Invalid 'run' directive: the runtime context does not reach this file: it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`"
             ]
         );
         assert_eq!(empty.status, FileStatus::Unknown);
@@ -313,6 +351,17 @@ mod tests {
 
         assert_eq!(messages(&found), Vec::<&str>::new());
         assert_eq!(found.contexts.len(), 2);
+        assert_eq!(
+            found
+                .origins
+                .iter()
+                .map(|origin| origin.directive)
+                .collect::<Vec<_>>(),
+            [
+                Some(Range::new(Position::new(0, 11), Position::new(0, 61))),
+                Some(Range::new(Position::new(1, 11), Position::new(1, 59))),
+            ]
+        );
         assert_eq!(
             found.contexts[0].primary_config.as_deref(),
             Some("../full/benchmark/sbc")
@@ -361,6 +410,7 @@ mod tests {
                 python,
                 &NoOpenDocuments,
                 Some(&project),
+                WildcardOptions::Skip,
                 &path,
                 &parse(&content).unwrap().run_directives,
             )
@@ -381,6 +431,11 @@ mod tests {
             .map(|context| context.overrides[0].to_string())
             .collect();
         assert_eq!(overrides, ["db=mysql", "db=postgres"]);
+        assert_eq!(both.origins[0], ContextOrigin::default());
+        assert_eq!(
+            both.origins[1].directive.map(|range| range.start),
+            Some(Position::new(0, 11))
+        );
     }
 
     #[test]
@@ -404,7 +459,7 @@ mod tests {
         let by_override = contexts_of(&fixture, "conf/db/postgres.yaml");
         assert_eq!(
             messages(&by_override),
-            ["Invalid 'run' directive: the launch does not reach this file"]
+            ["Invalid 'run' directive: the runtime context does not reach this file"]
         );
         assert_eq!(
             by_override.errors[0].range,
@@ -431,8 +486,9 @@ mod tests {
                 "Invalid 'run' directive: could not find the primary config `{primary}`. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`"
             )]
         };
-        let not_reached =
-            vec!["Invalid 'run' directive: the launch does not reach this file".to_string()];
+        let not_reached = vec![
+            "Invalid 'run' directive: the runtime context does not reach this file".to_string(),
+        ];
         let cases = [
             ("", reached.clone(), reached.clone()),
             ("version_base='1.1', ", reached.clone(), reached.clone()),
@@ -617,5 +673,40 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A `run` directive and `hydrust check call` state one launch: a `*` is not a pattern.
+    #[test]
+    fn a_wildcard_of_a_directive_or_of_the_command_line_is_not_a_pattern() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "# hydrust: run[-cp . -cn config +experiment=*]\ndefaults:\n  - db: mysql\n",
+        );
+        let (db, python) = env(&fixture);
+        let path = fixture.path("conf/config.yaml");
+        let parsed = parse(&std::fs::read_to_string(path.as_std_path()).unwrap()).unwrap();
+
+        let directive = file_contexts(
+            &db,
+            python,
+            &NoOpenDocuments,
+            None,
+            WildcardOptions::Expand,
+            &path,
+            &parsed.run_directives,
+        );
+        let command_line = Launch::parse_line("-cp conf -cn config +experiment=*")
+            .unwrap()
+            .file_contexts(&db, python, &NoOpenDocuments, &fixture.path("."), &path);
+
+        for found in [directive, command_line] {
+            assert_eq!(found.contexts.len(), 1);
+            assert_eq!(found.contexts[0].overrides[0].to_string(), "+experiment=*");
+            assert!(!found.contexts[0].unexpanded_wildcards);
+            let composition = compose(&db, python, &OpenSet::default(), &found.contexts[0]);
+            assert_eq!(composition.errors, []);
+            assert!(!composition.complete);
+        }
     }
 }

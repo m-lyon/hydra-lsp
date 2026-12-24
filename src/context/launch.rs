@@ -222,6 +222,7 @@ impl Launch {
                 overrides,
                 base_directory: base.to_path_buf(),
                 version_base,
+                unexpanded_wildcards: false,
             })
             .collect())
     }

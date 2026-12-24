@@ -4,13 +4,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_db::system::SystemPathBuf;
 use salsa::Setter;
 use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::Url;
 
 use super::HydraLspBackend;
-use crate::compose::OpenDocuments;
+use crate::compose::OpenSet;
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::yaml::document::{self, Document};
@@ -60,41 +60,9 @@ pub(super) struct SessionSnapshot {
 /// keeps its entry.
 pub(super) type Documents = HashMap<Url, Document>;
 
-/// The documents open in the editor, by path, for a job that runs on a snapshot.
-pub(super) struct OpenBuffers {
-    by_path: HashMap<String, Document>,
-}
-
-impl OpenBuffers {
-    /// Index the open documents of `docs`, the map as it was when the protocol thread
-    /// made the job. A closed document keeps its input, with no text: it is left out.
-    pub(super) fn new(docs: &Documents, db: &HydraDatabase) -> Self {
-        let by_path = docs
-            .values()
-            .filter(|doc| !doc.text(db).is_empty())
-            .filter_map(|doc| Some((path_key(doc.path(db)?.as_str(), cfg!(windows)), *doc)))
-            .collect();
-        Self { by_path }
-    }
-}
-
-impl OpenDocuments for OpenBuffers {
-    fn open_document(&self, path: &SystemPath) -> Option<Document> {
-        self.by_path
-            .get(&path_key(path.as_str(), cfg!(windows)))
-            .copied()
-    }
-}
-
-fn path_key(path: &str, windows: bool) -> String {
-    if !windows {
-        return path.to_string();
-    }
-    let mut key = path.replace('/', "\\");
-    if key.as_bytes().get(1) == Some(&b':') {
-        key[..1].make_ascii_uppercase();
-    }
-    key
+/// The open documents of `docs`, the map as it was when the protocol thread made the job.
+pub(super) fn open_set(docs: &Documents, db: &HydraDatabase) -> OpenSet {
+    OpenSet::new(db, docs.values().copied())
 }
 
 impl HydraLspBackend {
@@ -292,6 +260,7 @@ impl HydraLspBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compose::OpenDocuments;
     use ruff_db::system::SystemPath;
 
     /// Build a minimal on-disk venv so `discover_python_environment` returns a
@@ -319,24 +288,6 @@ mod tests {
         (session, site_packages, tmp)
     }
 
-    #[test]
-    fn open_buffers_skip_closed_and_unknown_documents() {
-        let root = crate::python::test_support::filesystem_root();
-        let mut db = HydraDatabase::new(&root);
-        let path = |name: &str| root.join(name);
-        let uri = |name: &str| Url::from_file_path(path(name).as_std_path()).unwrap();
-        let open = Document::new(&db, "a: 1\n".to_string(), 1, Some(path("open.yaml")));
-        let closed = Document::new(&db, "b: 2\n".to_string(), 1, Some(path("closed.yaml")));
-        let docs = Documents::from([(uri("open.yaml"), open), (uri("closed.yaml"), closed)]);
-        closed.close(&mut db);
-
-        let buffers = OpenBuffers::new(&docs, &db);
-
-        assert_eq!(buffers.open_document(&path("open.yaml")), Some(open));
-        assert_eq!(buffers.open_document(&path("closed.yaml")), None);
-        assert_eq!(buffers.open_document(&path("other.yaml")), None);
-    }
-
     /// A client can encode a path in a URI that `Url::from_file_path` does not give,
     /// such as `c%3A` from VS Code on Windows. The lookup goes by path, so it still
     /// finds the document.
@@ -353,23 +304,7 @@ mod tests {
         let doc = Document::new(&db, "a: 1\n".to_string(), 1, Some(from_uri));
         let docs = Documents::from([(sent, doc)]);
 
-        assert_eq!(OpenBuffers::new(&docs, &db).open_document(&path), Some(doc));
-    }
-
-    #[test]
-    fn path_key_joins_the_windows_forms_of_one_path() {
-        let key = |path: &str| path_key(path, true);
-        assert_eq!(
-            key(r"c:\Users\me\conf\db\new.yaml"),
-            r"C:\Users\me\conf\db\new.yaml"
-        );
-        assert_eq!(
-            key(r"C:\Users\me\conf\db/new.yaml"),
-            r"C:\Users\me\conf\db\new.yaml"
-        );
-        assert_eq!(key(r"\\server\share\a.yaml"), r"\\server\share\a.yaml");
-        // Elsewhere a `\` is a file name character, and the case of a name counts.
-        assert_eq!(path_key(r"/c:/a\b.yaml", false), r"/c:/a\b.yaml");
+        assert_eq!(open_set(&docs, &db).open_document(&path), Some(doc));
     }
 
     /// The salsa write of an edit waits for every snapshot to drop. A job that holds
@@ -400,7 +335,7 @@ mod tests {
                 wait_for_edit.recv().unwrap();
                 // Let the write start to wait for this snapshot.
                 std::thread::sleep(Duration::from_millis(300));
-                let open = OpenBuffers::new(&docs, &snapshot);
+                let open = open_set(&docs, &snapshot);
                 assert_eq!(open.open_document(&path), Some(doc));
                 drop(snapshot);
                 done.send("job").unwrap();

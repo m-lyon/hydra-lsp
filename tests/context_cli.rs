@@ -11,7 +11,7 @@ use tempfile::TempDir;
 const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
 
 /// A primary config that selects one option that exists and one that does not.
-const PRIMARY: &str = "defaults:\n  - db: mysql\n  - db: oracle\n";
+const PRIMARY: &str = "defaults:\n  - db@main: mysql\n  - db: oracle\n";
 
 const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option";
 
@@ -627,7 +627,7 @@ fn test_run_directive_that_does_not_reach_the_file_is_an_error() {
     assert_eq!(
         result.lines(),
         [
-            "conf/db/postgres.yaml:1:12: error: [invalid-hydra-parameter] Invalid 'run' directive: the launch does not reach this file",
+            "conf/db/postgres.yaml:1:12: error: [invalid-hydra-parameter] Invalid 'run' directive: the runtime context does not reach this file",
             "conf/db/mysql.yaml:1:36: error: [invalid-hydra-parameter] Invalid 'run' directive: `config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
         ]
     );
