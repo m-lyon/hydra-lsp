@@ -170,9 +170,7 @@ overrides = [[], ["predictor=baseline"]]
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
 
-In a runtime context, the `_target_` and argument rules check the composed config: a value can come from any file of the runtime context. Each problem is reported on the line that causes it, also in a file outside the given paths. A config with a defaults list and no runtime context gets the `no-runtime-context` hint.
-
-`hydrust` does not read configs that exist only in `ConfigStore`. If `+db=mysql` selects such a config, `hydrust` reads it as the value `mysql` for the key `db`, unless a later override names a key below `db`.
+In a runtime context, the `_target_` and argument rules check the composed config.
 
 #### Continuous integration
 
