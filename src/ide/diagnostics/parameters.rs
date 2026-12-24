@@ -130,13 +130,14 @@ impl<'a> ArgumentBinding<'a> {
 ///
 /// `implicit_param` is the name of the implicit first parameter (e.g. `self` / `cls`)
 /// that should be excluded from validation. Pass `None` for plain functions and
-/// static methods.
+/// static methods. `missing_argument_rule` is the rule that reports a missing argument.
 pub(super) fn validate_parameters(
     hydra_obj: &HydraObject,
     signature: &FunctionSignature,
     display_name: &str,
     implicit_param: Option<&str>,
     suppressions: &HashSet<DiagnosticRule>,
+    missing_argument_rule: DiagnosticRule,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
@@ -155,7 +156,7 @@ pub(super) fn validate_parameters(
     );
     check_positional_only_keywords(&binding, &mut diagnostics);
     check_unknown_keywords(&binding, &mut diagnostics);
-    check_missing_arguments(&binding, &mut diagnostics);
+    check_missing_arguments(&binding, missing_argument_rule, &mut diagnostics);
     check_already_assigned(&binding, &mut diagnostics);
     check_too_many_positional(&binding, &mut diagnostics);
     diagnostics
@@ -215,8 +216,11 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
     }
 }
 
-fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
-    let rule = DiagnosticRule::MissingArgument;
+fn check_missing_arguments(
+    binding: &ArgumentBinding,
+    rule: DiagnosticRule,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     if binding.hydra_obj.is_partial() || binding.rule_suppressed(rule) {
         return;
     }
@@ -242,7 +246,7 @@ fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diag
             };
             diagnostics.push(diagnostic_in(
                 binding.hydra_obj.target_range(),
-                DiagnosticSeverity::ERROR,
+                rule.default_severity(),
                 Some(rule),
                 message,
             ));
@@ -303,9 +307,16 @@ fn accepts_arguments(
     signature: &FunctionSignature,
     implicit_param: Option<&str>,
 ) -> bool {
-    validate_parameters(hydra_obj, signature, "", implicit_param, &HashSet::new())
-        .iter()
-        .all(|d| d.severity != Some(DiagnosticSeverity::ERROR))
+    validate_parameters(
+        hydra_obj,
+        signature,
+        "",
+        implicit_param,
+        &HashSet::new(),
+        DiagnosticRule::MissingArgument,
+    )
+    .iter()
+    .all(|d| d.severity != Some(DiagnosticSeverity::ERROR))
 }
 
 /// The indices into `signature.overloads` of the overloads `hydra_obj`'s
@@ -373,6 +384,7 @@ mod tests {
             &signature.name,
             Some("self"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert_eq!(diagnostics.len(), 1);
         assert!(
@@ -404,6 +416,7 @@ mod tests {
             &signature.name,
             Some("self"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].message.contains("Unknown parameter"));
@@ -434,6 +447,7 @@ mod tests {
             &signature.name,
             Some("self"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         // Should be a HINT, not ERROR
         assert!(
@@ -466,6 +480,7 @@ mod tests {
             &signature.name,
             Some("cls"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         // Should only report missing 'config_path', not 'cls'
         assert_eq!(
@@ -514,6 +529,7 @@ mod tests {
             &signature.name,
             Some("cls"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert!(
             diagnostics.is_empty(),
@@ -545,6 +561,7 @@ mod tests {
             &signature.name,
             Some("this"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert_eq!(
             diagnostics.len(),
@@ -592,6 +609,7 @@ mod tests {
             &signature.name,
             Some("klass"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert!(
             diagnostics.is_empty(),
@@ -620,6 +638,7 @@ mod tests {
             &signature.name,
             None,
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert_eq!(
             diagnostics.len(),
@@ -653,6 +672,7 @@ mod tests {
             &signature.name,
             Some("self"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert!(
             diagnostics.is_empty(),
@@ -682,6 +702,7 @@ mod tests {
             &signature.name,
             Some("self"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert_eq!(diagnostics.len(), 1);
         assert!(
@@ -722,6 +743,7 @@ mod tests {
             &signature.name,
             Some("self"),
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].message.contains("unknown_param"));
@@ -742,7 +764,14 @@ mod tests {
         );
         let signature = sig_for("f", vec![sig_param("a", ParameterKind::PositionalOnly)]);
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = validate_parameters(
+            &hydra_obj,
+            &signature,
+            "f",
+            None,
+            &HashSet::new(),
+            DiagnosticRule::MissingArgument,
+        );
 
         // The one report names the real problem and points at `_args_`; the
         // parameter is not also reported as missing.
@@ -778,7 +807,14 @@ mod tests {
             ],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = validate_parameters(
+            &hydra_obj,
+            &signature,
+            "f",
+            None,
+            &HashSet::new(),
+            DiagnosticRule::MissingArgument,
+        );
 
         assert_eq!(
             codes(&diagnostics),
@@ -803,7 +839,14 @@ mod tests {
         a.default_value = Some("0".to_string());
         let signature = sig_for("f", vec![a, sig_param("kw", ParameterKind::VarKeyword)]);
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = validate_parameters(
+            &hydra_obj,
+            &signature,
+            "f",
+            None,
+            &HashSet::new(),
+            DiagnosticRule::MissingArgument,
+        );
         assert!(diagnostics.is_empty(), "got: {:?}", codes(&diagnostics));
     }
 
@@ -824,7 +867,14 @@ mod tests {
             vec![sig_param("a", ParameterKind::PositionalOrKeyword)],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = validate_parameters(
+            &hydra_obj,
+            &signature,
+            "f",
+            None,
+            &HashSet::new(),
+            DiagnosticRule::MissingArgument,
+        );
         let unknown = &diagnostics[0];
         assert_eq!(
             unknown.range.end.character - unknown.range.start.character,
@@ -847,7 +897,14 @@ mod tests {
             vec![sig_param("a", ParameterKind::PositionalOrKeyword)],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = validate_parameters(
+            &hydra_obj,
+            &signature,
+            "f",
+            None,
+            &HashSet::new(),
+            DiagnosticRule::MissingArgument,
+        );
 
         let unknown = diagnostics
             .iter()
@@ -899,7 +956,14 @@ mod tests {
             ],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = validate_parameters(
+            &hydra_obj,
+            &signature,
+            "f",
+            None,
+            &HashSet::new(),
+            DiagnosticRule::MissingArgument,
+        );
         assert!(
             !diagnostics.iter().any(|d| matches!(
                 &d.code,
@@ -929,7 +993,14 @@ mod tests {
         );
         signature.is_overloaded = true;
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = validate_parameters(
+            &hydra_obj,
+            &signature,
+            "f",
+            None,
+            &HashSet::new(),
+            DiagnosticRule::MissingArgument,
+        );
         assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
     }
 }

@@ -18,7 +18,7 @@ use crate::context::{
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{InstantiateDefaults, ParsedContent, inline_suppressions};
+use crate::yaml::{ContextDirectives, InstantiateDefaults, ParsedContent, inline_suppressions};
 
 /// A document as the contexts see it: among the documents that are `open` in the editor.
 pub struct DocumentContexts<'a> {
@@ -38,22 +38,16 @@ pub fn document_file_contexts(
 ) -> Option<FileContexts> {
     let path = doc.path(db)?;
     let parsed = parsed_yaml(db, doc);
-    let run_directives = match parsed.result() {
-        Ok(parsed) => parsed.run_directives.as_slice(),
-        Err(_) => &[],
-    };
+    let no_directives = ContextDirectives::default();
+    let directives = parsed
+        .result()
+        .map_or(&no_directives, |parsed| &parsed.context_directives);
     Some(file_contexts(
-        db,
-        python,
-        open,
-        project,
-        wildcards,
-        path,
-        run_directives,
+        db, python, open, project, wildcards, path, directives,
     ))
 }
 
-/// The `run` directives that give no context, and the defaults-list entries that resolve
+/// The invalid `run` and `fragment` directives, and the defaults-list entries that resolve
 /// to no file in a context of the document.
 pub(super) fn context_diagnostics(
     db: &dyn ty_python_semantic::Db,

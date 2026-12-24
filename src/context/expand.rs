@@ -167,6 +167,7 @@ mod tests {
     };
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
+    use crate::yaml::ContextDirectives;
 
     const BLOCK: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
 
@@ -205,7 +206,7 @@ mod tests {
             project.as_ref(),
             WildcardOptions::Expand,
             &fixture.path(path),
-            &[],
+            &ContextDirectives::default(),
         )
     }
 

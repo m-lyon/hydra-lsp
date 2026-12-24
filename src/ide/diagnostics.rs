@@ -15,13 +15,16 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
+use crate::context::FileStatus;
 use crate::python::model::DefinitionInfo;
 
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions};
+use crate::yaml::{
+    ContextDirectives, HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions,
+};
 use argument_types::argument_type_diagnostics;
 pub use composed::Place;
 use context::context_diagnostics;
@@ -110,6 +113,15 @@ pub fn validate_document_in_contexts(
     let rule = DiagnosticRule::InvalidArgumentType;
     let checks = (!rule_levels.is_off(rule) && !parsed_content.file_suppressions.contains(&rule))
         .then(|| call_checks(db, doc, python_config, defaults));
+    let is_fragment = match document {
+        Some(document) => document.contexts.status == FileStatus::Fragment,
+        None => parsed_content.context_directives.fragment.is_some(),
+    };
+    let missing_argument_rule = if is_fragment {
+        DiagnosticRule::FragmentMissingArgument
+    } else {
+        DiagnosticRule::MissingArgument
+    };
     let mut diagnostics = validate_parsed_content(
         db,
         parsed_content,
@@ -117,6 +129,7 @@ pub fn validate_document_in_contexts(
         python_config,
         checks.as_ref(),
         &launches.composed,
+        missing_argument_rule,
     );
     let suppressions = suppressed_rules(parsed_content, rule_levels);
     if let Some(document) = document {
@@ -134,7 +147,7 @@ pub fn validate_document_in_contexts(
     let rule = DiagnosticRule::NoRuntimeContext;
     if !runnable
         && !launches.loaded
-        && parsed_content.run_directives.is_empty()
+        && parsed_content.context_directives == ContextDirectives::default()
         && !suppressions.contains(&rule)
         && let Some(defaults) = &parsed_content.defaults
     {
@@ -193,6 +206,7 @@ fn argument_diagnostics(
     definition_info: Option<&DefinitionInfo>,
     call_checks: Option<&DocumentCallChecks>,
     suppressions: &HashSet<DiagnosticRule>,
+    missing_argument_rule: DiagnosticRule,
 ) -> Vec<Diagnostic> {
     let target = &objects[index];
     let mut diagnostics = Vec::new();
@@ -219,6 +233,7 @@ fn argument_diagnostics(
             &display_name,
             info.implicit_param(),
             suppressions,
+            missing_argument_rule,
         ));
     }
     diagnostics
@@ -241,6 +256,7 @@ pub(crate) fn validate_parsed_content(
     python_config: PythonConfig,
     call_checks: Option<&DocumentCallChecks>,
     composed: &HashSet<(u32, u32)>,
+    missing_argument_rule: DiagnosticRule,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
@@ -263,6 +279,7 @@ pub(crate) fn validate_parsed_content(
                 definition_info.as_ref(),
                 call_checks,
                 &suppressions,
+                missing_argument_rule,
             ));
         }
         diagnostics.extend(validate_hydra_keywords(target, &suppressions));
@@ -396,6 +413,7 @@ mod tests {
             config,
             None,
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
 
         // Should have at least 2 errors (invalid format and module not found)
@@ -490,6 +508,7 @@ mod tests {
             config,
             None,
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
         assert_eq!(
             codes(&diagnostics),
@@ -526,6 +545,7 @@ mod tests {
             config,
             None,
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
 
         assert!(
@@ -561,6 +581,7 @@ mod tests {
             config,
             None,
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
 
         let missing_param_diag = diagnostics.iter().find(|d| {
@@ -679,6 +700,7 @@ mod tests {
             config,
             None,
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
 
         assert!(
@@ -709,6 +731,7 @@ mod tests {
             config,
             None,
             &HashSet::new(),
+            DiagnosticRule::MissingArgument,
         );
 
         assert!(

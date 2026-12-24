@@ -322,6 +322,30 @@ async fn test_a_problem_in_a_fragment_moves_to_the_fragment_when_it_is_opened() 
 }
 
 #[tokio::test]
+async fn test_the_missing_argument_hint_goes_when_a_launch_of_the_fragment_is_opened() {
+    let mut ctx = context();
+    let fragment = "# hydrust: fragment\n_target_: my_module.ClassWithInit\nvalue: 1\n";
+    write(ctx.workspace.path(), "conf/db/mysql.yaml", fragment);
+    ctx.initialize_with_pull_support().await;
+    ctx.open_document("conf/db/mysql.yaml", fragment.to_string())
+        .await;
+
+    assert_eq!(
+        pull(&mut ctx, "conf/db/mysql.yaml").await,
+        [
+            "1: fragment-missing-argument: Missing required parameter 'name' for 'ClassWithInit.__init__'"
+        ]
+    );
+
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+        .await;
+    assert_eq!(
+        pull(&mut ctx, "conf/db/mysql.yaml").await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
 async fn test_a_client_with_related_information_gets_a_link_to_the_fragment() {
     let mut ctx = context();
     write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
