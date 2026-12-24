@@ -161,7 +161,7 @@ overrides = [[], ["predictor=baseline"]]
 
 | Key | Meaning |
 | --- | ------- |
-| `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra. |
+| `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals, or module-level constants that hold one. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra. |
 | `config-path` | Overrides the `config_path` of `main` (`-cp`): the directory or `pkg://` package of the primary config. A relative directory is resolved from the directory of the project file. |
 | `config-name` | Overrides the `config_name` of `main` (`-cn`): the primary config. Can be one name or a list. A name can be a glob and can contain `..`. |
 | `config-dir` | Adds an additional config directory to the config search path (`-cd`). A relative directory is resolved from the directory of the project file. It can be a glob; `**` matches any number of directories. |
@@ -171,6 +171,24 @@ overrides = [[], ["predictor=baseline"]]
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
 
 In a runtime context, the `_target_` and argument rules check the composed config.
+
+#### Runtime contexts from Python code
+
+A project with a standard layout needs no declaration. `hydrust` reads the Hydra calls in the Python files of the workspace, and each call gives a runtime context to the primary config that it names:
+
+```python
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def main(cfg): ...
+
+with initialize_config_module(config_module="my_app.conf", version_base=None):
+    cfg = compose(config_name="benchmark", overrides=["predictor=baseline"])
+```
+
+- A declared context wins. A file with a `run` directive, or that a `[[context]]` block runs, gets no context from Python code, and neither does a file marked as a [fragment](#fragments).
+- The arguments must be string literals, or module-level constants that hold one. `hydrust` skips any other call, such as one with `overrides=overrides`. Declare the context for those.
+- `compose` takes its config path from the `initialize`, `initialize_config_module` or `initialize_config_dir` call around it, or before it in the same function.
+- A problem that the Python call causes, such as an override that Hydra rejects, is not reported. An option that the defaults list leaves as `???` is not an error, because the command line can select it.
+- Hidden directories, virtual environments and what a `.gitignore` in the workspace ignores are not read.
 
 #### Fragments
 

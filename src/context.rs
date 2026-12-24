@@ -1,19 +1,22 @@
 //! The context a config runs in. A context is one Hydra launch: a primary config, a search
 //! path and overrides. The project file, the `run` header directive and the flags of
-//! `hydrust check call` define the contexts.
+//! `hydrust check call` declare the contexts, and Hydra calls in Python files state them.
 
 mod expand;
 mod glob;
+mod inferred;
 mod launch;
 mod main_decorator;
 mod overrides;
 mod project;
+mod python_names;
 mod reach;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
 pub(crate) use glob::has_wildcard;
+use inferred::inferred_contexts;
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
 pub(crate) use overrides::is_group_key;
@@ -150,13 +153,15 @@ pub struct FileContexts {
     pub errors: Vec<DirectiveError>,
 }
 
-/// What declares a context of a file.
+/// Where a context of a file comes from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextOrigin {
     /// The range of the `run` directive that declares the context.
     pub directive: Option<Range>,
     /// The overrides given by the project file, when its wildcard options were expanded.
     pub pattern: Option<Vec<Override>>,
+    /// Whether a call in a Python file states the context, and nothing declares it.
+    pub inferred: bool,
 }
 
 impl FileContexts {
@@ -185,8 +190,9 @@ impl FileContexts {
 }
 
 /// Find the contexts that the config file `path` runs in, and its status: those of the
-/// project file and those of the `run` directives of the file, together. A file with a
-/// `fragment` directive has no contexts.
+/// project file and those of the `run` directives of the file, together. A file with none of
+/// these has those of the Python calls that name it. A file with a `fragment` directive has no
+/// contexts.
 pub fn file_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -248,7 +254,7 @@ pub fn file_contexts(
                             found.contexts.push(context);
                             found.origins.push(ContextOrigin {
                                 directive: Some(directive.range),
-                                pattern: None,
+                                ..ContextOrigin::default()
                             });
                         }
                     }
@@ -260,6 +266,14 @@ pub fn file_contexts(
                 message,
             }),
         }
+    }
+    if found.contexts.is_empty() && directives.runs.is_empty() {
+        found.contexts = inferred_contexts(db, python, open, path);
+        let origin = ContextOrigin {
+            inferred: true,
+            ..ContextOrigin::default()
+        };
+        found.origins = vec![origin; found.contexts.len()];
     }
     if !found.contexts.is_empty() {
         found.status = FileStatus::Runnable;

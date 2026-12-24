@@ -79,7 +79,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `goto_definition` | `cursor_lookup` → snapshot → **latency pool** |
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
-| `diagnostic` (pull) | snapshot → **worker pool** |
+| `diagnostic` (pull) | snapshot → **worker pool**. The first job for a config with no declared context also scans the Python files of the workspace (`workspace_contexts` in `src/context/inferred.rs`) |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |

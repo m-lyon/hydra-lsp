@@ -11,7 +11,9 @@ use tower_lsp::lsp_types::{Diagnostic, Range};
 use super::composed::{Place, composed_diagnostics, is_checked};
 use super::diagnostic_in;
 use super::unresolved_default::unresolved_defaults;
-use crate::compose::{Cause, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path};
+use crate::compose::{
+    Cause, ComposeErrorKind, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path,
+};
 use crate::context::{Context, ContextOrigin, parent_group};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
@@ -28,6 +30,8 @@ pub struct LaunchDiagnostic {
 /// One composed launch and its diagnostics.
 pub struct LaunchCheck {
     pub context: Context,
+    /// See [`ContextOrigin::inferred`].
+    pub inferred: bool,
     pub composition: Arc<Composition>,
     pub diagnostics: Vec<LaunchDiagnostic>,
 }
@@ -79,6 +83,7 @@ pub fn check_launch(
     rule_levels: &RuleSeverities,
 ) -> LaunchCheck {
     let composition = compose(db, python, context);
+    let inferred = origin.is_some_and(|origin| origin.inferred);
     let mut diagnostics = Vec::new();
     let mut report = |place: Place, rule: DiagnosticRule, message: String| {
         let range = match &place {
@@ -108,6 +113,10 @@ pub fn check_launch(
         );
     }
     for error in &composition.errors {
+        // The command line of the program can select the option.
+        if inferred && matches!(error.kind, ComposeErrorKind::MissingChoice { .. }) {
+            continue;
+        }
         let place = match &error.cause {
             Cause::Entry { path, range } => Place::File {
                 path: path.clone(),
@@ -158,8 +167,11 @@ pub fn check_launch(
     diagnostics.extend(composed.iter().cloned());
 
     diagnostics.retain(|found| !ignored_where_caused(db, &composition, found));
+    // Its cause is in the Python file, which hydrust does not report on.
+    diagnostics.retain(|found| !inferred || found.place != Place::Launch);
     LaunchCheck {
         context: context.clone(),
+        inferred,
         composition,
         diagnostics,
     }

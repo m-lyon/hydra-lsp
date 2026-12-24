@@ -219,12 +219,19 @@ impl EditorLaunches<'_> {
         let mut launches: Vec<(Context, Option<ContextOrigin>)> = Vec::new();
         for other in self.open.documents().filter(|other| *other != doc) {
             let contexts = self.runnable_contexts(db, python, other);
-            for context in contexts
-                .map(|contexts| contexts.contexts)
-                .unwrap_or_default()
-            {
-                if !launches.iter().any(|(known, _)| *known == context) {
-                    launches.push((context, None));
+            let Some(contexts) = contexts else {
+                continue;
+            };
+            for (context, origin) in contexts.contexts.into_iter().zip(contexts.origins) {
+                let launch = (
+                    context,
+                    origin.inferred.then(|| ContextOrigin {
+                        inferred: true,
+                        ..ContextOrigin::default()
+                    }),
+                );
+                if !launches.contains(&launch) {
+                    launches.push(launch);
                 }
             }
         }

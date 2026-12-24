@@ -639,3 +639,48 @@ async fn test_a_tool_table_in_hydrust_toml_gives_no_context() {
         .await;
     assert_eq!(pull(&mut ctx, "conf/config.yaml").await, [NO_CONTEXT]);
 }
+
+#[tokio::test]
+async fn test_a_python_call_gives_a_context_and_is_read_again_when_it_changes() {
+    const RUN: &str = "import hydra\n\n\n@hydra.main(config_path=\"conf\", config_name=\"config\")\ndef main(cfg): ...\n";
+    let mut ctx = context();
+    ctx.initialize().await;
+    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
+        .await;
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_CONTEXT]
+    );
+
+    write(
+        ctx.workspace.path(),
+        "scripts/run.py",
+        &RUN.replace("conf\"", "../conf\""),
+    );
+    notify_watched(&mut ctx, "scripts/run.py", FileChangeType::CREATED).await;
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [ORACLE]
+    );
+
+    write(ctx.workspace.path(), "scripts/run.py", RUN);
+    notify_watched(&mut ctx, "scripts/run.py", FileChangeType::CHANGED).await;
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_CONTEXT]
+    );
+
+    write(ctx.workspace.path(), "run.py", RUN);
+    notify_watched(&mut ctx, "run.py", FileChangeType::CREATED).await;
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [ORACLE]
+    );
+
+    fs::remove_file(ctx.workspace.path().join("run.py")).unwrap();
+    notify_watched(&mut ctx, "run.py", FileChangeType::DELETED).await;
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [NO_CONTEXT]
+    );
+}

@@ -79,6 +79,12 @@ fn workspace() -> TempDir {
     dir
 }
 
+fn workspace_with_no_hydra_call() -> TempDir {
+    let dir = workspace();
+    fs::remove_file(dir.path().join("app/cli.py")).unwrap();
+    dir
+}
+
 const NO_CONTEXT_PRIMARY: &str = "conf/config.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
 
 const NO_CONTEXT_BASELINE: &str = "extra/experiment/baseline.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
@@ -87,7 +93,7 @@ const UNRESOLVED_SQLITE: &str = "extra/experiment/baseline.yaml:2:10: warning: [
 
 #[test]
 fn test_no_declaration_keeps_the_single_file_check() {
-    let dir = workspace();
+    let dir = workspace_with_no_hydra_call();
 
     let result = check_in(dir.path(), &["."]);
 
@@ -170,7 +176,7 @@ fn test_cli_takes_overrides_and_no_paths() {
 /// `help` is not a subcommand: it is a path.
 #[test]
 fn test_a_directory_named_call_is_written_with_a_dot() {
-    let dir = workspace();
+    let dir = workspace_with_no_hydra_call();
     write(dir.path(), "call/config.yaml", "_target_: builtins.dict\n");
 
     let result = check_in(dir.path(), &["./call"]);
@@ -458,7 +464,7 @@ fn test_a_file_that_a_context_reaches_counts_as_a_hydra_file() {
 
 #[test]
 fn test_hydrust_toml_wins_over_pyproject() {
-    let dir = workspace();
+    let dir = workspace_with_no_hydra_call();
     write(
         dir.path(),
         "pyproject.toml",
@@ -478,7 +484,7 @@ fn test_hydrust_toml_wins_over_pyproject() {
 
 #[test]
 fn test_project_file_is_read_at_the_workspace_root() {
-    let dir = workspace();
+    let dir = workspace_with_no_hydra_call();
     write(
         dir.path(),
         "conf/hydrust.toml",
@@ -727,4 +733,123 @@ fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
     let result = call_in(dir.path(), &["--main", "app.compat:main"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+/// A model whose `width` only the group `size` supplies, and a `compose` call for it.
+fn inferred_workspace(compose_arguments: &str) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "models.py",
+        "class Model:\n    def __init__(self, depth: int, width: int): ...\n",
+    );
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - size: small\n  - _self_\nmodel:\n  _target_: models.Model\n  depth: 2\n",
+    );
+    write(
+        dir.path(),
+        "conf/size/small.yaml",
+        "# @package model\nwidth: 1\n",
+    );
+    write(dir.path(), "conf/size/none.yaml", "# @package model\n");
+    write(
+        dir.path(),
+        "tests/test_model.py",
+        &format!(
+            "from hydra import compose, initialize\n\n\ndef test_model():\n    with initialize(config_path=\"../conf\", version_base=None):\n        cfg = compose({compose_arguments})\n"
+        ),
+    );
+    dir
+}
+
+const MISSING_WIDTH: &str = "conf/config.yaml:5:13: error: [missing-argument] Missing required parameter 'width' for 'Model.__init__'";
+
+#[test]
+fn test_a_compose_call_gives_the_context_of_its_primary_config() {
+    let dir = inferred_workspace("config_name=\"config\"");
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+
+    let dir = inferred_workspace("config_name=\"config\", overrides=[\"size=none\"]");
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), [MISSING_WIDTH]);
+
+    // No call names the config, so it is checked alone.
+    let dir = inferred_workspace("config_name=name");
+    assert_eq!(
+        check_in(dir.path(), &["conf"]).lines(),
+        [
+            "conf/config.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked",
+            MISSING_WIDTH
+        ]
+    );
+}
+
+#[test]
+fn test_a_declared_context_wins_over_an_inferred_one() {
+    let overrides = "config_name=\"config\", overrides=[\"size=none\"]";
+    let dir = inferred_workspace(overrides);
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+    );
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+
+    let dir = inferred_workspace(overrides);
+    let config = fs::read_to_string(dir.path().join("conf/config.yaml")).unwrap();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        &format!("# hydrust: run[-cp . -cn config]\n{config}"),
+    );
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        &format!("# hydrust: fragment\n{config}"),
+    );
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_a_problem_that_the_python_call_causes_is_not_reported() {
+    for overrides in [
+        "sise=none",
+        "+size=none",
+        "model.heigth=1",
+        "+model.heigth=1",
+    ] {
+        let dir = inferred_workspace(&format!(
+            "config_name=\"config\", overrides=[\"{overrides}\", \"size=small\"]"
+        ));
+        let result = check_in(dir.path(), &["conf"]);
+        assert!(
+            !result.stdout.contains("override"),
+            "{overrides}: {}",
+            result.stdout
+        );
+    }
+}
+
+/// The user selects the option on the command line of the program.
+#[test]
+fn test_an_inferred_context_accepts_a_group_with_no_option() {
+    let dir = workspace_with_no_hydra_call();
+    write(
+        dir.path(),
+        "app/cli.py",
+        "import hydra\n\n\n@hydra.main(config_path=\"../conf\", config_name=\"config\")\ndef main(cfg): ...\n",
+    );
+    write(dir.path(), "conf/config.yaml", "defaults:\n  - db: ???\n");
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+
+    let declared = call_in(dir.path(), &["--main", "app.cli:main"]);
+    assert_eq!(
+        declared.lines(),
+        [
+            "conf/config.yaml:2:5: error: [invalid-runtime-context] Hydra rejects this runtime context: No option is selected for `db`: add `db=<option>` to the runtime context"
+        ]
+    );
 }

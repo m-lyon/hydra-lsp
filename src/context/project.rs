@@ -290,8 +290,8 @@ impl ProjectFile {
                     if seen.insert(launch.clone()) {
                         contexts.push(launch);
                         origins.push(ContextOrigin {
-                            directive: None,
                             pattern: expanded.then(|| written.clone()),
+                            ..ContextOrigin::default()
                         });
                     }
                 }
