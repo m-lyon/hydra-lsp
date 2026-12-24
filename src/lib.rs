@@ -41,8 +41,8 @@ pub use python::model::{
 pub use rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 pub use yaml::document::{Document, ParsedYaml, parsed_yaml};
 pub use yaml::{
-    CompletionContext, ConfigDefault, ConfigEntry, ConfigNode, ConvertMode, DefaultKind,
-    DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault, HydraObject, InstantiateDefaults,
-    InstantiateFlag, NodeKind, PackageHeader, PackageSegment, ParsedContent, RangedText,
-    RunDirective, Scalar, is_hydra_text, is_yaml_path, parse as parse_yaml,
+    CompletionContext, ConfigDefault, ConfigEntry, ConfigNode, ContextDirectives, ConvertMode,
+    DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault, HydraObject,
+    InstantiateDefaults, InstantiateFlag, NodeKind, PackageHeader, PackageSegment, ParsedContent,
+    RangedText, RunDirective, Scalar, is_hydra_text, is_yaml_path, parse as parse_yaml,
 };

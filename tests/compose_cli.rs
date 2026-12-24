@@ -588,6 +588,163 @@ fn model_workspace() -> TempDir {
     dir
 }
 
+const FRAGMENT_MODEL: &str = "optim:\n  _target_: my_app.models.Model\n  size: 1\n";
+
+const MISSING_NAME: &str = "Missing required parameter 'name' for 'Model.__init__'";
+
+#[test]
+fn test_a_marked_fragment_checked_alone_has_no_missing_argument() {
+    let dir = model_workspace();
+    let path = "conf/optim/adam.yaml";
+    let check = |header: &str| {
+        write(
+            dir.path(),
+            path,
+            &format!("{header}\n{FRAGMENT_MODEL}  extra: 1\n"),
+        );
+        let result = check_in(dir.path(), &[path]);
+        let lines: Vec<String> = result.lines().into_iter().map(str::to_string).collect();
+        lines
+    };
+    let missing = format!("{path}:3:13: error: [missing-argument] {MISSING_NAME}");
+    let unknown = format!(
+        "{path}:5:3: error: [unknown-argument] Unknown parameter 'extra' for 'Model.__init__'"
+    );
+
+    assert_eq!(check("# @hydra"), [missing, unknown.clone()]);
+    assert_eq!(check("# hydrust: fragment"), [unknown]);
+}
+
+#[test]
+fn test_a_file_that_no_block_makes_runnable_is_a_fragment() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+    );
+    write(dir.path(), "conf/optim/adam.yaml", FRAGMENT_MODEL);
+
+    let result = check_in(dir.path(), &["conf/optim/adam.yaml"]);
+
+    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_a_marked_fragment_is_checked_in_the_launch_that_loads_it() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  name: main\n",
+    );
+    let fragment = "# @package _global_\n# hydrust: fragment\ndefaults:\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n";
+    write(dir.path(), "conf/db/mysql.yaml", fragment);
+
+    let complete = check_in(dir.path(), &["conf"]);
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\n",
+    );
+    let incomplete = check_in(dir.path(), &["conf"]);
+    let alone = check_in(dir.path(), &["conf/db/mysql.yaml"]);
+
+    assert_eq!(complete.lines(), Vec::<&str>::new());
+    assert_eq!(incomplete.code, 1, "got: {}", incomplete.stderr);
+    assert_eq!(
+        incomplete.lines(),
+        [format!(
+            "conf/db/mysql.yaml:6:13: error: [missing-argument] {MISSING_NAME}"
+        )]
+    );
+    assert_eq!(alone.lines(), Vec::<&str>::new());
+}
+
+#[test]
+fn test_a_fragment_that_the_project_file_names_gets_a_warning() {
+    let dir = model_workspace();
+    let warning = "conf/db/base.yaml:1:12: warning: [conflicting-fragment] A `config-name` in hydrust.toml names this file, but the 'fragment' directive keeps it from running";
+    let mark = "# hydrust: fragment\na: 1\n";
+    let ignored = "# hydrust: fragment, ignore[conflicting-fragment]\na: 1\n";
+    write(
+        dir.path(),
+        "app.py",
+        "import hydra\n\n@hydra.main(config_path='conf/db', config_name='base')\ndef main(cfg): ...\n",
+    );
+    for (keys, content, expected) in [
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"base\"",
+            mark,
+            vec![warning],
+        ),
+        (
+            "config-path = \"conf\"\nconfig-name = [\"*\", \"db/base\"]",
+            mark,
+            vec![warning],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"base\"",
+            ignored,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"*\"",
+            mark,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"b*\"",
+            mark,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"mysql\"",
+            mark,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"base\"\nexclude = \"conf/db/base.yaml\"",
+            mark,
+            vec![],
+        ),
+        ("main = \"app:main\"", mark, vec![]),
+    ] {
+        write(
+            dir.path(),
+            "hydrust.toml",
+            &format!("[[context]]\n{keys}\n"),
+        );
+        write(dir.path(), "conf/db/base.yaml", content);
+
+        let result = check_in(dir.path(), &["conf/db/base.yaml"]);
+
+        assert_eq!(result.code, 0, "{keys}: {}", result.stderr);
+        assert_eq!(result.lines(), expected, "{keys}");
+    }
+}
+
+#[test]
+fn test_run_and_fragment_in_one_file_conflict() {
+    let dir = model_workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\n# hydrust: fragment\na: 1\n",
+    );
+
+    let result = check_in(dir.path(), &["conf/config.yaml"]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/config.yaml:2:12: error: [invalid-hydra-parameter] A file cannot have both a 'run' and a 'fragment' directive"
+        ]
+    );
+}
+
 /// The arguments are checked after the merge, and each problem is reported where it is
 /// written, also in a file outside the given paths.
 #[test]

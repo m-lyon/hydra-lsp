@@ -80,7 +80,7 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
     let Some(document) = docs.first() else {
         return Ok(ParsedContent {
             package: package_header(content),
-            run_directives: header_directives(content).runs,
+            context_directives: header_directives(content).context,
             ..ParsedContent::default()
         });
     };
@@ -99,7 +99,7 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
     let HeaderDirectives {
         suppressions: file_suppressions,
         instantiate: instantiate_directives,
-        runs: run_directives,
+        context: context_directives,
     } = header_directives(content);
     let file_options = instantiate_directives.options();
     for hydra_object in &mut hydra_objects {
@@ -124,7 +124,7 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
         line_entries,
         file_suppressions,
         instantiate_directives,
-        run_directives,
+        context_directives,
         tree: Some(tree),
         defaults,
         package: package_header(content),
