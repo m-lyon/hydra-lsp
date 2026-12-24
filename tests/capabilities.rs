@@ -65,7 +65,8 @@ fn test_capability_block_shape_with_all_features() {
                 "yaml-syntax-error",
                 "invalid-argument-type",
                 "missing-value",
-                "kwargs-argument"
+                "kwargs-argument",
+                "unresolved-default"
             ],
             "features": [
                 "pullDiagnostics",

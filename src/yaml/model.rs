@@ -1,10 +1,10 @@
 //! What a parsed Hydra document holds: its objects, their parameters and values.
 
-use hashlink::LinkedHashMap;
 use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::defaults::DefaultsList;
@@ -35,7 +35,7 @@ pub enum YamlValue {
     Float(f64),
     String(String),
     Sequence(Vec<PositionedValue>),
-    Mapping(LinkedHashMap<String, YamlValue>),
+    Mapping,
 }
 
 /// Error type for YAML parsing
@@ -135,13 +135,16 @@ impl Parameter {
 /// A value as it is written in the yaml config.
 ///
 /// Mapping values with a `_target_` key are linked to their `HydraObject` by index.
+///
+/// Collections are shared, because a nested `_target_` mapping is part of the value of every
+/// object around it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigValue {
     Scalar(Scalar),
-    Sequence(Vec<ConfigValue>),
+    Sequence(Arc<[ConfigValue]>),
     Mapping {
         /// The entries with a string key. hydrust does not type other keys.
-        entries: Vec<(String, ConfigValue)>,
+        entries: Arc<[(String, ConfigValue)]>,
         /// For a mapping with a string `_target_`, the index of its node in
         /// `ParsedContent::hydra_objects`.
         node: Option<usize>,
@@ -366,12 +369,23 @@ pub struct ParsedContent {
     pub file_suppressions: HashSet<DiagnosticRule>,
     /// File-wide `_convert_` and `_recursive_` directives from header comments
     pub instantiate_directives: InstantiateDirectives,
+    /// The `# hydrust: run[...]` directives from header comments, in order
+    pub run_directives: Vec<RunDirective>,
     /// The whole document as a tree. `None` for an empty document.
     pub tree: Option<ConfigNode>,
     /// The top-level `defaults` list
     pub defaults: Option<DefaultsList>,
     /// The `# @package` header
     pub package: Option<PackageHeader>,
+}
+
+/// One `# hydrust: run[...]` header directive
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunDirective {
+    /// The text in the brackets: the launch, with no program name.
+    pub text: String,
+    /// The range of the directive, from `run` to the closing bracket.
+    pub range: Range,
 }
 
 /// Pre-extracted text from an inline `_args_: [...]` flow sequence.

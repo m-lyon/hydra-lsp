@@ -284,6 +284,30 @@ impl TestContext {
             .await;
     }
 
+    /// Like [`initialize_with_watched_files_support`], but the client also accepts
+    /// relative patterns, so the server registers watchers outside the workspace.
+    pub async fn initialize_with_relative_watchers(&mut self) {
+        let mut initialize = self.initialize_params(
+            NegotiatedFeatures {
+                watched_files: true,
+                ..NegotiatedFeatures::default()
+            },
+            None,
+        );
+        if let Some(watched) = initialize
+            .capabilities
+            .workspace
+            .as_mut()
+            .and_then(|workspace| workspace.did_change_watched_files.as_mut())
+        {
+            watched.relative_pattern_support = Some(true);
+        }
+        self.request::<lsp_types::request::Initialize>(initialize)
+            .await;
+        self.notify::<lsp_types::notification::Initialized>(InitializedParams {})
+            .await;
+    }
+
     pub async fn initialize_with_settings(&mut self, settings: serde_json::Value) {
         self.initialize_with(NegotiatedFeatures::default(), Some(settings))
             .await;

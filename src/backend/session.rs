@@ -1,15 +1,19 @@
 //! The analysis session: the salsa database behind its lock, snapshots of it for
 //! the pools, and the per-document inputs.
 
-use ruff_db::system::SystemPathBuf;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use salsa::Setter;
 use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::Url;
 
 use super::HydraLspBackend;
+use crate::compose::OpenDocuments;
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
-use crate::yaml::document::{self, DocumentInput};
+use crate::yaml::document::{self, Document};
 
 /// Initialized analysis state owned by `HydraLspBackend`.
 ///
@@ -50,6 +54,47 @@ impl Session {
 pub(super) struct SessionSnapshot {
     pub(super) db: HydraDatabase,
     pub(super) python_config: PythonConfig,
+}
+
+/// Each document the editor has opened, by URI. A closed document
+/// keeps its entry.
+pub(super) type Documents = HashMap<Url, Document>;
+
+/// The documents open in the editor, by path, for a job that runs on a snapshot.
+pub(super) struct OpenBuffers {
+    by_path: HashMap<String, Document>,
+}
+
+impl OpenBuffers {
+    /// Index the open documents of `docs`, the map as it was when the protocol thread
+    /// made the job. A closed document keeps its input, with no text: it is left out.
+    pub(super) fn new(docs: &Documents, db: &HydraDatabase) -> Self {
+        let by_path = docs
+            .values()
+            .filter(|doc| !doc.text(db).is_empty())
+            .filter_map(|doc| Some((path_key(doc.path(db)?.as_str(), cfg!(windows)), *doc)))
+            .collect();
+        Self { by_path }
+    }
+}
+
+impl OpenDocuments for OpenBuffers {
+    fn open_document(&self, path: &SystemPath) -> Option<Document> {
+        self.by_path
+            .get(&path_key(path.as_str(), cfg!(windows)))
+            .copied()
+    }
+}
+
+fn path_key(path: &str, windows: bool) -> String {
+    if !windows {
+        return path.to_string();
+    }
+    let mut key = path.replace('/', "\\");
+    if key.as_bytes().get(1) == Some(&b':') {
+        key[..1].make_ascii_uppercase();
+    }
+    key
 }
 
 impl HydraLspBackend {
@@ -160,17 +205,34 @@ impl HydraLspBackend {
         .unwrap_or_default()
     }
 
-    /// A snapshot for a request on `input`, or `None` when the document is
+    /// The ancestors of the workspace root, closest first. The project file search
+    /// goes up through them (see `load_project_file`), and the workspace glob does not
+    /// reach them. The workspace root itself is covered by the workspace glob
+    /// (`watched_project_file_glob`).
+    pub(super) fn workspace_ancestors(&self) -> Vec<std::path::PathBuf> {
+        self.with_session("workspace_ancestors", |s| {
+            let db = s.db.lock();
+            s.python_config
+                .workspace_root(&*db)
+                .ancestors()
+                .skip(1)
+                .map(|path| path.as_std_path().to_path_buf())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    }
+
+    /// A snapshot for a request on `doc`, or `None` when the document is
     /// not a Hydra file or the session is not built yet. `context` names the
     /// request in the no-session warning.
     pub(super) fn hydra_snapshot(
         &self,
-        input: DocumentInput,
+        doc: Document,
         context: &'static str,
     ) -> Option<SessionSnapshot> {
         self.with_session(context, |s| {
             let db = s.db.lock();
-            document::is_hydra_file(&*db, input).then(|| SessionSnapshot {
+            document::is_hydra_file(&*db, doc).then(|| SessionSnapshot {
                 db: db.clone(),
                 python_config: s.python_config,
             })
@@ -178,43 +240,50 @@ impl HydraLspBackend {
         .flatten()
     }
 
-    /// The `DocumentInput` for `uri`. The shard guard is released before this
-    /// returns, so a caller can take the db lock next without inverting the
-    /// lock order `get_or_create_input` uses.
-    pub(super) fn document_input(&self, uri: &Url) -> Option<DocumentInput> {
-        self.document_inputs.get(uri).map(|entry| *entry)
+    /// All documents, to read with no lock. A pool job must get this
+    /// from the protocol thread before it starts.
+    pub(super) fn documents(&self) -> Arc<Documents> {
+        self.documents.read().clone()
     }
 
-    /// Get or create a `DocumentInput` for a given URI.
+    /// The `Document` for `uri`. The map lock is released before this
+    /// returns, so a caller can take the db lock next.
+    pub(super) fn document(&self, uri: &Url) -> Option<Document> {
+        self.documents.read().get(uri).copied()
+    }
+
+    /// Get or create a `Document` for a given URI.
     ///
-    /// Holds the dashmap entry guard across the salsa write so that concurrent
-    /// callers for the same URI cannot both observe a vacant entry and create
-    /// distinct inputs (which would orphan one in salsa storage and let stale
-    /// text leak through). Lock order: dashmap shard → `Session::db.lock()`.
+    /// The lookup and the insert are separate steps. No other call can run between
+    /// them, because only the protocol thread calls this and it has no `.await`.
+    /// Two threads here could create distinct inputs for one URI, which would
+    /// orphan one in salsa storage and let stale text leak through.
     ///
     /// Returns `None` when the session is not yet initialized; callers
     /// (notification handlers) should treat that as a no-op. `context` names
     /// the caller in the no-session warning.
-    pub(super) fn get_or_create_input(
+    pub(super) fn get_or_create_document(
         &self,
         uri: &Url,
         text: &str,
         version: i32,
         context: &'static str,
-    ) -> Option<DocumentInput> {
-        self.with_session(context, |s| match self.document_inputs.entry(uri.clone()) {
-            dashmap::Entry::Occupied(occ) => {
-                let input = *occ.get();
+    ) -> Option<Document> {
+        self.with_session(context, |s| match self.document(uri) {
+            Some(doc) => {
                 let mut db = s.db.lock();
-                input.set_text(&mut *db).to(text.to_string());
-                input.set_version(&mut *db).to(version);
-                input
+                doc.set_text(&mut *db).to(text.to_string());
+                doc.set_version(&mut *db).to(version);
+                doc
             }
-            dashmap::Entry::Vacant(vac) => {
-                let db = s.db.lock();
-                let input = DocumentInput::new(&*db, text.to_string(), version);
-                vac.insert(input);
-                input
+            None => {
+                let path = uri
+                    .to_file_path()
+                    .ok()
+                    .and_then(|path| SystemPathBuf::from_path_buf(path).ok());
+                let doc = Document::new(&*s.db.lock(), text.to_string(), version, path);
+                Arc::make_mut(&mut *self.documents.write()).insert(uri.clone(), doc);
+                doc
             }
         })
     }
@@ -248,6 +317,103 @@ mod tests {
             python_config,
         };
         (session, site_packages, tmp)
+    }
+
+    #[test]
+    fn open_buffers_skip_closed_and_unknown_documents() {
+        let root = crate::python::test_support::filesystem_root();
+        let mut db = HydraDatabase::new(&root);
+        let path = |name: &str| root.join(name);
+        let uri = |name: &str| Url::from_file_path(path(name).as_std_path()).unwrap();
+        let open = Document::new(&db, "a: 1\n".to_string(), 1, Some(path("open.yaml")));
+        let closed = Document::new(&db, "b: 2\n".to_string(), 1, Some(path("closed.yaml")));
+        let docs = Documents::from([(uri("open.yaml"), open), (uri("closed.yaml"), closed)]);
+        closed.close(&mut db);
+
+        let buffers = OpenBuffers::new(&docs, &db);
+
+        assert_eq!(buffers.open_document(&path("open.yaml")), Some(open));
+        assert_eq!(buffers.open_document(&path("closed.yaml")), None);
+        assert_eq!(buffers.open_document(&path("other.yaml")), None);
+    }
+
+    /// A client can encode a path in a URI that `Url::from_file_path` does not give,
+    /// such as `c%3A` from VS Code on Windows. The lookup goes by path, so it still
+    /// finds the document.
+    #[test]
+    fn open_buffers_find_a_document_whose_uri_has_another_encoding() {
+        let root = crate::python::test_support::filesystem_root();
+        let db = HydraDatabase::new(&root);
+        let path = root.join("db").join("new-db.yaml");
+        let rebuilt = Url::from_file_path(path.as_std_path()).unwrap();
+        let sent = Url::parse(&rebuilt.as_str().replace("new-db", "new%2Ddb")).unwrap();
+        assert_ne!(sent, rebuilt);
+        let from_uri = SystemPathBuf::from_path_buf(sent.to_file_path().unwrap()).unwrap();
+        assert_eq!(from_uri, path);
+        let doc = Document::new(&db, "a: 1\n".to_string(), 1, Some(from_uri));
+        let docs = Documents::from([(sent, doc)]);
+
+        assert_eq!(OpenBuffers::new(&docs, &db).open_document(&path), Some(doc));
+    }
+
+    #[test]
+    fn path_key_joins_the_windows_forms_of_one_path() {
+        let key = |path: &str| path_key(path, true);
+        assert_eq!(
+            key(r"c:\Users\me\conf\db\new.yaml"),
+            r"C:\Users\me\conf\db\new.yaml"
+        );
+        assert_eq!(
+            key(r"C:\Users\me\conf\db/new.yaml"),
+            r"C:\Users\me\conf\db\new.yaml"
+        );
+        assert_eq!(key(r"\\server\share\a.yaml"), r"\\server\share\a.yaml");
+        // Elsewhere a `\` is a file name character, and the case of a name counts.
+        assert_eq!(path_key(r"/c:/a\b.yaml", false), r"/c:/a\b.yaml");
+    }
+
+    /// The salsa write of an edit waits for every snapshot to drop. A job that holds
+    /// one must still be able to read an open document, or neither finishes.
+    #[test]
+    fn a_job_reads_open_documents_while_an_edit_waits_for_its_snapshot() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let mut db = HydraDatabase::new(&crate::python::test_support::filesystem_root());
+        let path = crate::python::test_support::filesystem_root().join("config.yaml");
+        let doc = Document::new(&db, "a: 1\n".to_string(), 1, Some(path.clone()));
+        let uri = Url::from_file_path(path.as_std_path()).unwrap();
+        // What `documents` gives a job, before the edit.
+        let docs = Arc::new(Documents::from([(uri, doc)]));
+        let snapshot = db.clone();
+        let (edit_started, wait_for_edit) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel::<&'static str>();
+
+        std::thread::scope(|scope| {
+            let edit_done = done.clone();
+            scope.spawn(move || {
+                edit_started.send(()).unwrap();
+                doc.set_text(&mut db).to("a: 2\n".to_string());
+                edit_done.send("edit").unwrap();
+            });
+            scope.spawn(move || {
+                wait_for_edit.recv().unwrap();
+                // Let the write start to wait for this snapshot.
+                std::thread::sleep(Duration::from_millis(300));
+                let open = OpenBuffers::new(&docs, &snapshot);
+                assert_eq!(open.open_document(&path), Some(doc));
+                drop(snapshot);
+                done.send("job").unwrap();
+            });
+
+            for _ in 0..2 {
+                if finished.recv_timeout(Duration::from_secs(8)).is_err() {
+                    // The threads cannot be joined: they wait for each other.
+                    eprintln!("deadlock: the edit and the job wait for each other");
+                    std::process::abort();
+                }
+            }
+        });
     }
 
     /// Syncing a created or deleted `.pth`, as `did_change_watched_files`

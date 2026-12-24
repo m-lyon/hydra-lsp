@@ -3,23 +3,47 @@
 
 use tower_lsp::lsp_types::*;
 
-use super::{create_diagnostic, validate_document};
+use super::{
+    DocumentContexts, create_diagnostic, document_file_contexts, validate_document_in_contexts,
+};
+use crate::compose::OpenDocuments;
+use crate::context::{FileContexts, load_project_file};
 use crate::database::HydraDatabase;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::InstantiateDefaults;
-use crate::yaml::document::DocumentInput;
+use crate::yaml::document::{Document, is_hydra_file};
 
-/// The diagnostics for `input`: what the rules find, or one YAML syntax error
-/// when the document does not parse.
+/// The diagnostics for a `Document`
 pub(crate) fn document_diagnostics(
     db: &HydraDatabase,
-    input: DocumentInput,
+    doc: Document,
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
+    open: &dyn OpenDocuments,
 ) -> Vec<Diagnostic> {
-    match validate_document(db, input, rule_levels, defaults, python_config) {
+    let contexts = doc.path(db).and_then(|_| {
+        // A project file that cannot be read is logged where it is parsed.
+        let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
+        document_file_contexts(db, python_config, open, project.as_ref(), doc)
+    });
+    let runnable = contexts.as_ref().is_some_and(FileContexts::is_runnable);
+    if !runnable && !is_hydra_file(db, doc) {
+        return Vec::new();
+    }
+    let document = contexts
+        .as_ref()
+        .map(|contexts| DocumentContexts { contexts, open });
+    let validated = validate_document_in_contexts(
+        db,
+        doc,
+        rule_levels,
+        defaults,
+        python_config,
+        document.as_ref(),
+    );
+    match validated {
         Ok(diagnostics) => diagnostics,
         Err(e) => rule_levels.apply(vec![yaml_syntax_error_diagnostic(&e)]),
     }

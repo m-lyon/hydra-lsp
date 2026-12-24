@@ -22,7 +22,7 @@ fn parameter_markers(params: &[&ParameterInfo]) -> (Option<usize>, Option<usize>
 }
 
 /// Render a parameter list with the `/` and `*` markers in place.
-pub fn render_params(
+pub(crate) fn render_params(
     params: &[&ParameterInfo],
     format_param: impl Fn(&ParameterInfo) -> String,
 ) -> Vec<String> {
@@ -39,6 +39,19 @@ pub fn render_params(
         }
     }
     result
+}
+
+/// Render the parameter list of `sig` on one line, such as `(a, b=..., *, c)`, without
+/// the implicit first parameter `implicit_param` (`self` or `cls`). Defaults are shown
+/// as `...`.
+pub fn format_params_brief(sig: &FunctionSignature, implicit_param: Option<&str>) -> String {
+    let filtered: Vec<&ParameterInfo> = sig
+        .parameters
+        .iter()
+        .filter(|p| Some(p.name.as_str()) != implicit_param)
+        .collect();
+    let params = render_params(&filtered, |p| p.label(DefaultStyle::Ellipsis));
+    format!("({})", params.join(", "))
 }
 
 /// Render a parameter list for hover, with the `/` and `*` markers in place.

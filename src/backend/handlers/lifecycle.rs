@@ -1,7 +1,9 @@
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
-use super::watched_files::WATCHED_PY_GLOB;
+use super::watched_files::{
+    WATCHED_PY_GLOB, WATCHED_YAML_GLOB, ancestor_project_file_glob, watched_project_file_glob,
+};
 use crate::backend::HydraLspBackend;
 use crate::backend::capabilities::{ClientFeatures, server_capabilities};
 
@@ -53,11 +55,21 @@ impl HydraLspBackend {
         if self.negotiated().watched_files {
             // Workspace folders: the client matches this string glob against
             // them, covering first-party sources and any in-workspace `.venv`.
-            let mut watchers = vec![FileSystemWatcher {
-                glob_pattern: GlobPattern::String(WATCHED_PY_GLOB.to_string()),
-                // `None` = watch for create, change, and delete.
-                kind: None,
-            }];
+            let mut watchers = vec![
+                FileSystemWatcher {
+                    glob_pattern: GlobPattern::String(WATCHED_PY_GLOB.to_string()),
+                    // `None` = watch for create, change, and delete.
+                    kind: None,
+                },
+                FileSystemWatcher {
+                    glob_pattern: GlobPattern::String(watched_project_file_glob()),
+                    kind: None,
+                },
+                FileSystemWatcher {
+                    glob_pattern: GlobPattern::String(WATCHED_YAML_GLOB.to_string()),
+                    kind: None,
+                },
+            ];
 
             // Out-of-workspace Python search paths (external site-packages,
             // editable `.pth` targets) live outside the workspace folders, so the
@@ -72,6 +84,17 @@ impl HydraLspBackend {
             // directories; both are accepted limitations. Do NOT re-canonicalize
             // roots here, or watched paths would diverge from interned keys.
             if self.client_features().relative_patterns {
+                for ancestor in self.workspace_ancestors() {
+                    if let Ok(base_uri) = Url::from_directory_path(&ancestor) {
+                        watchers.push(FileSystemWatcher {
+                            glob_pattern: GlobPattern::Relative(RelativePattern {
+                                base_uri: OneOf::Right(base_uri),
+                                pattern: ancestor_project_file_glob(),
+                            }),
+                            kind: None,
+                        });
+                    }
+                }
                 for root in self.out_of_workspace_search_roots() {
                     if let Ok(base_uri) = Url::from_directory_path(&root) {
                         watchers.push(FileSystemWatcher {
