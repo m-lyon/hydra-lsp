@@ -672,6 +672,17 @@ impl Builder<'_> {
             .iter()
             .filter_map(|entry| self.item(entry, id, &file.path, &group_path, &package))
             .collect();
+        let second_self = entries
+            .iter()
+            .filter(|entry| matches!(entry.kind, DefaultKind::SelfConfig))
+            .nth(1);
+        if let Some(entry) = second_self {
+            let cause = Cause::Entry {
+                path: file.path.clone(),
+                range: entry.range,
+            };
+            self.error(cause, ComposeErrorKind::DuplicateSelf);
+        }
         let has_self = items.iter().any(|item| matches!(item, Item::SelfConfig));
         let has_default = items.iter().any(|item| matches!(item, Item::Default(..)));
         // As Hydra does, a list of `override` entries only gets no `_self_`.

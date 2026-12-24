@@ -565,6 +565,33 @@ mod tests {
         }
     }
 
+    /// OmegaConf merges an override into the target of the interpolation only when the
+    /// mapping of the override is above the interpolation.
+    #[test]
+    fn an_override_merged_onto_a_nested_interpolation_is_only_partly_known() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "x: {c: 0, d: 1}\na: {b: \"${x}\"}\n");
+
+        for merge in ["++a={b: {c: 1}}", "+a={b: {c: 1}}", "a={b: {c: 1}}"] {
+            let partial = composed(&fixture, "config", &[merge, "a.b.d=2"]);
+            assert_eq!(partial.errors, [], "{merge}");
+            assert!(!partial.complete, "{merge}");
+        }
+
+        let rejected: [&[&str]; 5] = [
+            &["a.b.d=2"],
+            &["++a.b.c=1", "a.b.d=2"],
+            &["++a.b={c: 1}", "a.b.d=2"],
+            &["++a={b: 5}", "a.b.d=2"],
+            &["++a={n: {c: 1}}", "a.n.d=2"],
+        ];
+        for overrides in rejected {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.complete, "{overrides:?}");
+        }
+    }
+
     #[test]
     fn a_delete_through_an_interpolation_is_only_partly_known() {
         let fixture = Fixture::new();
@@ -1253,6 +1280,152 @@ mod tests {
                 "Hydra rejects the override `~db.user`: Could not delete `db.user`: the config has no such key",
             ]
         );
+    }
+
+    #[test]
+    fn reports_a_delete_that_names_another_value() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\nquoted: \"3\"\nint: 3\noctal: 010\nfloat: 1e3\nyes: yes\n\"on\": on\nempty: \"\"\n",
+        );
+
+        for (text, written, value) in [
+            ("~name=other", "other", "app"),
+            ("~name='null'", "'null'", "app"),
+            ("~name=", "''", "app"),
+            ("~int=4", "4", "3"),
+            ("~int='3'", "'3'", "3"),
+            ("~int=3.5", "3.5", "3"),
+            ("~quoted=3", "3", "'3'"),
+            ("~octal=10", "10", "8"),
+            ("~float=1001", "1001", "1e3"),
+            ("~on=yes", "yes", "true"),
+            ("~on=false", "false", "true"),
+            ("~empty=x", "x", "''"),
+        ] {
+            let key = text[1..].split('=').next().unwrap();
+            assert_eq!(
+                errors(&fixture, "config", &[text]),
+                [format!(
+                    "Hydra rejects the override `{text}`: Could not delete `{key}={written}`: the value of this key is `{value}`. To delete the key, use `~{key}`"
+                )]
+            );
+        }
+        assert_eq!(
+            errors(&fixture, "config", &["~name=other", "name=x"]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_delete_that_names_the_same_value_deletes_the_key() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\nquoted: \"3\"\nint: 3\none: 1\noctal: 010\nfloat: 1e3\n\"on\": on\nempty: \"\"\n",
+        );
+
+        for text in [
+            "~name",
+            "~name=app",
+            "~name='app'",
+            "~name=null",
+            "~quoted='3'",
+            "~int=3",
+            "~int=3.0",
+            "~one=true",
+            "~octal=8",
+            "~float=1000",
+            "~on=true",
+            "~on=1",
+            "~empty=",
+            "~empty=''",
+        ] {
+            let composition = composed(&fixture, "config", &[text]);
+            let key = text[1..].split('=').next().unwrap();
+            assert_eq!(composition.errors, [], "{text}");
+            assert_eq!(composition.get_path(&[key]), None, "{text}");
+        }
+    }
+
+    /// Hydra rejects some of these. hydrust does not compare the values.
+    #[test]
+    fn a_delete_with_a_value_that_is_not_compared_is_not_reported() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\ninterpolated: ${name}\npartial: pre-${name}\nlist: [1, 2]\nmapping: {c: 0}\ncomma: a,b\nbackslash: 'a\\b'\nnot_a_number: .nan\n",
+        );
+
+        for text in [
+            "~interpolated=app",
+            "~interpolated=other",
+            "~partial=pre-app",
+            "~name=${interpolated}",
+            "~name=str(app)",
+            "~name=[app]",
+            "~name=app,other",
+            "~list=[1,2]",
+            "~list=[1]",
+            "~mapping={c: 0}",
+            "~mapping=1",
+            "~comma=a\\,b",
+            "~backslash=a\\\\b",
+            "~backslash='a\\b'",
+            "~not_a_number=nan",
+        ] {
+            assert_eq!(errors(&fixture, "config", &[text]), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn reports_a_second_self_entry() {
+        let fixture = Fixture::new();
+        fixture.write("conf/db/mysql.yaml", "port: 1\n");
+        fixture.write(
+            "conf/twice.yaml",
+            "defaults:\n  - _self_\n  - db: mysql\n  - _self_\nname: app\n",
+        );
+        fixture.write(
+            "conf/three_times.yaml",
+            "defaults: [_self_, _self_, _self_]\n",
+        );
+        fixture.write(
+            "conf/nested.yaml",
+            "defaults:\n  - cache: twice\n  - _self_\n",
+        );
+        fixture.write(
+            "conf/cache/twice.yaml",
+            "defaults:\n  - _self_\n  - _self_\nttl: 1\n",
+        );
+        fixture.write(
+            "conf/once_each.yaml",
+            "defaults:\n  - _self_\n  - cache: once\n",
+        );
+        fixture.write("conf/cache/once.yaml", "defaults:\n  - _self_\nttl: 1\n");
+
+        for (primary, path, second_self) in [
+            ("twice", "conf/twice.yaml", range(3, 4, 10)),
+            ("three_times", "conf/three_times.yaml", range(0, 19, 25)),
+            ("nested", "conf/cache/twice.yaml", range(2, 4, 10)),
+        ] {
+            assert_eq!(
+                errors(&fixture, primary, &[]),
+                [
+                    "Hydra rejects this runtime context: The defaults list has more than one `_self_` entry. Keep only one"
+                ],
+                "{primary}"
+            );
+            assert_eq!(
+                composed(&fixture, primary, &[]).errors[0].cause,
+                Cause::Entry {
+                    path: fixture.path(path),
+                    range: second_self,
+                }
+            );
+        }
+        assert_eq!(errors(&fixture, "once_each", &[]), [""; 0]);
     }
 
     #[test]

@@ -9,10 +9,12 @@ use super::order::{is_hydra_key, merge_order};
 use super::search_path::ResolvedSearchPath;
 use super::source::{ConfigDocument, EditorOpen, OpenDocuments, path_key, same_path};
 use super::tree::{ComposedEntry, ComposedKind, ComposedNode, ConfigId, Source};
-use super::value::{parse_value, sweep_function};
+use super::value::{
+    as_override_value, equal_in_python, parse_value, split_top_level, sweep_function,
+};
 use crate::context::{Context, Override, OverrideKind};
 use crate::python::environment::PythonConfig;
-use crate::yaml::{DEFAULTS_KEY, TARGET_KEY};
+use crate::yaml::{ConfigScalar, DEFAULTS_KEY, TARGET_KEY};
 
 /// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
 /// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
@@ -105,6 +107,12 @@ pub enum ComposeErrorKind {
     DeleteKeyNotFound {
         key: String,
     },
+    DeleteOtherValue {
+        key: String,
+        written: String,
+        value: String,
+    },
+    DuplicateSelf,
 }
 
 impl ComposeError {
@@ -217,6 +225,16 @@ impl ComposeError {
             }
             DeleteKeyNotFound { key } => {
                 format!("Could not delete `{key}`: the config has no such key")
+            }
+            DeleteOtherValue {
+                key,
+                written,
+                value,
+            } => format!(
+                "Could not delete `{key}={written}`: the value of this key is `{value}`. To delete the key, use `~{key}`"
+            ),
+            DuplicateSelf => {
+                "The defaults list has more than one `_self_` entry. Keep only one".to_string()
             }
         };
         match written {
@@ -502,7 +520,7 @@ fn compose_on(
     let mut errors = merged.errors;
     for index in merged.config_overrides {
         let item = &context.overrides[index];
-        let Some(kind) = apply_override(&mut root, item, index) else {
+        let Some(kind) = apply_override(&mut root, item, index, &mut merged.complete) else {
             continue;
         };
         // Hydra deletes the key from the target of the interpolation.
@@ -529,11 +547,13 @@ fn compose_on(
 }
 
 /// Apply the `key=value` override `item` to `root`, as Hydra does. The value is set also
-/// when Hydra rejects the override; the reason is returned.
+/// when Hydra rejects the override; the reason is returned. `complete` becomes `false`
+/// if the result is only partly known.
 fn apply_override(
     root: &mut ComposedNode,
     item: &Override,
     index: usize,
+    complete: &mut bool,
 ) -> Option<ComposeErrorKind> {
     let key = item.key.clone();
     if is_hydra_key(&key) || key.contains(['[', ']', '/']) {
@@ -551,8 +571,17 @@ fn apply_override(
     let has_key = existing.is_some();
 
     if item.kind == OverrideKind::Delete {
-        if !exists {
+        let Some(existing) = existing.filter(|_| exists) else {
             return Some(ComposeErrorKind::DeleteKeyNotFound { key });
+        };
+        if let Some(text) = &item.value
+            && let Some((written, value)) = different_values(text, existing)
+        {
+            return Some(ComposeErrorKind::DeleteOtherValue {
+                key,
+                written,
+                value,
+            });
         }
         if let Some(parent) = select_mut(root, parents) {
             match &mut parent.kind {
@@ -580,8 +609,28 @@ fn apply_override(
         OverrideKind::Add if exists && !is_container => Some(ComposeErrorKind::KeyExists { key }),
         _ => None,
     };
-    set(root, &path, value, source);
+    *complete &= set(root, &path, value, source);
     rejected
+}
+
+/// The value of a `~key=value` override and the value of the key, when Hydra finds that
+/// they differ. `None` also when hydrust cannot compare them.
+fn different_values(text: &str, existing: &ComposedNode) -> Option<(String, String)> {
+    let is_sweep = split_top_level(text, ',').len() > 1;
+    if is_sweep {
+        return None;
+    }
+    let written = parse_value(text, existing.source);
+    let (written, existing) = (written.scalar()?, existing.scalar()?);
+    let is_null = written.config_value() == ConfigScalar::Null;
+    // `parse_value` does not resolve every escape.
+    let is_unresolved = [written, existing]
+        .iter()
+        .any(|scalar| scalar.text.contains("${") || scalar.text.contains('\\'));
+    if is_null || is_unresolved || equal_in_python(written, existing)? {
+        return None;
+    }
+    Some((as_override_value(written), as_override_value(existing)))
 }
 
 /// The node at `path`, through mapping keys and list indexes.
@@ -612,10 +661,13 @@ fn select_mut<'a>(root: &'a mut ComposedNode, path: &[&str]) -> Option<&'a mut C
 /// Set the node at `path` to `value`, as `OmegaConf.update(merge=True)` does: a mapping
 /// merges into a mapping, any other value replaces what is there, and a parent that is
 /// not a container becomes a mapping.
-fn set(root: &mut ComposedNode, path: &[&str], value: ComposedNode, source: Source) {
+///
+/// Return `false` if the result is only partly known, as [`ComposedNode::merge`] does.
+fn set(root: &mut ComposedNode, path: &[&str], value: ComposedNode, source: Source) -> bool {
     let Some((key, rest)) = path.split_first() else {
-        root.merge(value);
-        return;
+        // `update` replaces an interpolation at `path` itself.
+        let replaces = root.mapping().is_none();
+        return root.merge(value) || replaces;
     };
     if let ComposedKind::Sequence(items) = &mut root.kind {
         if let Some(item) = key
@@ -623,9 +675,9 @@ fn set(root: &mut ComposedNode, path: &[&str], value: ComposedNode, source: Sour
             .ok()
             .and_then(|index| items.get_mut(index))
         {
-            set(item, rest, value, source);
+            return set(item, rest, value, source);
         }
-        return;
+        return true;
     }
     if root.mapping().is_none() {
         *root = ComposedNode::empty_mapping(source);
@@ -641,10 +693,9 @@ fn set(root: &mut ComposedNode, path: &[&str], value: ComposedNode, source: Sour
         let entry = mapping.entries.last_mut().expect("the new entry");
         if rest.is_empty() {
             entry.value = value;
-        } else {
-            set(&mut entry.value, rest, value, source);
+            return true;
         }
-        return;
+        return set(&mut entry.value, rest, value, source);
     }
     let entry = mapping.entry_mut(key).expect("the entry");
     if rest.is_empty() {
@@ -652,10 +703,8 @@ fn set(root: &mut ComposedNode, path: &[&str], value: ComposedNode, source: Sour
         if !both_mappings {
             entry.key_source = source;
         }
-        entry.value.merge(value);
-    } else {
-        set(&mut entry.value, rest, value, source);
     }
+    set(&mut entry.value, rest, value, source)
 }
 
 #[cfg(test)]
@@ -665,7 +714,6 @@ pub(crate) mod test_support {
     use crate::compose::{ConfigSearchPath, SearchPathRoot, VersionBase};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
-    use crate::yaml::ConfigScalar;
 
     pub(crate) fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
         let db = test_db();

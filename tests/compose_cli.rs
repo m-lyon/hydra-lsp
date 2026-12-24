@@ -99,6 +99,10 @@ fn test_check_call_reports_a_launch_that_hydra_rejects() {
             vec!["nme=other"],
             "Hydra rejects the override `nme=other`: Could not override `nme`: the config has no such key. To add the key, use `+nme=other`",
         ),
+        (
+            vec!["~name=other"],
+            "Hydra rejects the override `~name=other`: Could not delete `name=other`: the value of this key is `app`. To delete the key, use `~name`",
+        ),
     ] {
         let result = call_in(dir.path(), &overrides);
 
@@ -124,6 +128,9 @@ fn test_check_call_is_silent_for_a_launch_that_hydra_accepts() {
         vec!["~db", "++db.port=1"],
         vec!["++db={port: 1}", "++name=x"],
         vec!["name=null"],
+        vec!["~name=app"],
+        vec!["++name=a\\,b", "~name=a\\,b"],
+        vec!["++name=a\\,b", "~name='a,b'"],
         vec!["hydra.run.dir=out", "hydra/launcher=joblib"],
     ] {
         let result = call_in(dir.path(), &overrides);
@@ -131,6 +138,56 @@ fn test_check_call_is_silent_for_a_launch_that_hydra_accepts() {
         assert_eq!(result.code, 0, "got: {}", result.stderr);
         assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
     }
+}
+
+#[test]
+fn test_an_override_below_a_merged_interpolation_is_not_reported() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "x: {c: 0, d: 1}\na: {b: \"${x}\"}\n",
+    );
+
+    let merged = call_in(dir.path(), &["++a={b: {c: 1}}", "a.b.d=2"]);
+    assert_eq!(merged.code, 0, "got: {}", merged.stderr);
+    assert_eq!(merged.lines(), Vec::<&str>::new());
+
+    for overrides in [vec!["a.b.d=2"], vec!["++a.b.c=1", "a.b.d=2"]] {
+        let result = call_in(dir.path(), &overrides);
+        assert_eq!(
+            result.lines(),
+            [
+                "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `a.b.d=2`: Could not override `a.b.d`: the config has no such key. To add the key, use `+a.b.d=2`"
+            ],
+            "{overrides:?}"
+        );
+    }
+}
+
+#[test]
+fn test_a_second_self_entry_is_reported_once_at_the_entry() {
+    let dir = workspace();
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - db@first: twice\n  - db@second: twice\n  - _self_\n",
+    );
+    write(
+        dir.path(),
+        "conf/db/twice.yaml",
+        "defaults:\n  - _self_\n  - _self_\nport: 1\n",
+    );
+
+    let result = call_in(dir.path(), &[]);
+
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    assert_eq!(
+        result.lines(),
+        [
+            "conf/db/twice.yaml:3:5: error: [invalid-runtime-context] Hydra rejects this runtime context: The defaults list has more than one `_self_` entry. Keep only one"
+        ]
+    );
 }
 
 #[test]

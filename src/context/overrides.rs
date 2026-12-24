@@ -245,6 +245,7 @@ mod tests {
             "dims=[1,2]",
             "name='a,b'",
             r"msg='it\'s, ok'",
+            r"name=a\,b",
             "opt={a:1,b:2}",
             "db=mysql",
         ] {
