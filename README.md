@@ -180,9 +180,7 @@ A **fragment** is a config that other configs source and that never runs alone, 
 # hydrust: fragment
 ```
 
-A file in a config directory of the project file is also a fragment, without the mark, when no block gives it a runtime context.
-
-A fragment is incomplete on its own, so `missing-argument` is not reported when it is checked alone. The other rules still apply. In a runtime context that loads the fragment, an argument that is still missing is reported as usual, on the `_target_`.
+Files in a config directory listed in `config-dir` are treated as fragments automatically if no `config-name` matches them.
 
 The mark takes precedence over the project file: a marked file gets no runtime context of its own from it. If a `config-name` names the file without a wildcard, the two disagree, and the mark gets a `conflicting-fragment` warning. A file cannot have both a `run` and a `fragment` directive: the second one is an error.
 
