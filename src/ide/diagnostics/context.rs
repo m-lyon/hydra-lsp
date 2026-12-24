@@ -3,9 +3,7 @@
 use std::collections::HashSet;
 
 use ruff_db::system::SystemPath;
-use tower_lsp::lsp_types::{
-    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, Url,
-};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticRelatedInformation, Location, Range, Url};
 
 use super::composed::Place;
 use super::diagnostic_in;
@@ -59,17 +57,19 @@ pub(super) fn context_diagnostics(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
-    let rule = DiagnosticRule::InvalidHydraParameter;
-    if !suppressions.contains(&rule) {
-        diagnostics.extend(document.contexts.errors.iter().map(|error| {
-            diagnostic_in(
-                error.range,
-                DiagnosticSeverity::ERROR,
-                Some(rule),
-                error.message.clone(),
-            )
-        }));
-    }
+    let errors = document.contexts.errors.iter();
+    diagnostics.extend(
+        errors
+            .filter(|error| !suppressions.contains(&error.rule))
+            .map(|error| {
+                diagnostic_in(
+                    error.range,
+                    error.rule.default_severity(),
+                    Some(error.rule),
+                    error.message.clone(),
+                )
+            }),
+    );
 
     let Some(path) = doc.path(db) else {
         return diagnostics;

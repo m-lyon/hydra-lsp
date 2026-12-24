@@ -28,6 +28,7 @@ use crate::compose::{
     searchpath_override,
 };
 use crate::python::environment::PythonConfig;
+use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;
 
 pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
@@ -130,9 +131,11 @@ pub enum FileStatus {
     Unknown,
 }
 
-/// A `run` directive that gives no context, or a directive that conflicts with one above it.
+/// A `run` directive that gives no context, or a directive that conflicts with another one or
+/// with the project file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectiveError {
+    pub rule: DiagnosticRule,
     /// The range of the directive.
     pub range: Range,
     pub message: String,
@@ -194,6 +197,7 @@ pub fn file_contexts(
     directives: &ContextDirectives,
 ) -> FileContexts {
     let conflict = |range: Range| DirectiveError {
+        rule: DiagnosticRule::InvalidHydraParameter,
         range,
         message: "A file cannot have both a 'run' and a 'fragment' directive".to_string(),
     };
@@ -206,12 +210,21 @@ pub fn file_contexts(
     if let Some(fragment) = directives.fragment
         && !run_is_first(fragment)
     {
+        let named = project
+            .filter(|project| project.names(db, python, path))
+            .map(|project| DirectiveError {
+                rule: DiagnosticRule::ConflictingFragment,
+                range: fragment,
+                message: format!(
+                    "A `config-name` in {} names this file, but the 'fragment' directive keeps it from running",
+                    project.path.file_name().unwrap_or("the project file")
+                ),
+            });
         return FileContexts {
             status: FileStatus::Fragment,
-            errors: directives
-                .runs
-                .iter()
-                .map(|run| conflict(run.range))
+            errors: named
+                .into_iter()
+                .chain(directives.runs.iter().map(|run| conflict(run.range)))
                 .collect(),
             ..FileContexts::unknown()
         };
@@ -242,6 +255,7 @@ pub fn file_contexts(
                 }
             }
             Err(message) => found.errors.push(DirectiveError {
+                rule: DiagnosticRule::InvalidHydraParameter,
                 range: directive.range,
                 message,
             }),

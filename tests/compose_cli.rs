@@ -663,6 +663,69 @@ fn test_a_marked_fragment_is_checked_in_the_launch_that_loads_it() {
 }
 
 #[test]
+fn test_a_fragment_that_the_project_file_names_gets_a_warning() {
+    let dir = model_workspace();
+    let warning = "conf/db/base.yaml:1:12: warning: [conflicting-fragment] A `config-name` in hydrust.toml names this file, but the 'fragment' directive keeps it from running";
+    let mark = "# hydrust: fragment\na: 1\n";
+    let ignored = "# hydrust: fragment, ignore[conflicting-fragment]\na: 1\n";
+    write(
+        dir.path(),
+        "app.py",
+        "import hydra\n\n@hydra.main(config_path='conf/db', config_name='base')\ndef main(cfg): ...\n",
+    );
+    for (keys, content, expected) in [
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"base\"",
+            mark,
+            vec![warning],
+        ),
+        (
+            "config-path = \"conf\"\nconfig-name = [\"*\", \"db/base\"]",
+            mark,
+            vec![warning],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"base\"",
+            ignored,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"*\"",
+            mark,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"b*\"",
+            mark,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"mysql\"",
+            mark,
+            vec![],
+        ),
+        (
+            "config-path = \"conf/db\"\nconfig-name = \"base\"\nexclude = \"conf/db/base.yaml\"",
+            mark,
+            vec![],
+        ),
+        ("main = \"app:main\"", mark, vec![]),
+    ] {
+        write(
+            dir.path(),
+            "hydrust.toml",
+            &format!("[[context]]\n{keys}\n"),
+        );
+        write(dir.path(), "conf/db/base.yaml", content);
+
+        let result = check_in(dir.path(), &["conf/db/base.yaml"]);
+
+        assert_eq!(result.code, 0, "{keys}: {}", result.stderr);
+        assert_eq!(result.lines(), expected, "{keys}");
+    }
+}
+
+#[test]
 fn test_run_and_fragment_in_one_file_conflict() {
     let dir = model_workspace();
     write(
