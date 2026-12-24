@@ -330,6 +330,15 @@ impl Composition {
         self.loads(path) || self.read.binary_search(&key).is_ok()
     }
 
+    /// The [`path_key`] of each file that the launch [reads](Self::reads).
+    pub(crate) fn read_keys(&self) -> impl Iterator<Item = String> + '_ {
+        let loaded = self
+            .configs
+            .iter()
+            .map(|config| path_key(config.path.as_str(), cfg!(windows)));
+        loaded.chain(self.read.iter().cloned())
+    }
+
     /// Whether the launch loads the file `path`.
     pub fn loads(&self, path: &SystemPath) -> bool {
         self.configs_at(path).next().is_some()

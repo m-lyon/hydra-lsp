@@ -461,3 +461,83 @@ async fn test_a_fragment_is_refreshed_when_no_launch_loads_it_any_more() {
     .await;
     wait_for_fragment(&mut ctx, &alone).await;
 }
+
+/// The files that are published until the server sends nothing for a second.
+async fn published_until_quiet(ctx: &mut TestContext) -> Vec<Url> {
+    let mut published = Vec::new();
+    while let Ok(params) = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.recv::<PublishDiagnosticsParams>(),
+    )
+    .await
+    {
+        published.push(params.uri);
+    }
+    published
+}
+
+#[tokio::test]
+async fn test_an_edit_refreshes_only_the_documents_of_its_launches() {
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.initialize().await;
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+        .await;
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+        .await;
+    ctx.open_document("conf/other.yaml", MODEL_FRAGMENT.to_string())
+        .await;
+    ctx.open_document("conf/unrelated.yaml", "a: 1\n".to_string())
+        .await;
+    published_until_quiet(&mut ctx).await;
+
+    change(&mut ctx, "conf/unrelated.yaml", 2, "a: 2\n").await;
+    let unrelated = ctx.doc_uri("conf/unrelated.yaml");
+    assert_eq!(published_until_quiet(&mut ctx).await, [unrelated]);
+
+    let postgres = MODEL_PRIMARY.replace("mysql", "postgres");
+    let primary = ctx.doc_uri("conf/config.yaml");
+    let fragment = ctx.doc_uri("conf/db/mysql.yaml");
+    change(&mut ctx, "conf/config.yaml", 2, &postgres).await;
+    assert_eq!(
+        published_until_quiet(&mut ctx).await,
+        [primary.clone(), fragment]
+    );
+
+    change(
+        &mut ctx,
+        "conf/config.yaml",
+        3,
+        &format!("{postgres}# end\n"),
+    )
+    .await;
+    assert_eq!(published_until_quiet(&mut ctx).await, [primary]);
+}
+
+/// A fragment can declare the launch that loads another fragment. Without the directive
+/// no open document gives that launch.
+#[tokio::test]
+async fn test_a_fragment_is_refreshed_when_another_fragment_drops_the_launch() {
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    let primary = format!("{MODEL_PRIMARY}extra: 1\n")
+        .lines()
+        .filter(|line| !line.starts_with("# hydrust"))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .replace("defaults:\n", "defaults:\n  - side\n");
+    write(ctx.workspace.path(), "conf/config.yaml", &primary);
+    ctx.initialize().await;
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+        .await;
+    let alone = described(&next_publish(&mut ctx).await.diagnostics);
+    let launched = [format!("2: {UNKNOWN_SIZE}")];
+    assert_ne!(alone, launched);
+
+    let side = "# hydrust: run[-cp . -cn config]\nside: 1\n";
+    ctx.open_document("conf/side.yaml", side.to_string()).await;
+    wait_for_fragment(&mut ctx, &launched).await;
+
+    change(&mut ctx, "conf/side.yaml", 2, "side: 1\n").await;
+    wait_for_fragment(&mut ctx, &alone).await;
+}

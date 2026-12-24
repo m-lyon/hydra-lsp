@@ -10,10 +10,10 @@ use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
 use crate::context::load_project_file;
 use crate::database::HydraDatabase;
-use crate::ide::diagnostics::EditorLaunches;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
 };
+use crate::ide::diagnostics::{EditorLaunches, document_key};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::is_yaml_path;
@@ -109,9 +109,10 @@ impl HydraLspBackend {
         };
         let docs = self.documents();
         let related_information = self.client_features().related_information;
+        let launch_files = self.launch_files.clone();
         move |db| {
             let open = open_set(&docs, db);
-            document_diagnostics(
+            let diagnostics = document_diagnostics(
                 db,
                 doc,
                 &rule_levels,
@@ -119,7 +120,18 @@ impl HydraLspBackend {
                 python_config,
                 &open,
                 related_information,
-            )
+            );
+            let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
+            let editor = EditorLaunches {
+                open: &open,
+                project: project.as_ref(),
+                defaults,
+                rule_levels: &rule_levels,
+                related_information,
+            };
+            let files = editor.launch_files(db, python_config, doc);
+            launch_files.insert(doc, files);
+            diagnostics
         }
     }
 
@@ -243,6 +255,7 @@ impl HydraLspBackend {
             (settings.rule_levels.clone(), settings.instantiate_defaults)
         };
         let docs = self.documents();
+        let launch_files = self.launch_files.clone();
         move |db| {
             let open = open_set(&docs, db);
             let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
@@ -253,9 +266,16 @@ impl HydraLspBackend {
                 rule_levels: &rule_levels,
                 related_information: false,
             };
+            let dependents = editor.dependents(db, python_config, &path);
+            let changed_key = document_key(&path);
+            let depended_before = |doc: &Document| {
+                launch_files
+                    .get(doc)
+                    .is_some_and(|files| files.contains(&changed_key))
+            };
             docs.iter()
                 .filter(|(uri, doc)| **uri != changed && !doc.text(db).is_empty())
-                .filter(|(_, doc)| editor.depends_on(db, python_config, **doc, &path))
+                .filter(|(_, doc)| dependents.contains(doc) || depended_before(doc))
                 .map(|(uri, _)| uri.clone())
                 .collect()
         }

@@ -11,7 +11,7 @@ use super::composed::Place;
 use super::diagnostic_in;
 use super::launch::{LaunchCheck, check_launch, label_disagreements, rule_of};
 use super::unresolved_default::unresolved_defaults;
-use crate::compose::{OpenDocuments, OpenSet, compose, same_path};
+use crate::compose::{OpenDocuments, OpenSet, compose, path_key, same_path};
 use crate::context::{
     Context, ContextOrigin, FileContexts, ProjectFile, WildcardOptions, file_contexts,
 };
@@ -115,6 +115,10 @@ pub(super) fn context_diagnostics(
         }
     }
     diagnostics
+}
+
+pub(crate) fn document_key(path: &SystemPath) -> String {
+    path_key(path.as_str(), cfg!(windows))
 }
 
 /// What the known launches that load a document give it.
@@ -233,25 +237,93 @@ impl EditorLaunches<'_> {
         launches
     }
 
-    /// Whether the diagnostics of `doc` can change when the file `path` changes, or is
-    /// opened or closed. True for each document with no context of its own: `path` can be
-    /// what loaded it before the change.
-    pub fn depends_on(
+    /// The [`path_key`] of each file that the launches shown in `doc` depend on: the files
+    /// they read, and the open documents that declare them.
+    pub fn launch_files(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         doc: Document,
-        path: &SystemPath,
-    ) -> bool {
-        let Some(own) = self.runnable_contexts(db, python, doc) else {
-            return doc.path(db).is_some();
+    ) -> HashSet<String> {
+        let Some(path) = doc.path(db) else {
+            return HashSet::new();
         };
-        own.contexts
-            .iter()
-            .any(|context| compose(db, python, context).reads(path))
+        if let Some(own) = self.runnable_contexts(db, python, doc) {
+            return own
+                .contexts
+                .iter()
+                .flat_map(|context| compose(db, python, context).read_keys().collect::<Vec<_>>())
+                .collect();
+        }
+        let mut files = HashSet::new();
+        for other in self.open.documents().filter(|other| *other != doc) {
+            let Some(contexts) = self.runnable_contexts(db, python, other) else {
+                continue;
+            };
+            for context in &contexts.contexts {
+                let composition = compose(db, python, context);
+                if composition.loads(path) {
+                    files.extend(composition.read_keys());
+                    files.extend(other.path(db).map(document_key));
+                }
+            }
+        }
+        files
+    }
+
+    /// The open documents whose diagnostics can depend on the file `path` as the launches
+    /// are now. What a launch read before a change is in [`Self::launch_files`].
+    pub fn dependents(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        path: &SystemPath,
+    ) -> HashSet<Document> {
+        let mut dependents = HashSet::new();
+        let mut without_context = Vec::new();
+        let mut affected_launches = Vec::new();
+        for doc in self.open.documents() {
+            let Some(contexts) = self.contexts(db, python, doc) else {
+                continue;
+            };
+            // The files that the error of a directive depends on are not known.
+            if !contexts.errors.is_empty() {
+                dependents.insert(doc);
+            }
+            if !contexts.is_runnable() {
+                without_context.push(doc);
+                continue;
+            }
+            let declared_here = doc.path(db).is_some_and(|own| same_path(own, path));
+            for context in &contexts.contexts {
+                let composition = compose(db, python, context);
+                let reads = composition.reads(path);
+                if reads {
+                    dependents.insert(doc);
+                }
+                if reads || declared_here {
+                    affected_launches.push(composition);
+                }
+            }
+        }
+        dependents.extend(without_context.into_iter().filter(|doc| {
+            doc.path(db)
+                .is_some_and(|path| affected_launches.iter().any(|launch| launch.loads(path)))
+        }));
+        dependents
     }
 
     fn runnable_contexts(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+    ) -> Option<FileContexts> {
+        self.contexts(db, python, doc)
+            .filter(FileContexts::is_runnable)
+    }
+
+    fn contexts(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
@@ -265,7 +337,6 @@ impl EditorLaunches<'_> {
             WildcardOptions::Skip,
             doc,
         )
-        .filter(FileContexts::is_runnable)
     }
 
     /// Whether the file `path` is open and has no context of its own, so it shows the

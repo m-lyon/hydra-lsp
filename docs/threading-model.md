@@ -83,7 +83,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
-| `refresh_dependents` | snapshot → **worker pool**: find the open documents that can depend on the config; then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
+| `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
 `cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document` and `refresh_dependents` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
@@ -260,7 +260,7 @@ The outbox helps a little: logging is a plain call, so the only `.await` in `did
 
 **Cold pushes can fill every handler slot.** For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
 
-**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, a change on disk pushes for every open document. Opening, closing or editing a config pushes for the open documents whose runtime contexts read it, and for every open document with no runtime context of its own, because the config can be what loaded it before the change. A worker-pool job finds them.
+**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, a change on disk pushes for every open document. Opening, closing or editing a config pushes for the open documents that show a runtime context which reads it. A runtime context can stop loading a document, so each diagnostics job stores the files that its result depends on (`launch_files` on the backend), and the search also uses them. The job stores them before it drops its snapshot: an edit waits for that, so the search after the edit sees them. A document with an invalid `run` directive is pushed each time, because the files that its error depends on are not known. A worker-pool job finds the documents.
 
 ## Where this lives in the code
 

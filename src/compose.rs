@@ -21,7 +21,7 @@ pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
 pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet, add_editor_document};
-pub(crate) use source::{EditorOpen, create_editor_documents, same_path};
+pub(crate) use source::{EditorOpen, create_editor_documents, path_key, same_path};
 pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
 pub(crate) use value::split_top_level;
 pub use version_base::{VersionBase, YML_EXTENSION};
