@@ -593,38 +593,26 @@ const FRAGMENT_MODEL: &str = "optim:\n  _target_: my_app.models.Model\n  size: 1
 const MISSING_NAME: &str = "Missing required parameter 'name' for 'Model.__init__'";
 
 #[test]
-fn test_a_missing_argument_of_a_marked_fragment_is_a_hint() {
+fn test_a_marked_fragment_checked_alone_has_no_missing_argument() {
     let dir = model_workspace();
     let path = "conf/optim/adam.yaml";
-    let check = |header: &str, flags: &[&str]| {
-        write(dir.path(), path, &format!("{header}\n{FRAGMENT_MODEL}"));
-        let result = check_in(dir.path(), &[&[path], flags].concat());
+    let check = |header: &str| {
+        write(
+            dir.path(),
+            path,
+            &format!("{header}\n{FRAGMENT_MODEL}  extra: 1\n"),
+        );
+        let result = check_in(dir.path(), &[path]);
         let lines: Vec<String> = result.lines().into_iter().map(str::to_string).collect();
-        (result.code, lines)
+        lines
     };
-    let reported =
-        |level: &str, rule: &str| vec![format!("{path}:3:13: {level}: [{rule}] {MISSING_NAME}")];
-    let rule = "fragment-missing-argument";
-    let mark = "# hydrust: fragment";
+    let missing = format!("{path}:3:13: error: [missing-argument] {MISSING_NAME}");
+    let unknown = format!(
+        "{path}:5:3: error: [unknown-argument] Unknown parameter 'extra' for 'Model.__init__'"
+    );
 
-    assert_eq!(
-        check("# @hydra", &[]),
-        (1, reported("error", "missing-argument"))
-    );
-    assert_eq!(check(mark, &[]), (0, reported("hint", rule)));
-    assert_eq!(
-        check(mark, &["--ignore", "missing-argument"]),
-        (0, reported("hint", rule))
-    );
-    assert_eq!(
-        check(mark, &["--error", rule]),
-        (1, reported("error", rule))
-    );
-    assert_eq!(check(mark, &["--ignore", rule]), (0, vec![]));
-    for ignored in ["missing-argument", rule] {
-        let header = format!("{mark}, ignore[{ignored}]");
-        assert_eq!(check(&header, &[]), (0, vec![]), "{ignored}");
-    }
+    assert_eq!(check("# @hydra"), [missing, unknown.clone()]);
+    assert_eq!(check("# hydrust: fragment"), [unknown]);
 }
 
 #[test]
@@ -640,12 +628,7 @@ fn test_a_file_that_no_block_makes_runnable_is_a_fragment() {
     let result = check_in(dir.path(), &["conf/optim/adam.yaml"]);
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(
-        result.lines(),
-        [format!(
-            "conf/optim/adam.yaml:2:13: hint: [fragment-missing-argument] {MISSING_NAME}"
-        )]
-    );
+    assert_eq!(result.lines(), Vec::<&str>::new());
 }
 
 #[test]
@@ -659,16 +642,24 @@ fn test_a_marked_fragment_is_checked_in_the_launch_that_loads_it() {
     let fragment = "# @package _global_\n# hydrust: fragment\ndefaults:\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n";
     write(dir.path(), "conf/db/mysql.yaml", fragment);
 
+    let complete = check_in(dir.path(), &["conf"]);
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\n",
+    );
+    let incomplete = check_in(dir.path(), &["conf"]);
     let alone = check_in(dir.path(), &["conf/db/mysql.yaml"]);
-    let with_its_launch = check_in(dir.path(), &["conf"]);
 
+    assert_eq!(complete.lines(), Vec::<&str>::new());
+    assert_eq!(incomplete.code, 1, "got: {}", incomplete.stderr);
     assert_eq!(
-        alone.lines(),
+        incomplete.lines(),
         [format!(
-            "conf/db/mysql.yaml:6:13: hint: [fragment-missing-argument] {MISSING_NAME}"
+            "conf/db/mysql.yaml:6:13: error: [missing-argument] {MISSING_NAME}"
         )]
     );
-    assert_eq!(with_its_launch.lines(), Vec::<&str>::new());
+    assert_eq!(alone.lines(), Vec::<&str>::new());
 }
 
 #[test]

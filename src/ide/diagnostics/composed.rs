@@ -90,7 +90,6 @@ fn launch_argument_diagnostics<'db>(
             definition_info.as_ref(),
             checks.as_ref(),
             &none,
-            DiagnosticRule::MissingArgument,
         )
         .into_iter()
         .chain(missing_value_diagnostics(object, &none));

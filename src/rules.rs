@@ -71,7 +71,6 @@ diagnostic_rules! {
     InvalidRuntimeContext => "invalid-runtime-context", ERROR,
     UnsupportedOverride => "unsupported-override", INFORMATION,
     NoRuntimeContext => "no-runtime-context", HINT,
-    FragmentMissingArgument => "fragment-missing-argument", HINT,
 }
 
 impl fmt::Display for DiagnosticRule {

@@ -322,23 +322,30 @@ async fn test_a_problem_in_a_fragment_moves_to_the_fragment_when_it_is_opened() 
 }
 
 #[tokio::test]
-async fn test_the_missing_argument_hint_goes_when_a_launch_of_the_fragment_is_opened() {
+async fn test_a_missing_argument_of_a_fragment_is_reported_with_the_launch_that_lacks_it() {
     let mut ctx = context();
     let fragment = "# hydrust: fragment\n_target_: my_module.ClassWithInit\nvalue: 1\n";
+    let missing =
+        "missing-argument: Missing required parameter 'name' for 'ClassWithInit.__init__'";
+    let primary = "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n";
     write(ctx.workspace.path(), "conf/db/mysql.yaml", fragment);
     ctx.initialize_with_pull_support().await;
-    ctx.open_document("conf/db/mysql.yaml", fragment.to_string())
-        .await;
 
+    ctx.open_document("conf/config.yaml", primary.to_string())
+        .await;
     assert_eq!(
-        pull(&mut ctx, "conf/db/mysql.yaml").await,
-        [
-            "1: fragment-missing-argument: Missing required parameter 'name' for 'ClassWithInit.__init__'"
-        ]
+        pull(&mut ctx, "conf/config.yaml").await,
+        [format!("2: {missing} (in conf/db/mysql.yaml:2)")]
     );
 
-    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+    ctx.open_document("conf/db/mysql.yaml", fragment.to_string())
         .await;
+    assert_eq!(
+        pull(&mut ctx, "conf/db/mysql.yaml").await,
+        [format!("1: {missing}")]
+    );
+
+    change(&mut ctx, "conf/config.yaml", 2, "a: 1\n").await;
     assert_eq!(
         pull(&mut ctx, "conf/db/mysql.yaml").await,
         Vec::<String>::new()

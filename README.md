@@ -182,7 +182,7 @@ A **fragment** is a config that other configs source and that never runs alone, 
 
 A file in a config directory of the project file is also a fragment, without the mark, when no block gives it a runtime context.
 
-A fragment that no known runtime context loads is checked alone. There, a missing argument is reported as `fragment-missing-argument`, a hint, and not as `missing-argument`. `# hydrust: ignore[missing-argument]` turns off both.
+A fragment is incomplete on its own, so `missing-argument` is not reported when it is checked alone. The other rules still apply. In a runtime context that loads the fragment, an argument that is still missing is reported as usual, on the `_target_`.
 
 The mark takes precedence over the project file: a marked file gets no runtime context of its own from it. A file cannot have both a `run` and a `fragment` directive: the second one is an error.
 

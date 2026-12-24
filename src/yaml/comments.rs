@@ -197,17 +197,10 @@ fn directive<'a>(line: &'a str, entry_start: usize, entry: &'a str) -> Option<Di
     })
 }
 
-/// The rules named in `value`. `missing-argument` also names `fragment-missing-argument`: the
-/// same problem in a fragment.
 fn ignored_rules(value: &str) -> impl Iterator<Item = DiagnosticRule> + '_ {
     value
         .split(',')
         .filter_map(|code| DiagnosticRule::from_code(code.trim()))
-        .flat_map(|rule| {
-            let in_fragment = (rule == DiagnosticRule::MissingArgument)
-                .then_some(DiagnosticRule::FragmentMissingArgument);
-            std::iter::once(rule).chain(in_fragment)
-        })
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -227,13 +220,6 @@ mod tests {
             .into_iter()
             .map(|directive| (directive.name, directive.value.map(|value| value.text)))
             .collect()
-    }
-
-    fn missing_argument_rules() -> HashSet<DiagnosticRule> {
-        HashSet::from([
-            DiagnosticRule::MissingArgument,
-            DiagnosticRule::FragmentMissingArgument,
-        ])
     }
 
     #[test]
@@ -337,7 +323,10 @@ mod tests {
             "# hydrust: convert[all], recursive[false], ignore[fake-rule, missing-argument]\n\
              a:\n  _target_: pkg.A\n",
         );
-        assert_eq!(header.suppressions, missing_argument_rules());
+        assert_eq!(
+            header.suppressions,
+            HashSet::from([DiagnosticRule::MissingArgument])
+        );
         let convert = header.instantiate.convert.unwrap();
         assert_eq!((convert.value, convert.invalid), (ConvertMode::All, false));
         assert_eq!((convert.key_start, convert.value_start), (11, 19));
@@ -368,7 +357,10 @@ mod tests {
             runs[2].range,
             Range::new(Position::new(2, 11), Position::new(2, 16))
         );
-        assert_eq!(header.suppressions, missing_argument_rules());
+        assert_eq!(
+            header.suppressions,
+            HashSet::from([DiagnosticRule::MissingArgument])
+        );
     }
 
     #[test]
