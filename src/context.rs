@@ -17,6 +17,7 @@ use tower_lsp::lsp_types::Range;
 
 pub(crate) use glob::has_wildcard;
 pub use inferred::PythonCall;
+pub(crate) use inferred::search_python_files;
 use inferred::{Problem, PythonLaunch, python_launches};
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};

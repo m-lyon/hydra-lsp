@@ -65,6 +65,12 @@ pub(super) struct PythonLaunch {
     pub(super) problem: Option<Problem>,
 }
 
+/// Search the Python files of the workspace for launches, so that the result is in the cache
+/// when a config needs it.
+pub(crate) fn search_python_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) {
+    workspace_launches(db, python);
+}
+
 /// The launches of the Python files whose primary config is the config file `path`.
 pub(super) fn python_launches(
     db: &dyn ty_python_semantic::Db,
