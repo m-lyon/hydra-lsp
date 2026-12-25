@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::time::Duration;
 
 use hydrust::NegotiatedFeatures;
 use tower_lsp::lsp_types::notification::DidChangeTextDocument;
@@ -273,6 +274,44 @@ async fn args_and_hydra_keywords_of_a_fragment_are_read() {
     );
 }
 
+#[tokio::test]
+async fn an_alias_adds_no_tokens_at_its_anchor() {
+    let mut ctx = context();
+    ctx.initialize().await;
+    let primary = "# hydrust: run[-cp . -cn config]\ndefaults:\n  - model: small\n  - _self_\nmodel:\n  enc:\n    _target_: calls.Small\n  dec:\n    _target_: calls.Small\n";
+    ctx.open_document("conf/config.yaml", primary.to_string())
+        .await;
+    let fragment = "enc: &m\n  width: 3\n  names: &n [a]\n  other: *n\ndec: *m\n";
+    ctx.open_document("conf/model/small.yaml", fragment.to_string())
+        .await;
+
+    assert_eq!(
+        tokens(&mut ctx, "conf/model/small.yaml").await.unwrap(),
+        [
+            (1, 2, 5, PARAMETER),
+            (1, 9, 1, NUMBER),
+            (2, 2, 5, PARAMETER),
+            (2, 13, 1, STRING),
+            (3, 2, 5, PARAMETER),
+        ]
+    );
+}
+
+/// Wait for a tokens refresh, and answer each one until no more arrive. The server sends the
+/// next message only after the answer.
+async fn answer_refreshes(ctx: &mut TestContext) {
+    let mut wait = Duration::from_secs(10);
+    let mut answered = 0;
+    while let Ok((id, _)) =
+        tokio::time::timeout(wait, ctx.recv_request("workspace/semanticTokens/refresh")).await
+    {
+        ctx.reply_ok(id).await;
+        answered += 1;
+        wait = Duration::from_millis(500);
+    }
+    assert!(answered > 0, "no tokens refresh");
+}
+
 /// The tokens of a fragment change when the primary config changes, also with diagnostics off.
 #[tokio::test]
 async fn an_edit_of_the_primary_config_refreshes_the_tokens() {
@@ -289,20 +328,25 @@ async fn an_edit_of_the_primary_config_refreshes_the_tokens() {
         .await;
     ctx.open_document("conf/config.yaml", PRIMARY.to_string())
         .await;
-    let (id, _) = ctx.recv_request("workspace/semanticTokens/refresh").await;
-    ctx.reply_ok(id).await;
+    answer_refreshes(&mut ctx).await;
 
-    let uri = ctx.doc_uri("conf/config.yaml");
-    ctx.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
-        text_document: VersionedTextDocumentIdentifier { uri, version: 1 },
-        content_changes: vec![TextDocumentContentChangeEvent {
-            range: None,
-            range_length: None,
-            text: PRIMARY.replace("  _target_: calls.Small\n", "  other: 1\n"),
-        }],
-    })
-    .await;
-    let (id, _) = ctx.recv_request("workspace/semanticTokens/refresh").await;
-    ctx.reply_ok(id).await;
-    assert_eq!(tokens(&mut ctx, "conf/model/small.yaml").await.unwrap(), []);
+    let without_target = PRIMARY.replace("  _target_: calls.Small\n", "  other: 1\n");
+    let without_fragment = without_target.replace("  - model: small\n", "");
+    for (version, text, expected) in [
+        (1, without_target, Some(vec![])),
+        (2, without_fragment, None),
+    ] {
+        let uri = ctx.doc_uri("conf/config.yaml");
+        ctx.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier { uri, version },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text,
+            }],
+        })
+        .await;
+        answer_refreshes(&mut ctx).await;
+        assert_eq!(tokens(&mut ctx, "conf/model/small.yaml").await, expected);
+    }
 }

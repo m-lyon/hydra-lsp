@@ -175,7 +175,7 @@ fn tokenize_composed_calls(
     calls: &BTreeSet<(Position, Position)>,
     tokens: &mut Vec<HydraSemanticToken>,
 ) {
-    for item in node.items().unwrap_or_default() {
+    for item in node.items_written_here() {
         tokenize_composed_calls(item, calls, tokens);
     }
     let has_own_tokens = node
@@ -218,11 +218,8 @@ fn tokenize_argument(entry: &ConfigEntry, tokens: &mut Vec<HydraSemanticToken>) 
         return;
     }
     add(entry.key.range, SemanticTokenType::Parameter);
-    let values = match entry.value.items() {
-        Some(items) => items,
-        None => std::slice::from_ref(&entry.value),
-    };
-    for value in values {
+    let itself = std::iter::once(&entry.value);
+    for value in itself.chain(entry.value.items_written_here()) {
         if let Some(scalar) = value.scalar()
             && value.range != entry.key.range
         {

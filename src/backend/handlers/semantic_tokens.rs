@@ -4,6 +4,7 @@ use tower_lsp::lsp_types::{
 };
 
 use super::content_modified_error;
+use super::diagnostic::document_launch_files;
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
@@ -16,7 +17,8 @@ impl HydraLspBackend {
         &self,
         params: SemanticTokensParams,
     ) -> Result<Option<SemanticTokensResult>> {
-        if !self.settings.read().features.semantic_tokens {
+        let features = self.settings.read().features;
+        if !features.semantic_tokens {
             return Ok(None);
         }
         let uri = params.text_document.uri;
@@ -37,8 +39,15 @@ impl HydraLspBackend {
         // across that would block the next `did_change` write, which would then
         // immediately render the parse result stale.
         let docs = self.documents();
+        // With diagnostics on, only a diagnostics job writes the entry. A token request between
+        // an edit and its search would replace the files that the shown diagnostics depend on.
+        let launch_files = (!features.diagnostics).then(|| self.launch_files.clone());
         let outcome = spawn_on_pool(&self.latency_pool, db, move |db| {
             let open = open_set(&docs, db);
+            if let Some(launch_files) = launch_files {
+                let files = document_launch_files(db, python_config, &open, doc);
+                launch_files.insert(doc, files);
+            }
             let launches = DocumentCompositions::find(db, python_config, &open, doc);
             let own = semantic_tokens(db, doc, python_config);
             let parsed = document::parsed_yaml(db, doc);

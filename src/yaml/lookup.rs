@@ -116,7 +116,7 @@ fn collect_mapping_entries(
     if line < node.range.start.line || node.range.end.line < line {
         return;
     }
-    for item in node.items().unwrap_or_default() {
+    for item in node.items_written_here() {
         collect_mapping_entries(item, position, found);
     }
     for entry in node.entries_written_here() {
@@ -538,6 +538,16 @@ model:
                 EntryArgument::Keyword("other".to_string())
             )]
         );
+    }
+
+    #[test]
+    fn mapping_entries_at_gives_an_anchored_entry_once() {
+        for content in ["{a: &x {k: 1}, b: *x}\n", "{a: &x [{k: 1}], b: *x}\n"] {
+            let entries = entries_at(content, 0, 20);
+            let is_k = |argument: &EntryArgument| *argument == EntryArgument::Keyword("k".into());
+            let found = entries.iter().filter(|(_, argument)| is_k(argument));
+            assert_eq!(found.count(), 1, "{content}");
+        }
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Diagnostics for a Hydra document: answered on request for a pull client,
 //! or published after each edit for a push client.
 
+use std::collections::HashSet;
+
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
@@ -8,6 +10,7 @@ use tower_lsp::lsp_types::*;
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
+use crate::compose::OpenSet;
 use crate::context::load_project_file;
 use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
@@ -121,12 +124,7 @@ impl HydraLspBackend {
                 &open,
                 related_information,
             );
-            let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
-            let known = OpenLaunches {
-                open: &open,
-                project: project.as_ref(),
-            };
-            let files = known.launch_files(db, python_config, doc);
+            let files = document_launch_files(db, python_config, &open, doc);
             launch_files.insert(doc, files);
             diagnostics
         }
@@ -357,6 +355,21 @@ impl HydraLspBackend {
             .get(uri)
             .is_some_and(|latest| *latest == round)
     }
+}
+
+/// The files that `doc` depends on through a launch.
+pub(super) fn document_launch_files(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    open: &OpenSet,
+    doc: Document,
+) -> HashSet<String> {
+    let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
+    let known = OpenLaunches {
+        open,
+        project: project.as_ref(),
+    };
+    known.launch_files(db, python_config, doc)
 }
 
 /// The LSP `ServerCancelled` error for a superseded pull-diagnostic round.
