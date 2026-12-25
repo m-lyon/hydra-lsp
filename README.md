@@ -100,13 +100,14 @@ When `--workspace` is omitted, `hydrust` resolves Python modules against the cur
 
 Hydra constructs the parameters passed to a Python function from a primary config, a config search path, and overrides. We call this the **runtime context** of a Hydra launch. This runtime context can be made available to `hydrust`, so that it can check a config file as if it were run in that context, not just in isolation.
 
-There are three ways to provide runtime contexts to `hydrust`:
+There are four ways to provide runtime contexts to `hydrust`:
 
 - **`hydrust check call`**, with Hydra's command line arguments.
 - **`run` directives** in the header comments of a `yaml` file.
 - **A project file**: `hydrust.toml` or `[tool.hydrust]` in `pyproject.toml`.
+- **Python code** that launches Hydra, with no declaration.
 
-**The three ways are independent.** `hydrust check call` is used in isolation, whilst the run directives and project files are collected when checking a file or directory. If multiple runtime contexts are provided, e.g. through providing both project files and run directives, `hydrust` checks the config in each context.
+**The four ways are independent.** `hydrust check call` is used in isolation, whilst the run directives, project files and Python code are collected when checking a file or directory. If multiple runtime contexts are provided, e.g. through providing both project files and run directives, `hydrust` checks the config in each context.
 
 **`hydrust check call`**, with Hydra's command line arguments. It checks the primary config of one launch.
 
@@ -170,37 +171,16 @@ overrides = [[], ["predictor=baseline"]]
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
 
+**Python code** that launches Hydra. `hydrust` finds the `@hydra.main`, `initialize`, `initialize_config_module`, `initialize_config_dir` and `compose` calls in the Python files of the workspace, so no declaration is needed.
+
+```python
+with initialize(config_path="conf", version_base=None):
+    cfg = compose(config_name="config", overrides=["db=mysql"])
+```
+
+`hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
+
 In a runtime context, the `_target_` and argument rules check the composed config.
-
-#### Runtime contexts from Python code
-
-A project with a standard layout needs no declaration. `hydrust` reads the Hydra calls in the Python files of the workspace, and each call gives a runtime context to the primary config that it names:
-
-```python
-@hydra.main(config_path="conf", config_name="config", version_base=None)
-def main(cfg): ...
-
-with initialize_config_module(config_module="my_app.conf", version_base=None):
-    cfg = compose(config_name="benchmark", overrides=["predictor=baseline"])
-```
-
-- Each `compose` call is checked, also in a file with a declared context. A declared context wins over `@hydra.main`: a file with a `run` directive, or that a `[[context]]` block runs, gets no context from that decorator. A file marked as a [fragment](#fragments) gets no context from Python code.
-- The arguments must be string literals, or module-level constants that hold one. `overrides` can also be a module-level list of strings that the file assigns once and uses only as the `overrides` of `compose` calls.
-- `hydrust` skips any other call, such as one whose overrides are a function argument. If only the overrides cannot be read and the config gets no other context, the `no-runtime-context` hint names the call and gives the reason. Declare the context for those.
-- `compose` takes its config path from the `initialize`, `initialize_config_module` or `initialize_config_dir` call around it, or before it in the same function.
-- An override that Hydra rejects is an `invalid-runtime-context` error at the start of the config, and the message names the Python call.
-- An option that the defaults list leaves as `???` is the same error for a `compose` call, because nothing can select it after the call. For `@hydra.main` it is a `missing-default` warning, because the command line can select it. Add a `run` directive that selects an option, such as `# hydrust: run[-cp . -cn config size=small]`, and the config is checked in that context.
-- An option that only Python code registers, in the `ConfigStore`, is rejected if its group is also a directory. Ignore the error with a comment, as below.
-- Hidden directories, virtual environments and what a `.gitignore` in the workspace ignores are not read.
-
-To silence a call that fails on purpose, put an ignore comment on any line of the call in the Python file:
-
-```python
-with pytest.raises(ConfigCompositionException):
-    compose(config_name="config", overrides=["size=huge"])  # hydrust: ignore[invalid-runtime-context]
-```
-
-The comment turns off the rules that it names for the runtime context of that call only.
 
 #### Fragments
 
