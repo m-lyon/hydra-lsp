@@ -297,6 +297,33 @@ async fn an_alias_adds_no_tokens_at_its_anchor() {
     );
 }
 
+#[tokio::test]
+async fn the_defaults_list_of_a_fragment_is_not_an_argument() {
+    let mut ctx = context();
+    write(&ctx, "conf/model/base.yaml", "names: []\n");
+    ctx.initialize().await;
+    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
+        .await;
+    let fragment = "defaults: [base]\nwidth: 3\n";
+    ctx.open_document("conf/model/small.yaml", fragment.to_string())
+        .await;
+
+    assert_eq!(
+        signatures(&mut ctx, "conf/model/small.yaml", 0, 3).await,
+        None
+    );
+    assert_eq!(
+        signatures(&mut ctx, "conf/model/small.yaml", 1, 3)
+            .await
+            .unwrap(),
+        ["Small(width: int, names: list) [0]"]
+    );
+    assert_eq!(
+        tokens(&mut ctx, "conf/model/small.yaml").await.unwrap(),
+        [(1, 0, 5, PARAMETER), (1, 7, 1, NUMBER)]
+    );
+}
+
 /// Wait for a tokens refresh, and answer each one until no more arrive. The server sends the
 /// next message only after the answer.
 async fn answer_refreshes(ctx: &mut TestContext) {

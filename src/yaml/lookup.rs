@@ -2,6 +2,7 @@
 
 use tower_lsp::lsp_types::{Position, Range};
 
+use super::defaults::DEFAULTS_KEY;
 use super::keywords::{ARGS_KEY, HYDRA_KEYWORDS};
 use super::model::{
     ArgKind, EntryKind, HydraObject, InlineArgsText, LineEntry, Parameter, ParsedContent,
@@ -86,21 +87,36 @@ pub(crate) enum EntryArgument {
     Keyword(String),
     /// The item of `_args_` with this index.
     Positional(u32),
-    /// Another Hydra keyword, such as `_target_`.
+    /// Another key that is no argument: a Hydra keyword such as `_target_`, or the defaults
+    /// list of the document.
     HydraKeyword,
 }
 
 impl ParsedContent {
     /// The mapping entries that the cursor can be on, innermost first: those that start at
-    /// or before it on its line, or else the first entry of the line.
+    /// or before it on its line, or else the first entry of the line. The mapping of each one
+    /// encloses the innermost.
     pub(crate) fn mapping_entries_at(&self, position: Position) -> Vec<MappingEntry> {
         let mut found = Vec::new();
         if let Some(tree) = &self.tree {
             collect_mapping_entries(tree, position, &mut found);
+            for (_, entry) in &mut found {
+                if entry.mapping == tree.range
+                    && entry.argument == EntryArgument::Keyword(DEFAULTS_KEY.to_string())
+                {
+                    entry.argument = EntryArgument::HydraKeyword;
+                }
+            }
         }
         found.sort_by_key(|(start, _)| *start);
         let before = found.partition_point(|(start, _)| *start <= position.character);
         found.truncate(before.max(1));
+        if let Some((start, _)) = found.last() {
+            let innermost = Position::new(position.line, *start);
+            found.retain(|(_, MappingEntry { mapping, .. })| {
+                mapping.start <= innermost && innermost <= mapping.end
+            });
+        }
         found.into_iter().rev().map(|(_, entry)| entry).collect()
     }
 }
@@ -543,11 +559,48 @@ model:
     #[test]
     fn mapping_entries_at_gives_an_anchored_entry_once() {
         for content in ["{a: &x {k: 1}, b: *x}\n", "{a: &x [{k: 1}], b: *x}\n"] {
-            let entries = entries_at(content, 0, 20);
-            let is_k = |argument: &EntryArgument| *argument == EntryArgument::Keyword("k".into());
-            let found = entries.iter().filter(|(_, argument)| is_k(argument));
-            assert_eq!(found.count(), 1, "{content}");
+            for (character, count) in [(9, 1), (20, 0)] {
+                let entries = entries_at(content, 0, character);
+                let is_k =
+                    |argument: &EntryArgument| *argument == EntryArgument::Keyword("k".into());
+                let found = entries.iter().filter(|(_, argument)| is_k(argument));
+                assert_eq!(found.count(), count, "{content}");
+            }
         }
+    }
+
+    #[test]
+    fn mapping_entries_at_leaves_out_a_sibling_mapping() {
+        let content = "{enc: {width: 3}, name: x}\n";
+        let keyword = |key: &str| EntryArgument::Keyword(key.to_string());
+        let root = Position::new(0, 0);
+        assert_eq!(
+            entries_at(content, 0, 19),
+            [(root, keyword("name")), (root, keyword("enc"))]
+        );
+        assert_eq!(
+            entries_at(content, 0, 8),
+            [
+                (Position::new(0, 6), keyword("width")),
+                (root, keyword("enc"))
+            ]
+        );
+    }
+
+    #[test]
+    fn mapping_entries_at_takes_only_a_nested_defaults_as_an_argument() {
+        let content = "defaults: [base]\nmodel:\n  defaults: [a]\n";
+        assert_eq!(
+            entries_at(content, 0, 3),
+            [(Position::new(0, 0), EntryArgument::HydraKeyword)]
+        );
+        assert_eq!(
+            entries_at(content, 2, 4),
+            [(
+                Position::new(2, 2),
+                EntryArgument::Keyword("defaults".to_string())
+            )]
+        );
     }
 
     #[test]

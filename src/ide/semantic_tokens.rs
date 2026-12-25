@@ -12,9 +12,9 @@ use crate::python::environment::PythonConfig;
 use crate::python::model::{TargetShape, TargetSymbolKind};
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
-    ARGS_KEY, ArgKind, CONVERT_KEY, ConfigEntry, ConfigNode, ConfigScalar, HYDRA_KEYWORDS,
-    HydraObject, HydraParameter, ParsedContent, Scalar, TARGET_KEY, YamlValue, target_segments,
-    utf16_len,
+    ARGS_KEY, ArgKind, CONVERT_KEY, ConfigEntry, ConfigNode, ConfigScalar, DEFAULTS_KEY,
+    HYDRA_KEYWORDS, HydraObject, HydraParameter, ParsedContent, Scalar, TARGET_KEY, YamlValue,
+    target_segments, utf16_len,
 };
 
 /// Represents a semantic token in the document (internal representation)
@@ -164,7 +164,7 @@ pub(crate) fn with_composed_calls(
 ) -> Vec<HydraSemanticToken> {
     let mut tokens = own.to_vec();
     if let Some(tree) = &content.tree {
-        tokenize_composed_calls(tree, calls, &mut tokens);
+        tokenize_composed_calls(tree, true, calls, &mut tokens);
     }
     tokens.sort_by_key(|t| (t.line, t.start_char));
     tokens
@@ -172,11 +172,12 @@ pub(crate) fn with_composed_calls(
 
 fn tokenize_composed_calls(
     node: &ConfigNode,
+    is_root: bool,
     calls: &BTreeSet<(Position, Position)>,
     tokens: &mut Vec<HydraSemanticToken>,
 ) {
     for item in node.items_written_here() {
-        tokenize_composed_calls(item, calls, tokens);
+        tokenize_composed_calls(item, false, calls, tokens);
     }
     let has_own_tokens = node
         .get(TARGET_KEY)
@@ -184,10 +185,11 @@ fn tokenize_composed_calls(
         .is_some_and(|target| matches!(target.config_value(), ConfigScalar::Str(_)));
     let is_call = calls.contains(&(node.range.start, node.range.end)) && !has_own_tokens;
     for entry in node.entries_written_here() {
-        if is_call {
+        let is_defaults_list = is_root && entry.key_text() == Some(DEFAULTS_KEY);
+        if is_call && !is_defaults_list {
             tokenize_argument(entry, tokens);
         }
-        tokenize_composed_calls(&entry.value, calls, tokens);
+        tokenize_composed_calls(&entry.value, false, calls, tokens);
     }
 }
 
