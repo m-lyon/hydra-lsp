@@ -3,6 +3,7 @@
 //! reports each request.
 
 pub(crate) mod completion;
+pub(crate) mod composed_calls;
 pub(crate) mod diagnostics;
 pub(crate) mod goto_definition;
 pub(crate) mod hover;

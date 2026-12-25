@@ -1,6 +1,9 @@
 //! Semantic tokens for a Hydra document. Each `_target_` is coloured from the
 //! Python definition it resolves to.
 
+use std::collections::BTreeSet;
+
+use tower_lsp::lsp_types::{Position, Range};
 use tracing::debug;
 
 use crate::python::definition::{TargetString, target_shape};
@@ -9,8 +12,9 @@ use crate::python::environment::PythonConfig;
 use crate::python::model::{TargetShape, TargetSymbolKind};
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
-    ARGS_KEY, ArgKind, CONVERT_KEY, HydraObject, HydraParameter, ParsedContent, TARGET_KEY,
-    YamlValue, target_segments, utf16_len,
+    ARGS_KEY, ArgKind, CONVERT_KEY, ConfigEntry, ConfigNode, ConfigScalar, DEFAULTS_KEY,
+    HYDRA_KEYWORDS, HydraObject, HydraParameter, ParsedContent, Scalar, TARGET_KEY, YamlValue,
+    target_segments, utf16_len,
 };
 
 /// Represents a semantic token in the document (internal representation)
@@ -149,6 +153,89 @@ pub(crate) fn tokenize(
     }
     tokens.sort_by_key(|t| (t.line, t.start_char));
     tokens
+}
+
+/// The tokens of a document that a launch loads: `own`, those of the document alone, and
+/// those of the mappings in `calls`, whose `_target_` is in another config.
+pub(crate) fn with_composed_calls(
+    own: &[HydraSemanticToken],
+    content: &ParsedContent,
+    calls: &BTreeSet<(Position, Position)>,
+) -> Vec<HydraSemanticToken> {
+    let mut tokens = own.to_vec();
+    if let Some(tree) = &content.tree {
+        tokenize_composed_calls(tree, true, calls, &mut tokens);
+    }
+    tokens.sort_by_key(|t| (t.line, t.start_char));
+    tokens
+}
+
+fn tokenize_composed_calls(
+    node: &ConfigNode,
+    is_root: bool,
+    calls: &BTreeSet<(Position, Position)>,
+    tokens: &mut Vec<HydraSemanticToken>,
+) {
+    for item in node.items_written_here() {
+        tokenize_composed_calls(item, false, calls, tokens);
+    }
+    let has_own_tokens = node
+        .get(TARGET_KEY)
+        .and_then(ConfigNode::scalar)
+        .is_some_and(|target| matches!(target.config_value(), ConfigScalar::Str(_)));
+    let is_call = calls.contains(&(node.range.start, node.range.end)) && !has_own_tokens;
+    for entry in node.entries_written_here() {
+        let is_defaults_list = is_root && entry.key_text() == Some(DEFAULTS_KEY);
+        if is_call && !is_defaults_list {
+            tokenize_argument(entry, tokens);
+        }
+        tokenize_composed_calls(&entry.value, false, calls, tokens);
+    }
+}
+
+fn tokenize_argument(entry: &ConfigEntry, tokens: &mut Vec<HydraSemanticToken>) {
+    let Some(key) = entry.key_text() else {
+        return;
+    };
+    let mut add = |range: Range, token_type| {
+        let length = range.end.character.saturating_sub(range.start.character);
+        if range.start.line == range.end.line && length > 0 {
+            tokens.push(HydraSemanticToken {
+                line: range.start.line,
+                start_char: range.start.character,
+                length,
+                token_type,
+            });
+        }
+    };
+    if HYDRA_KEYWORDS.contains(&key) {
+        add(entry.key.range, SemanticTokenType::Property);
+        if key != ARGS_KEY && entry.value.scalar().is_some() {
+            let token_type = match key {
+                CONVERT_KEY => SemanticTokenType::String,
+                _ => SemanticTokenType::Property,
+            };
+            add(entry.value.range, token_type);
+        }
+        return;
+    }
+    add(entry.key.range, SemanticTokenType::Parameter);
+    let itself = std::iter::once(&entry.value);
+    for value in itself.chain(entry.value.items_written_here()) {
+        if let Some(scalar) = value.scalar()
+            && value.range != entry.key.range
+        {
+            add(value.range, scalar_token_type(scalar));
+        }
+    }
+}
+
+fn scalar_token_type(scalar: &Scalar) -> SemanticTokenType {
+    match scalar.config_value() {
+        ConfigScalar::Int(_) | ConfigScalar::Float => SemanticTokenType::Number,
+        ConfigScalar::Str(_) => SemanticTokenType::String,
+        ConfigScalar::Bool(_) | ConfigScalar::Null => SemanticTokenType::Property,
+    }
 }
 
 /// Tokenize a _target_ value. With a resolved `shape`, the module

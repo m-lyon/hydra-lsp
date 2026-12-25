@@ -64,9 +64,10 @@ pub struct HydraLspBackend {
     /// round may publish. See `docs/threading-model.md`.
     push_rounds: DashMap<Url, u64>,
     /// The files that the latest diagnostics of each document depend on through a launch,
-    /// so that a document is refreshed when a launch stops loading it.
+    /// so that a document is refreshed when a launch stops loading it. With diagnostics off,
+    /// those of its latest semantic tokens.
     ///
-    /// A diagnostics job writes its entry while it holds its snapshot. An edit waits for
+    /// The job writes its entry while it holds its snapshot. An edit waits for
     /// that snapshot, so the search after the edit sees the entry.
     launch_files: Arc<DashMap<Document, HashSet<String>>>,
     /// Rayon pool for requests on the interactive path: hover,
@@ -136,8 +137,8 @@ impl HydraLspBackend {
     ///   `workspace/diagnostic/refresh` instead of re-publishing each open
     ///   document ourselves. Off when the user switched off diagnostics.
     /// - `semantic_tokens_refresh`: ask the client to re-request tokens with
-    ///   `workspace/semanticTokens/refresh` after a watched Python file
-    ///   changes. Off when the user switched off semantic tokens.
+    ///   `workspace/semanticTokens/refresh` after a watched file, or an
+    ///   open config that another one depends on, changes. Off when the user switched off semantic tokens.
     fn negotiated(&self) -> NegotiatedFeatures {
         self.client_features().negotiated
     }

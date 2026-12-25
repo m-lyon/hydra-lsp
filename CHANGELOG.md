@@ -11,6 +11,7 @@
 - A wildcard option in the `overrides` of the project file, such as `+experiment=*`, gives each config file of the group its own runtime context. `hydrust check` also checks the primary config, and any other file that the block launches, once for each match. The editor, and `hydrust check --no-expand`, check those files once, without the wildcard override.
 - Added the `invalid-runtime-context` diagnostic, an error for a runtime context that Hydra rejects, also when a config it loads is not valid YAML.
 - In a runtime context, the `_target_` and argument rules check the composed config, and report each problem in the file that causes it.
+- In a runtime context, signature help and semantic tokens use the composed config, so they work on an argument whose `_target_` is in another config.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument or a `???` value in a fragment is reported only in a runtime context that loads it.
 - Added the `conflicting-fragment` diagnostic, a warning on a `fragment` directive in a file that a `config-name` of the project file names without a wildcard.
@@ -28,7 +29,7 @@
 - Added the `method` semantic token type to the legend.
 - A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves.
 - Fix: A `Class.attr` target where `attr = SomeClass` is assigned in the class body now resolves to `SomeClass`. Before, this worked only with a longer chain such as `Class.attr.method`.
-- After a watched Python file changes, the server sends `workspace/semanticTokens/refresh` to a client that supports it, and advertises this as the `semanticTokensRefresh` feature.
+- After a watched file changes, or an open config that another open config depends on, the server sends `workspace/semanticTokens/refresh` to a client that supports it, and advertises this as the `semanticTokensRefresh` feature.
 - The `diagnosticRefresh` feature is no longer advertised when `enableDiagnostics` is off, because the server does not send that refresh then. In the same way, `semanticTokensRefresh` is absent when `enableSemanticTokens` is off.
 - Fix: Hover, go-to-definition, signature help and completion now find the entry under the cursor in a flow mapping with several entries on one line, such as `{_target_: pkg.Model, lr: 1}`. Before, every lookup on that line answered for only one of its entries.
 - Fix: A `# hydrust: ignore[...]` comment now applies to every `_target_` and parameter that starts on its line, not only to one of them.

@@ -98,6 +98,26 @@ impl ConfigNode {
         }
     }
 
+    /// The entries of this mapping, without those of an alias: they are written at the anchor.
+    pub(crate) fn entries_written_here(&self) -> impl Iterator<Item = &ConfigEntry> {
+        self.entries()
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| self.encloses(&entry.key))
+    }
+
+    /// The items of this sequence, without those of an alias: they are written at the anchor.
+    pub(crate) fn items_written_here(&self) -> impl Iterator<Item = &ConfigNode> {
+        self.items()
+            .unwrap_or_default()
+            .iter()
+            .filter(|item| self.encloses(item))
+    }
+
+    fn encloses(&self, node: &ConfigNode) -> bool {
+        self.range.start <= node.range.start && node.range.end <= self.range.end
+    }
+
     /// The entry of this mapping whose key is written as `key`.
     pub fn entry(&self, key: &str) -> Option<&ConfigEntry> {
         self.entries()?

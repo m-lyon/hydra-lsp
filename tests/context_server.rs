@@ -581,8 +581,7 @@ async fn test_an_open_buffer_wins_over_its_changed_file() {
     );
 }
 
-/// A pull client with refresh support is asked to pull again, and gets no tokens
-/// refresh for a config change.
+/// A client with refresh support is asked for the tokens and the diagnostics again.
 #[tokio::test]
 async fn test_a_config_change_asks_a_pull_client_to_refresh() {
     let mut ctx = context();
@@ -601,17 +600,15 @@ async fn test_a_config_change_asks_a_pull_client_to_refresh() {
     write(ctx.workspace.path(), "conf/db/oracle.yaml", "port: 1521\n");
     notify_watched(&mut ctx, "conf/db/oracle.yaml", FileChangeType::CREATED).await;
 
-    let seen = tokio::time::timeout(
-        Duration::from_secs(10),
-        ctx.recv_until(|message| message["method"] == "workspace/diagnostic/refresh"),
-    )
-    .await
-    .expect("the server must ask for a diagnostics refresh");
-    assert!(
-        seen.iter()
-            .all(|message| message["method"] != "workspace/semanticTokens/refresh"),
-        "got: {seen:?}"
-    );
+    for refresh in [
+        "workspace/semanticTokens/refresh",
+        "workspace/diagnostic/refresh",
+    ] {
+        let (id, _) = tokio::time::timeout(Duration::from_secs(10), ctx.recv_request(refresh))
+            .await
+            .unwrap_or_else(|_| panic!("the server must send {refresh}"));
+        ctx.reply_ok(id).await;
+    }
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
         Vec::<String>::new()
