@@ -417,7 +417,7 @@ pub(super) fn merge_order(
         }
         // A `run` directive or the command line states one launch, so its `*` is not a
         // pattern. Hydra looks for a config with that name and finds none. hydrust
-        // reports nothing and reads the option as not known.
+        // gives no error and records the option as not known.
         if value.is_some_and(has_wildcard) {
             builder.unknown(Cause::Override(index), UnknownKind::Wildcard);
             continue;

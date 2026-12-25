@@ -65,10 +65,15 @@ impl<'a> Merged<'a> {
                 }
             }
             (_, kind) => {
+                let is_mapping = matches!(kind, ComposedKind::Mapping(_));
                 *node = ComposedNode {
                     source: value.source,
                     kind,
                 };
+                // A mapping can be here because it merges onto a value that is not known.
+                if !is_mapping {
+                    self.forget_unknown(path);
+                }
             }
         }
     }
@@ -160,6 +165,16 @@ impl<'a> Merged<'a> {
         select_mut(&mut self.root, parent)?
             .mapping_mut()?
             .entry_mut(key)
+    }
+
+    /// Remove what is not known at `path` and below, after the value there is replaced or
+    /// deleted.
+    fn forget_unknown(&mut self, path: &[String]) {
+        self.unknown.retain(|unknown| {
+            !unknown
+                .path()
+                .is_some_and(|unknown| unknown.starts_with(path))
+        });
     }
 
     /// Whether the value at `path` has a part that is not known.
@@ -292,6 +307,9 @@ impl<'a> Merged<'a> {
                 }
                 _ => {}
             }
+            let mut deleted = parent.clone();
+            deleted.push((*last).to_string());
+            self.forget_unknown(&deleted);
             return None;
         }
 

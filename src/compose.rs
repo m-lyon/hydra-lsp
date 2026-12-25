@@ -686,6 +686,44 @@ mod tests {
         assert!(composition.is_mostly_known());
     }
 
+    #[test]
+    fn a_hidden_value_is_known_again_when_an_override_replaces_or_deletes_it() {
+        let fixture = layered(
+            "train: {batch: '${my_resolver:1}'}\n",
+            "train: {batch: {n: 1}}\n",
+        );
+        for (item, expected) in [
+            ("train.batch=x", r#"{"train":{"batch":"x"}}"#),
+            ("train.batch=[1,2]", r#"{"train":{"batch":[1,2]}}"#),
+            ("train=x", r#"{"train":"x"}"#),
+            ("~train.batch", r#"{"train":{}}"#),
+            ("~train", "{}"),
+        ] {
+            let composition = composed(&fixture, "config", &[item]);
+            assert_eq!(composition.errors, [], "{item}");
+            assert_eq!(composition.unknown, [], "{item}");
+            assert_eq!(json(&composition.known_root()), expected, "{item}");
+        }
+        for item in ["train.batch={n: 2}", "train.batch.n=2", "train={k: 1}"] {
+            let composition = composed(&fixture, "config", &[item]);
+            assert_eq!(composition.unknown.len(), 1, "{item}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_value_is_known_again_when_a_later_config_replaces_it() {
+        for (value, unknown) in [("x", 0), ("[1]", 0), ("???", 1), ("{k: 1}", 1)] {
+            let fixture = layered("", "val: {n: 1}\n");
+            fixture.write(
+                "conf/config.yaml",
+                "defaults: [_self_, layer, last]\nval: ${my_resolver:1}\n",
+            );
+            fixture.write("conf/last.yaml", &format!("val: {value}\n"));
+            let composition = composed(&fixture, "config", &[]);
+            assert_eq!(composition.unknown.len(), unknown, "{value}");
+        }
+    }
+
     /// OmegaConf merges an override into the target of the interpolation only when the
     /// mapping of the override is above the interpolation.
     #[test]
