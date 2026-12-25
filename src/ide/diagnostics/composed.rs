@@ -20,7 +20,7 @@ use crate::rules::DiagnosticRule;
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigScalar, ConfigValue, ConvertMode, HYDRA_KEYWORDS,
     HydraObject, HydraParameter, InstantiateDefaults, InstantiateOptions, MissingValue,
-    PARTIAL_KEY, Parameter, PositionedValue, RECURSIVE_KEY, TARGET_KEY, YamlValue,
+    PARTIAL_KEY, Parameter, PositionedValue, RECURSIVE_KEY, Setting, TARGET_KEY, YamlValue,
     inline_suppressions, is_interpolation, utf16_len,
 };
 
@@ -246,13 +246,10 @@ impl<'a> ComposedObjects<'a> {
         );
         let value_start = value.start.character + u32::from(quoted);
         let index = self.objects.len();
-        let mut partial = self.keyword(mapping, PARTIAL_KEY, bool_value, false);
+        let partial = self.keyword(mapping, PARTIAL_KEY, bool_value, false);
         let partial_unknown = mapping
             .entry(PARTIAL_KEY)
             .is_some_and(|entry| is_interpolated(&entry.value));
-        if let Some(partial) = &mut partial {
-            partial.invalid &= !partial_unknown;
-        }
         self.objects.push(HydraObject {
             target: HydraParameter {
                 value: text.text.clone(),
@@ -357,7 +354,7 @@ impl<'a> ComposedObjects<'a> {
         let value_range = self.range(entry.value.source);
         let value = entry.value.scalar().and_then(parse);
         Some(HydraParameter {
-            invalid: value.is_none(),
+            invalid: value.is_none() && !is_interpolated(&entry.value),
             value: value.unwrap_or(fallback),
             line: key_range.start.line,
             key_start: key_range.start.character,
@@ -426,20 +423,26 @@ impl<'a> ComposedObjects<'a> {
     }
 }
 
-/// `options`, with the valid `_convert_` and `_recursive_` keys of `mapping`.
 fn is_interpolated(node: &ComposedNode) -> bool {
     node.scalar()
         .is_some_and(|scalar| is_interpolation(&scalar.text))
 }
 
+/// `options`, with the valid `_convert_` and `_recursive_` keys of `mapping`.
 fn with_keys_of(mapping: &ComposedMapping, options: InstantiateOptions) -> InstantiateOptions {
-    let scalar = |key| mapping.entry(key).and_then(|entry| entry.value.scalar());
+    let value = |key| mapping.entry(key).map(|entry| &entry.value);
     InstantiateOptions {
-        convert: scalar(CONVERT_KEY)
-            .and_then(|scalar| scalar.text.parse::<ConvertMode>().ok())
+        convert: value(CONVERT_KEY)
+            .and_then(|node| {
+                let mode = node.scalar().and_then(|scalar| scalar.text.parse().ok());
+                Setting::new(mode, is_interpolated(node))
+            })
             .or(options.convert),
-        recursive: scalar(RECURSIVE_KEY)
-            .and_then(bool_value)
+        recursive: value(RECURSIVE_KEY)
+            .and_then(|node| {
+                let recursive = node.scalar().and_then(bool_value);
+                Setting::new(recursive, is_interpolated(node))
+            })
             .or(options.recursive),
     }
 }

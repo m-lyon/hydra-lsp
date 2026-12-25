@@ -53,26 +53,32 @@ impl<'db> ContainerTypes<'db> {
 /// infers in the context of the parameter it is passed to.
 ///
 /// `child` gives the type a nested `_target_` node instantiates to, by its index in
-/// `ParsedContent::hydra_objects`.
+/// `ParsedContent::hydra_objects`. A `convert` or `recursive` of `None` is not known.
 pub(super) fn argument_value<'db>(
     db: &'db dyn ty_python_semantic::Db,
     env: &ProgramEnvironment<'db>,
     containers: &ContainerTypes<'db>,
     value: &ConfigValue,
-    convert: ConvertMode,
-    recursive: bool,
+    convert: Option<ConvertMode>,
+    recursive: Option<bool>,
     child: &impl Fn(usize) -> Type<'db>,
 ) -> ArgValue<'db> {
     let nested = |value| argument_value(db, env, containers, value, convert, recursive, child);
     match value {
-        ConfigValue::Mapping { node, .. } if recursive && value.has_target() => {
+        ConfigValue::Mapping { .. } if recursive.is_none() && value.has_target() => {
+            ArgValue::Type(Type::unknown())
+        }
+        ConfigValue::Mapping { node, .. } if recursive == Some(true) && value.has_target() => {
             // A `_target_` that is not a string is not parsed as a node.
             ArgValue::Type(node.map_or_else(Type::unknown, child))
         }
-        ConfigValue::Mapping { .. } if convert == ConvertMode::None => {
+        ConfigValue::Mapping { .. } | ConfigValue::Sequence(_) if convert.is_none() => {
+            ArgValue::Type(Type::unknown())
+        }
+        ConfigValue::Mapping { .. } if convert == Some(ConvertMode::None) => {
             ArgValue::Type(containers.dict_config)
         }
-        ConfigValue::Sequence(_) if convert == ConvertMode::None => {
+        ConfigValue::Sequence(_) if convert == Some(ConvertMode::None) => {
             ArgValue::Type(containers.list_config)
         }
         ConfigValue::Mapping { entries, .. } => ArgValue::Dict(
@@ -169,6 +175,7 @@ mod tests {
         let env = ProgramEnvironment::from_program(program(db, *config));
         let containers = ContainerTypes::new(db, &env);
         let child = |_| float_instance(db, &env);
+        let (convert, recursive) = (Some(convert), Some(recursive));
         let value = argument_value(db, &env, &containers, value, convert, recursive, &child);
         literal_type(db, &env, &value, None)
             .display(db, &env)

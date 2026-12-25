@@ -27,7 +27,7 @@ pub use keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, RECURSIVE_KEY,
     TARGET_KEY,
 };
-pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
+pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY, Setting};
 pub(crate) use lookup::EntryArgument;
 pub use lookup::ResolvedParameterContext;
 pub(crate) use model::MissingValue;

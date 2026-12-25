@@ -9,7 +9,8 @@ use tower_lsp::lsp_types::{Position, Range};
 
 use super::defaults::DefaultsList;
 use super::keywords::{
-    ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, TARGET_KEY,
+    ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, Setting,
+    TARGET_KEY,
 };
 use super::load::scalar_of;
 use super::package::PackageHeader;
@@ -288,14 +289,18 @@ impl HydraObject {
         suppressions.contains(&rule) || self.suppressed_rules.contains(&rule)
     }
 
-    pub fn convert_mode(&self, defaults: InstantiateDefaults) -> ConvertMode {
-        self.instantiate_options.convert.unwrap_or(defaults.convert)
+    /// The `_convert_` of this node, or `None` if it is not known.
+    pub fn convert_mode(&self, defaults: InstantiateDefaults) -> Option<ConvertMode> {
+        self.instantiate_options
+            .convert
+            .map_or(Some(defaults.convert), Setting::known)
     }
 
-    pub fn is_recursive(&self, defaults: InstantiateDefaults) -> bool {
+    /// The `_recursive_` of this node, or `None` if it is not known.
+    pub fn is_recursive(&self, defaults: InstantiateDefaults) -> Option<bool> {
         self.instantiate_options
             .recursive
-            .unwrap_or(defaults.recursive)
+            .map_or(Some(defaults.recursive), Setting::known)
     }
 
     /// Check if this HydraObject is marked as partial
@@ -356,12 +361,12 @@ impl InstantiateDirectives {
                 .convert
                 .as_ref()
                 .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
+                .map(|hp| Setting::Known(hp.value)),
             recursive: self
                 .recursive
                 .as_ref()
                 .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
+                .map(|hp| Setting::Known(hp.value)),
         }
     }
 }

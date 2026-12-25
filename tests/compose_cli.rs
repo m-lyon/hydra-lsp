@@ -1197,7 +1197,7 @@ fn test_a_node_above_an_unknown_value_is_still_checked() {
 }
 
 #[test]
-fn test_args_and_partial_can_be_interpolations() {
+fn test_hydra_keys_can_be_interpolations() {
     let dir = TempDir::new().unwrap();
     write(
         dir.path(),
@@ -1211,7 +1211,7 @@ fn test_args_and_partial_can_be_interpolations() {
             let result = check_in(dir.path(), &["conf", "--ignore", "no-runtime-context"]);
             let rule = |line: &String| {
                 let (_, rest) = line.split_once('[').unwrap();
-                rest.replace(']', ":")
+                rest.replacen(']', ":", 1)
             };
             result
                 .lines()
@@ -1221,6 +1221,12 @@ fn test_args_and_partial_can_be_interpolations() {
         };
 
         assert_eq!(check("  _args_: ${a}\n  seed: 1\n"), Vec::<String>::new());
+        assert_eq!(
+            check("  _recursive_: ${f}\n  _convert_: ${c}\n  root: [1]\n  batch: x\n  seed: 1\n"),
+            [
+                "invalid-argument-type: Invalid value for 'batch' of 'Data.__init__': expected 'int', found 'Literal[\"x\"]'"
+            ]
+        );
         assert_eq!(
             check("  _partial_: ${f}\n  root: ???\n  bogus: 1\n"),
             ["unknown-argument: Unknown parameter 'bogus' for 'Data.__init__'"]

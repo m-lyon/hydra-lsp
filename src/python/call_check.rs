@@ -147,7 +147,7 @@ pub(crate) fn check_calls(
                         &env,
                         &containers,
                         &object.parameters[argument].config,
-                        ConvertMode::All,
+                        Some(ConvertMode::All),
                         recursive,
                         &built_type,
                     );
@@ -602,6 +602,32 @@ not_recursive:
         assert_eq!(
             check(&db, &directive, InstantiateDefaults::default()),
             ["shapes.configure:14 model: DictConfig <- dict[str, str | int]"]
+        );
+    }
+
+    #[test]
+    fn interpolated_convert_and_recursive_leave_container_types_unknown() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+convert: {_target_: shapes.Model, _convert_: '${c}', width: x, layers: [1, 2]}
+recursive:
+  _target_: shapes.configure
+  _recursive_: '${f}'
+  model: {_target_: shapes.Model, width: 1}
+  options: {a: 1}
+nested:
+  _target_: shapes.stack
+  _convert_: all
+  _recursive_: '${f}'
+  layers: [{_target_: shapes.make_point, x: 1}]
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            [
+                "shapes.Model:1 width: int <- Literal[\"x\"]",
+                "shapes.configure:6 options: dict[str, int] | None <- DictConfig [DictConfig]",
+            ]
         );
     }
 
