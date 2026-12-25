@@ -89,7 +89,12 @@ pub(super) fn context_diagnostics(
             .is_some_and(|line| inline_suppressions(line).contains(&rule))
     };
     let mut reported: HashSet<(u32, u32, String)> = HashSet::new();
-    for context in &document.contexts.contexts {
+    let contexts = document.contexts.contexts.iter();
+    for (context, origin) in contexts.zip(&document.contexts.origins) {
+        let call = origin.python_call.as_ref();
+        if call.is_some_and(|call| call.ignored.contains(&rule)) {
+            continue;
+        }
         let search_path = context.resolve(db, python, document.open);
         let Some(group) = context.group_of(db, document.open, &search_path, path) else {
             continue;

@@ -894,6 +894,49 @@ fn test_an_ignored_call_does_not_hide_the_problems_of_another_call() {
 }
 
 #[test]
+fn test_equal_calls_that_ignore_different_rules_are_checked_apart() {
+    let two_calls = |overrides: &str, first: &str, second: &str| {
+        let call = format!("config_name=\"config\", overrides=[\"{overrides}\"]");
+        inferred_workspace(&format!(
+            "{call})  # hydrust: ignore[{first}]\n        compose({call})  # hydrust: ignore[{second}]\n        print("
+        ))
+    };
+    let dir = two_calls("size=tal", "invalid-runtime-context", "missing-argument");
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(result.lines().len(), 1, "{}", result.stdout);
+    assert!(result.stdout.contains("(from tests/test_model.py:7)"));
+
+    // Both calls give the same problem of the config.
+    let dir = two_calls("size=none", "invalid-runtime-context", "unresolved-default");
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), [MISSING_WIDTH]);
+}
+
+#[test]
+fn test_a_comment_on_a_call_ignores_an_unresolved_default() {
+    const UNRESOLVED: &str = "conf/config.yaml:2:";
+    let ignored = "config_name=\"config\")  # hydrust: ignore[unresolved-default]\n        ";
+    for (arguments, count) in [
+        (format!("{ignored}print("), 0),
+        (format!("{ignored}compose(config_name=\"config\""), 1),
+        ("config_name=\"config\"".to_string(), 1),
+    ] {
+        let dir = inferred_workspace(&arguments);
+        write(
+            dir.path(),
+            "conf/config.yaml",
+            "defaults:\n  - size: huge\n  - _self_\n",
+        );
+        let result = check_in(dir.path(), &["conf"]);
+        let lines = result.lines();
+        let found = lines
+            .iter()
+            .filter(|line| line.starts_with(UNRESOLVED) && line.contains("[unresolved-default]"))
+            .count();
+        assert_eq!(found, count, "{arguments}: {}", result.stdout);
+    }
+}
+
+#[test]
 fn test_a_compose_call_must_select_every_option() {
     for (overrides, expected) in [
         (

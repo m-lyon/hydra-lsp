@@ -93,27 +93,26 @@ pub(super) fn python_launches(
 }
 
 /// The launches of every Python file of the workspace, by the file name of the primary
-/// config. Equal contexts count once, with the call that ignores the fewest rules.
+/// config. Equal contexts whose calls ignore the same rules count once.
 #[salsa::tracked(returns(clone))]
 fn workspace_launches(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
 ) -> Arc<HashMap<String, Vec<PythonLaunch>>> {
     let mut launches: Vec<PythonLaunch> = Vec::new();
-    let mut seen: HashMap<Context, usize> = HashMap::new();
+    let mut seen: HashMap<(Context, BTreeSet<DiagnosticRule>), usize> = HashMap::new();
     for file in python_files(db, python).iter() {
         for launch in file_launches(db, python, *file).iter() {
             if launch.problem.is_none() {
-                if let Some(index) = seen.get(&launch.context) {
+                let key = (launch.context.clone(), launch.call.ignored.clone());
+                if let Some(index) = seen.get(&key) {
                     let known = &mut launches[*index].call;
-                    if (launch.call.ignored.len(), launch.call.is_main)
-                        < (known.ignored.len(), known.is_main)
-                    {
+                    if known.is_main && !launch.call.is_main {
                         *known = launch.call.clone();
                     }
                     continue;
                 }
-                seen.insert(launch.context.clone(), launches.len());
+                seen.insert(key, launches.len());
             }
             launches.push(launch.clone());
         }
