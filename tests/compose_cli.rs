@@ -1189,11 +1189,56 @@ fn test_a_node_above_an_unknown_value_is_still_checked() {
         "# @package _global_\ntrain:\n  _args_: {n: 1}\n",
     );
     assert_eq!(
-        check_in(dir.path(), &["conf", "--ignore", "invalid-hydra-parameter"]).lines(),
+        check_in(dir.path(), &["conf"]).lines(),
         [
             "conf/exp/fast.yaml:3:3: hint: [incomplete-runtime-context] 'train._args_' is not checked in the composed config: it merges onto '${my_resolver:1}', which hydrust does not resolve"
         ]
     );
+}
+
+#[test]
+fn test_args_can_be_an_interpolation() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "app/__init__.py",
+        "class Data:\n    def __init__(self, root, batch: int, *, seed: int): ...\n",
+    );
+    for header in ["", "# hydrust: run[-cp . -cn config]\n"] {
+        let check = |node: &str| {
+            let config = format!("{header}a: [/d, 8]\nm:\n  _target_: app.Data\n{node}");
+            write(dir.path(), "conf/config.yaml", &config);
+            let result = check_in(dir.path(), &["conf", "--ignore", "no-runtime-context"]);
+            let rule = |line: &String| {
+                let (_, rest) = line.split_once('[').unwrap();
+                rest.replace(']', ":")
+            };
+            result
+                .lines()
+                .iter()
+                .map(|line| rule(&line.to_string()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(check("  _args_: ${a}\n  seed: 1\n"), Vec::<String>::new());
+        assert_eq!(
+            check("  _args_: ${a}\n  bogus: 1\n"),
+            [
+                "missing-argument: Missing required parameter 'seed' for 'Data.__init__'",
+                "unknown-argument: Unknown parameter 'bogus' for 'Data.__init__'",
+            ]
+        );
+        for value in ["x-${a}", "1"] {
+            let found = check(&format!("  _args_: {value}\n  seed: 1\n"));
+            assert!(
+                found.contains(
+                    &"invalid-hydra-parameter: Invalid value for '_args_': must be a list"
+                        .to_string()
+                ),
+                "got: {found:?}"
+            );
+        }
+    }
 }
 
 #[test]

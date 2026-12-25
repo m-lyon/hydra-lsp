@@ -365,6 +365,7 @@ mod test_support {
             recursive: None,
             convert: None,
             args: None,
+            args_unknown: false,
             instantiate_options: Default::default(),
         }
     }

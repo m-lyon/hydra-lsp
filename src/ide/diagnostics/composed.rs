@@ -21,7 +21,7 @@ use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigScalar, ConfigValue, ConvertMode, HYDRA_KEYWORDS,
     HydraObject, HydraParameter, InstantiateDefaults, InstantiateOptions, MissingValue,
     PARTIAL_KEY, Parameter, PositionedValue, RECURSIVE_KEY, TARGET_KEY, YamlValue,
-    inline_suppressions, utf16_len,
+    inline_suppressions, is_interpolation, utf16_len,
 };
 
 /// Where a diagnostic of a launch is.
@@ -266,6 +266,7 @@ impl<'a> ComposedObjects<'a> {
                 ConvertMode::None,
             ),
             args: None,
+            args_unknown: false,
             instantiate_options: options.or(self.file_options(target.key_source)),
         });
 
@@ -277,10 +278,15 @@ impl<'a> ComposedObjects<'a> {
             if key == ARGS_KEY {
                 let range = self.range(entry.key_source);
                 let items = entry.value.items();
+                let unknown = matches!(
+                    &entry.value.kind,
+                    ComposedKind::Scalar(scalar) if is_interpolation(&scalar.text)
+                );
+                self.objects[index].args_unknown = unknown;
                 self.objects[index].args = Some(HydraParameter {
                     value: None,
                     line: range.start.line,
-                    invalid: items.is_none(),
+                    invalid: items.is_none() && !unknown,
                     key_start: range.start.character,
                     value_start: range.end.character,
                     value_end: range.end.character,

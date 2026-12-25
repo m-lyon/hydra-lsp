@@ -240,6 +240,8 @@ pub struct HydraObject {
     /// The value is `Some(InlineArgsText)` for inline flow sequences,
     /// `None` for block sequences or invalid values.
     pub args: Option<HydraParameter<Option<InlineArgsText>>>,
+    /// Whether `_args_` is an interpolation, so its positional arguments are not known.
+    pub args_unknown: bool,
     /// The `_convert_` and `_recursive_` Hydra applies to this node's arguments
     pub instantiate_options: InstantiateOptions,
 }

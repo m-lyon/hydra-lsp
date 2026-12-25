@@ -7,7 +7,7 @@ use ty_python_semantic::embed::{
 };
 use ty_python_semantic::types::Type;
 
-use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING};
+use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, is_interpolation};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
 pub(super) struct ContainerTypes<'db> {
@@ -105,28 +105,6 @@ fn scalar_type<'db>(
         ConfigScalar::Str(text) if text.contains("${") => str_instance(db, env),
         ConfigScalar::Str(text) => str_literal(db, text),
     }
-}
-
-/// Whether `text` is a single interpolation, such as `${model.width}` or
-/// `${oc.env:HOME,${x}}`, whose value can have any type.
-fn is_interpolation(text: &str) -> bool {
-    let Some(body) = text.strip_prefix("${") else {
-        return false;
-    };
-    let mut depth = 1;
-    for (index, ch) in body.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return index == body.len() - 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -350,15 +328,5 @@ mod tests {
         let env = ProgramEnvironment::from_program(program(&db, config));
         let containers = ContainerTypes::new(&db, &env);
         assert_eq!(containers.config_container(Type::unknown()), None);
-    }
-
-    #[test]
-    fn interpolations() {
-        assert!(is_interpolation("${a}"));
-        assert!(is_interpolation("${oc.env:A,${b}}"));
-        assert!(!is_interpolation("${a}${b}"));
-        assert!(!is_interpolation("x${a}"));
-        assert!(!is_interpolation("${a"));
-        assert!(!is_interpolation("$a"));
     }
 }

@@ -228,6 +228,7 @@ fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diag
         if param.is_required()
             && !accounted_for_by_keyword
             && !binding.is_positionally_covered(&param.name)
+            && !(binding.hydra_obj.args_unknown && param.binds_positionally())
         {
             let message = if positional_only {
                 format!(

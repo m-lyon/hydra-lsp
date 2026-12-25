@@ -38,6 +38,7 @@ pub use model::{
 pub use package::{PackageHeader, PackageSegment};
 pub use parse::parse;
 pub(crate) use position::{target_segments, utf16_len};
+pub(crate) use scalar::is_interpolation;
 pub use scalar::{ConfigScalar, MISSING, Scalar};
 pub use tree::{ConfigEntry, ConfigNode, NodeKind};
 

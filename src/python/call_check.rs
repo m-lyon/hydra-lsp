@@ -129,7 +129,8 @@ pub(crate) fn check_calls(
             })
             .collect();
 
-        let check = if object.is_partial() {
+        // Unknown positional arguments leave parameters unbound, as `_partial_` does.
+        let check = if object.is_partial() || object.args_unknown {
             check_partial_call(db, &env, callable, &args)
         } else {
             check_call(db, &env, callable, &args)
@@ -167,7 +168,9 @@ pub(crate) fn check_calls(
                 }
             })
             .collect();
-        built[index] = check.return_type;
+        if !object.args_unknown {
+            built[index] = check.return_type;
+        }
         checks[index] = Some(TargetCallCheck {
             callable: name,
             mismatches,
@@ -406,6 +409,43 @@ popen:
         assert_eq!(
             check(&db, yaml, InstantiateDefaults::default()),
             ["subprocess.Popen: no matching overload"]
+        );
+    }
+
+    #[test]
+    fn keywords_are_checked_when_args_is_an_interpolation() {
+        let tmp = workspace();
+        write_file(
+            &tmp.path().join("over.py"),
+            "\
+from typing import overload
+
+@overload
+def f(x: int, *, k: int) -> int: ...
+@overload
+def f(x: str, y: str, *, k: str) -> str: ...
+def f(*args, k): ...
+
+@overload
+def g(*, k: int) -> int: ...
+@overload
+def g(x: int, *, k: str) -> str: ...
+def g(*args, k): ...
+",
+        );
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+f: {_target_: over.f, _args_: '${a}', k: s}
+g: {_target_: over.g, _args_: '${a}', k: s}
+model: {_target_: shapes.Model, _args_: '${a}', layers: 1}
+parent:
+  _target_: shapes.build
+  factory: {_target_: shapes.Model, _partial_: true, _args_: '${a}'}
+  scale: {_target_: over.g, _args_: '${a}', k: s}
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            ["shapes.Model:3 layers: list[int] | None <- Literal[1]"]
         );
     }
 

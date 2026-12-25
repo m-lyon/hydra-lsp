@@ -20,7 +20,7 @@ use super::package::package_header;
 use super::position::{
     cp_to_utf16_col, entry_span, marker_to_line0, node_lsp_range, node_range, utf16_len,
 };
-use super::scalar::Scalar;
+use super::scalar::{Scalar, is_interpolation};
 use super::tree::ConfigNode;
 use crate::rules::DiagnosticRule;
 
@@ -305,7 +305,8 @@ fn extract_args_keyword(
     let span = entry_span(key_node, val_node, lines);
     let line = span.line;
     let Some(seq) = val_node.data.as_sequence() else {
-        return (HydraParameter::new(None, true, span), Vec::new());
+        let invalid = !is_interpolated(val_node);
+        return (HydraParameter::new(None, invalid, span), Vec::new());
     };
     let positional_params: Vec<Parameter> = seq
         .iter()
@@ -334,6 +335,10 @@ fn extract_args_keyword(
         HydraParameter::new(inline_info, false, span),
         positional_params,
     )
+}
+
+fn is_interpolated(node: &MarkedYamlOwned) -> bool {
+    node.data.as_str().is_some_and(is_interpolation)
 }
 
 /// Recursively extract all `_target_` references and their parameters
@@ -390,6 +395,7 @@ fn extract_hydra_objects(
             recursive,
             convert,
             args: None,
+            args_unknown: false,
             instantiate_options: options,
         });
         let ExtractedParameters {
@@ -399,6 +405,8 @@ fn extract_hydra_objects(
         } = extract_parameters(map, lines, scalars, options, hydra_objects);
         hydra_objects[obj_index].parameters = parameters;
         hydra_objects[obj_index].args = args;
+        hydra_objects[obj_index].args_unknown =
+            find_entry(map, ARGS_KEY).is_some_and(|(_, value)| is_interpolated(value));
 
         ConfigValue::Mapping {
             entries: entries.into(),
@@ -1801,6 +1809,21 @@ model:
                 .iter()
                 .all(|p| p.key() != Some("_args_"))
         );
+    }
+
+    #[test]
+    fn test_args_interpolation() {
+        for (value, unknown) in [
+            ("${a}", true),
+            ("'${a}'", true),
+            ("x-${a}", false),
+            ("1", false),
+        ] {
+            let parsed = parse(&format!("_target_: pkg.f\n_args_: {value}\n")).unwrap();
+            let object = &parsed.hydra_objects[0];
+            assert_eq!(object.args_unknown, unknown, "{value}");
+            assert_eq!(object.args.as_ref().unwrap().invalid, !unknown, "{value}");
+        }
     }
 
     /// A list nested inside `_args_` is positioned bracket to bracket. Passing a
