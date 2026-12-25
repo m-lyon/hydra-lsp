@@ -14,6 +14,7 @@
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument in a fragment is reported only in a runtime context that loads it.
 - Added the `conflicting-fragment` diagnostic, a warning on a `fragment` directive in a file that a `config-name` of the project file names without a wildcard.
+- Added the `unselected-option` diagnostic, a warning for an option that the defaults list leaves as `???` in a config that `@hydra.main` runs, when no runtime context is declared.
 - Added the `unsupported-override` diagnostic, an information for an override with a sweep function such as `range()`, `choice()` or `glob()`. `hydrust` does not compose that runtime context.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.

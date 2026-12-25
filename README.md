@@ -189,7 +189,7 @@ with initialize_config_module(config_module="my_app.conf", version_base=None):
 - `hydrust` skips any other call, such as one whose overrides are a function argument. If only the overrides cannot be read and the config gets no other context, the `no-runtime-context` hint names the call and gives the reason. Declare the context for those.
 - `compose` takes its config path from the `initialize`, `initialize_config_module` or `initialize_config_dir` call around it, or before it in the same function.
 - An override that Hydra rejects is an `invalid-runtime-context` error at the start of the config, and the message names the Python call.
-- An option that the defaults list leaves as `???` is the same error for a `compose` call, because nothing can select it after the call. For `@hydra.main` it is a `no-runtime-context` hint, because the command line can select it.
+- An option that the defaults list leaves as `???` is the same error for a `compose` call, because nothing can select it after the call. For `@hydra.main` it is an `unselected-option` warning, because the command line can select it. Add a `run` directive that selects an option, such as `# hydrust: run[-cp . -cn config size=small]`, and the config is checked in that context.
 - An option that only Python code registers, in the `ConfigStore`, is rejected if its group is also a directory. Ignore the error with a comment, as below.
 - Hidden directories, virtual environments and what a `.gitignore` in the workspace ignores are not read.
 

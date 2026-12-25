@@ -72,6 +72,7 @@ diagnostic_rules! {
     UnsupportedOverride => "unsupported-override", INFORMATION,
     NoRuntimeContext => "no-runtime-context", HINT,
     ConflictingFragment => "conflicting-fragment", WARNING,
+    UnselectedOption => "unselected-option", WARNING,
 }
 
 impl fmt::Display for DiagnosticRule {

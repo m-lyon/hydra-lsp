@@ -929,7 +929,7 @@ fn test_the_hint_says_why_a_call_is_skipped() {
 
 /// The user selects the option on the command line of the program.
 #[test]
-fn test_a_main_function_with_no_selected_option_is_a_hint() {
+fn test_a_main_function_with_no_selected_option_is_a_warning() {
     let dir = workspace_with_no_hydra_call();
     write(
         dir.path(),
@@ -937,10 +937,12 @@ fn test_a_main_function_with_no_selected_option_is_a_hint() {
         "import hydra\n\n\n@hydra.main(config_path=\"../conf\", config_name=\"config\")\ndef main(cfg): ...\n",
     );
     write(dir.path(), "conf/config.yaml", "defaults:\n  - db: ???\n");
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(result.code, 0);
     assert_eq!(
-        check_in(dir.path(), &["conf"]).lines(),
+        result.lines(),
         [
-            "conf/config.yaml:2:5: hint: [no-runtime-context] No option is selected for `db`: the runtime context of `@hydra.main` at app/cli.py:4 is not checked"
+            "conf/config.yaml:2:5: warning: [unselected-option] No option is selected for `db`, so the runtime context of `@hydra.main` at app/cli.py:4 is not checked: add a `run` directive with `db=<option>` to the primary config"
         ]
     );
 
@@ -951,4 +953,13 @@ fn test_a_main_function_with_no_selected_option_is_a_hint() {
             "conf/config.yaml:2:5: error: [invalid-runtime-context] Hydra rejects this runtime context: No option is selected for `db`: add `db=<option>` to the runtime context"
         ]
     );
+
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config db=mysql]\ndefaults:\n  - db: ???\n",
+    );
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(result.code, 0);
+    assert_eq!(result.lines(), Vec::<&str>::new());
 }
