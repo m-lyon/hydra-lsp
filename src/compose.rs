@@ -677,6 +677,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_delete_through_an_alias_of_a_hidden_value_is_not_an_error() {
+        let fixture = layered("val: ${my_resolver:1}\nother: ${val}\n", "val: {n: 1}\n");
+        let composition = composed(&fixture, "config", &["~other.root"]);
+        assert_eq!(composition.errors, []);
+        assert_eq!(composition.unknown.len(), 1);
+        assert!(composition.is_mostly_known());
+    }
+
     /// OmegaConf merges an override into the target of the interpolation only when the
     /// mapping of the override is above the interpolation.
     #[test]

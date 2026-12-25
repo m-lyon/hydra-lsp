@@ -266,6 +266,9 @@ impl<'a> Merged<'a> {
                 });
                 return None;
             }
+            if parent == Lookup::Hidden {
+                return None;
+            }
             let (Some(existing), Lookup::Found(parent)) = (existing, &parent) else {
                 return Some(ComposeErrorKind::DeleteKeyNotFound { key });
             };
