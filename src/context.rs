@@ -2,6 +2,7 @@
 //! path and overrides. The project file, the `run` header directive and the flags of
 //! `hydrust check call` declare the contexts, and Hydra calls in Python files state them.
 
+pub(crate) mod config_store;
 mod expand;
 mod glob;
 mod inferred;
@@ -15,6 +16,7 @@ mod reach;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
+use config_store::{Stored, workspace_store};
 pub(crate) use glob::has_wildcard;
 pub use inferred::PythonCall;
 pub(crate) use inferred::search_python_files;
@@ -62,16 +64,27 @@ impl Context {
         let declared = self
             .search_path
             .resolve(db, python, &self.base_directory)
-            .with_version_base(self.version_base);
-        let Some(file) = self.primary_file(db, open, &declared) else {
-            return declared;
+            .with_version_base(self.version_base)
+            .with_store(workspace_store(db, python));
+        let file = self.primary_file(db, open, &declared);
+        let stored = match self.primary_config.as_deref() {
+            Some(primary) if file.is_none() => declared.find_stored(primary),
+            _ => None,
         };
+        if file.is_none() && stored.is_none() {
+            return declared;
+        }
         let mut search_path = self.search_path.clone();
         if let Some(roots) = searchpath_override(&self.overrides) {
             search_path.extend(roots);
         } else {
-            let parsed = file.document.parsed(db);
-            let Some(tree) = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()) else {
+            let parsed = file.map(|file| file.document.parsed(db));
+            let tree = match (&parsed, &stored) {
+                (Some(parsed), _) => parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()),
+                (None, Some(Stored::Config(stored))) => stored.tree.as_ref(),
+                _ => None,
+            };
+            let Some(tree) = tree else {
                 return declared;
             };
             search_path.extend_from_config(tree);
@@ -79,6 +92,7 @@ impl Context {
         search_path
             .resolve(db, python, &self.base_directory)
             .with_version_base(self.version_base)
+            .with_store(workspace_store(db, python))
     }
 
     /// Find the file of the primary config on `search_path`. Return `None` if this launch

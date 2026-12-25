@@ -6,12 +6,15 @@ use std::sync::Arc;
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{Position, Range};
 
-use crate::compose::{ComposedKind, ComposedNode, Composition, OpenSet, Source, same_path};
-use crate::context::load_project_file;
+use crate::compose::{
+    ComposedKind, ComposedNode, Composition, OpenSet, PythonLocation, Resolution, Source,
+    resolve_default, same_path,
+};
+use crate::context::{Context, load_project_file, parent_group};
 use crate::ide::diagnostics::{OpenLaunches, composed_object, launch_label};
 use crate::python::environment::PythonConfig;
-use crate::yaml::HydraObject;
 use crate::yaml::document::Document;
+use crate::yaml::{DefaultsList, HydraObject};
 
 /// How many launches a label names.
 const NAMED_LAUNCHES: usize = 3;
@@ -19,11 +22,13 @@ const NAMED_LAUNCHES: usize = 3;
 /// The composed launches that load a document.
 pub(crate) struct DocumentCompositions {
     path: SystemPathBuf,
+    open: OpenSet,
     launches: Vec<Launch>,
 }
 
 struct Launch {
     label: String,
+    context: Context,
     composition: Arc<Composition>,
 }
 
@@ -56,10 +61,15 @@ impl DocumentCompositions {
             .into_iter()
             .map(|(context, composition)| Launch {
                 label: launch_label(&context),
+                context,
                 composition,
             })
             .collect();
-        (!launches.is_empty()).then_some(Self { path, launches })
+        (!launches.is_empty()).then_some(Self {
+            path,
+            open: open.clone(),
+            launches,
+        })
     }
 
     /// The call that the mapping at `mapping` describes in each launch. A launch in which it
@@ -109,6 +119,46 @@ impl DocumentCompositions {
             }
         }
         calls
+    }
+
+    /// Where each stored config that the defaults-list entry at `position` selects is defined.
+    pub(crate) fn stored_definitions(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        defaults: &DefaultsList,
+        position: Position,
+    ) -> Vec<PythonLocation> {
+        let contains = |range: Range| range.start <= position && position <= range.end;
+        let Some(entry) = defaults.entries.iter().find(|entry| contains(entry.range)) else {
+            return Vec::new();
+        };
+        let mut found: Vec<PythonLocation> = Vec::new();
+        for Launch {
+            context,
+            composition,
+            ..
+        } in &self.launches
+        {
+            let search_path = context.resolve(db, python, &self.open);
+            for id in composition.configs_at(&self.path) {
+                let group = parent_group(&composition.config(id).config_path);
+                let selected = resolve_default(db, &search_path, &self.open, group, entry)
+                    .into_iter()
+                    .filter(|resolved| contains(resolved.range));
+                for config in selected.flat_map(|resolved| match resolved.resolution {
+                    Resolution::Stored(config) => vec![config],
+                    Resolution::MaybeStored(configs) => configs,
+                    _ => Vec::new(),
+                }) {
+                    let definition = config.definition();
+                    if !found.contains(definition) {
+                        found.push(definition.clone());
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The start and end of the mappings of the document that have a `_target_` in a launch.

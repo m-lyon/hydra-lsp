@@ -73,6 +73,7 @@ pub(super) fn parse_value(text: &str, source: Source) -> ComposedNode {
         let mut mapping = ComposedMapping {
             entries: Vec::new(),
             sources: vec![source],
+            class: None,
         };
         for item in split_top_level(inner, ',') {
             let parts = split_top_level(item, ':');
@@ -101,7 +102,7 @@ pub(super) fn parse_value(text: &str, source: Source) -> ComposedNode {
     } else {
         ComposedKind::Scalar(primitive(text))
     };
-    ComposedNode { source, kind }
+    ComposedNode::untyped(source, kind)
 }
 
 /// A bare value, with the type Hydra gives it. The scalar is written so that

@@ -2,7 +2,7 @@
 
 use ruff_db::files::{File, FilePath};
 use ruff_db::system::SystemPathBuf;
-use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
+use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range};
 
 use crate::database::HydraDatabase;
 use crate::ide::diagnostics::narrow_overloads;
@@ -73,15 +73,7 @@ fn definition_ranges(definition_info: &DefinitionInfo) -> Vec<SourceRange> {
     ranges
 }
 
-/// The response for `ranges` in the file at `uri`.
-pub(crate) fn definition_response(uri: &Url, ranges: Vec<SourceRange>) -> GotoDefinitionResponse {
-    let mut locations: Vec<Location> = ranges
-        .into_iter()
-        .map(|range| Location {
-            uri: uri.clone(),
-            range: range.into(),
-        })
-        .collect();
+pub(crate) fn definition_response(mut locations: Vec<Location>) -> GotoDefinitionResponse {
     if locations.len() == 1 {
         GotoDefinitionResponse::Scalar(locations.remove(0))
     } else {

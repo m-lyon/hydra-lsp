@@ -18,6 +18,7 @@ mod tree;
 
 pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletionContext, completion_context_from_text};
+pub(crate) use defaults::defaults_list;
 pub use defaults::{
     ConfigDefault, DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList,
     GroupDefault, RangedText, normalize_config_path,

@@ -8,6 +8,7 @@ use ruff_python_ast::{self as ast, Expr, Stmt};
 use crate::compose::VersionBase;
 
 const HYDRA_MODULE: &str = "hydra";
+const CONFIG_STORE: &str = "hydra.core.config_store.ConfigStore";
 const VERSION_BASE: &str = "version_base";
 pub(super) const OVERRIDES: &str = "overrides";
 
@@ -42,12 +43,19 @@ enum Binding {
     Other,
 }
 
+/// What an import binds to a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Imported<'a> {
+    Module(&'a str),
+    /// A name in a module, from an absolute import.
+    Member(&'a str, &'a str),
+}
+
 #[derive(Default)]
 pub(super) struct PythonNames<'a> {
-    /// The names bound to the `hydra` module.
-    modules: Vec<&'a str>,
-    /// The names bound to an attribute of `hydra`, with the attribute.
-    attributes: Vec<(&'a str, &'a str)>,
+    imports: Vec<(&'a str, Imported<'a>)>,
+    /// The names bound to `ConfigStore.instance()`, once for each time.
+    stores: Vec<&'a str>,
     constants: HashMap<&'a str, Literal<'a>>,
     /// The module-level names that hold a list or a tuple, with its items.
     sequences: HashMap<&'a str, &'a [Expr]>,
@@ -100,19 +108,76 @@ impl<'a> PythonNames<'a> {
     /// The attribute of `hydra` that `callee` names, such as `compose`.
     pub(super) fn hydra_attribute(&self, callee: &'a Expr) -> Option<&'a str> {
         match callee {
-            Expr::Name(name) => self
-                .attributes
-                .iter()
-                .find(|(bound, _)| *bound == name.id.as_str())
-                .map(|(_, attribute)| *attribute),
+            Expr::Name(name) => self.imported(name).find_map(|imported| match imported {
+                Imported::Member(HYDRA_MODULE, attribute) => Some(attribute),
+                _ => None,
+            }),
             Expr::Attribute(attribute) => match &*attribute.value {
-                Expr::Name(name) if self.modules.contains(&name.id.as_str()) => {
-                    Some(attribute.attr.as_str())
-                }
+                Expr::Name(name) => self
+                    .imported(name)
+                    .any(|imported| imported == Imported::Module(HYDRA_MODULE))
+                    .then_some(attribute.attr.as_str()),
                 _ => None,
             },
             _ => None,
         }
+    }
+
+    fn imported(&self, name: &'a ast::ExprName) -> impl Iterator<Item = Imported<'a>> + '_ {
+        self.imports
+            .iter()
+            .filter(|(bound, _)| *bound == name.id.as_str())
+            .map(|(_, imported)| *imported)
+    }
+
+    /// The absolute name of what `expr` names, such as `hydra.core.config_store.ConfigStore`.
+    fn qualified(&self, expr: &'a Expr) -> Option<String> {
+        match expr {
+            Expr::Name(name) => self.imported(name).next().map(|imported| match imported {
+                Imported::Module(module) => module.to_string(),
+                Imported::Member(module, member) => format!("{module}.{member}"),
+            }),
+            Expr::Attribute(attribute) => Some(format!(
+                "{}.{}",
+                self.qualified(&attribute.value)?,
+                attribute.attr
+            )),
+            _ => None,
+        }
+    }
+
+    fn is_config_store(&self, class: &'a Expr) -> bool {
+        self.qualified(class).as_deref() == Some(CONFIG_STORE)
+    }
+
+    /// Whether `expr` is `ConfigStore.instance()` or `ConfigStore()`, which are the same object.
+    fn is_store_instance(&self, expr: &'a Expr) -> bool {
+        let Expr::Call(call) = expr else {
+            return false;
+        };
+        self.is_config_store(&call.func)
+            || matches!(
+                &*call.func,
+                Expr::Attribute(callee)
+                    if callee.attr.as_str() == "instance" && self.is_config_store(&callee.value)
+            )
+    }
+
+    /// Whether `callee` is the `store` method of the `ConfigStore`, also through a name such as
+    /// `cs`.
+    pub(super) fn is_store_call(&self, callee: &'a Expr) -> bool {
+        let Expr::Attribute(callee) = callee else {
+            return false;
+        };
+        callee.attr.as_str() == "store"
+            && match &*callee.value {
+                Expr::Name(name) => {
+                    let name = name.id.as_str();
+                    let instances = self.stores.iter().filter(|store| **store == name).count();
+                    instances > 0 && self.bindings.get(name).map(Vec::len) == Some(instances)
+                }
+                instance => self.is_store_instance(instance),
+            }
     }
 
     /// The value of `expr`: a literal, or a name that the module binds once, to a literal.
@@ -243,20 +308,33 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
                         top_level
                     };
                     self.bind(bound, Binding::Import);
-                    if imported == HYDRA_MODULE {
-                        self.modules.push(bound);
-                    }
+                    self.imports.push((bound, Imported::Module(imported)));
                 }
             }
             Stmt::ImportFrom(import) => {
-                let from_hydra = import.level == 0
-                    && import.module.as_ref().map(ast::Identifier::as_str) == Some(HYDRA_MODULE);
+                let module = import.module.as_ref().filter(|_| import.level == 0);
                 for alias in &import.names {
                     let bound = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
                     self.bind(bound, Binding::Import);
-                    if from_hydra {
-                        self.attributes.push((bound, alias.name.as_str()));
+                    if let Some(module) = module {
+                        let member = Imported::Member(module.as_str(), alias.name.as_str());
+                        self.imports.push((bound, member));
                     }
+                }
+            }
+            Stmt::Assign(assign) => {
+                if let [Expr::Name(name)] = assign.targets.as_slice()
+                    && self.is_store_instance(&assign.value)
+                {
+                    self.stores.push(name.id.as_str());
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if let Expr::Name(name) = &*assign.target
+                    && let Some(value) = &assign.value
+                    && self.is_store_instance(value)
+                {
+                    self.stores.push(name.id.as_str());
                 }
             }
             Stmt::FunctionDef(function) => self.bind(function.name.as_str(), Binding::Other),
@@ -285,6 +363,11 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
 
     fn visit_parameter(&mut self, parameter: &'a ast::Parameter) {
         self.bind(parameter.name.as_str(), Binding::Parameter);
+        if let Some(annotation) = &parameter.annotation
+            && self.is_config_store(annotation)
+        {
+            self.stores.push(parameter.name.as_str());
+        }
         visitor::walk_parameter(self, parameter);
     }
 

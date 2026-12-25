@@ -11,7 +11,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Function signatures with parameter details
   - Class information and docstrings
   - Type annotations
-- ✅ **Go to Definition**: Jump from YAML `_target_` to Python source file
+- ✅ **Go to Definition**: Jump from YAML `_target_`, or a defaults-list entry that selects a `ConfigStore` config, to Python source file
 - ✅ **Diagnostics**: Parameter validation including:
   - Unknown parameters (unless `**kwargs` present)
   - Missing required parameters
@@ -180,7 +180,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. `hydrust` does not read `ConfigStore`: a defaults-list entry that selects a config from it is an `unresolved-default` error.
+In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. `hydrust` also reads the configs that the Python files of the workspace store in `ConfigStore`, and checks values against their dataclasses. It does not read `hydra-zen` stores, or stores in installed packages.
 
 #### Fragments
 

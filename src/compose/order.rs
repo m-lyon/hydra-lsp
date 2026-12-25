@@ -4,6 +4,7 @@
 //! with no `_self_` gets one at the end.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::Range;
@@ -13,10 +14,11 @@ use super::composition::{
 };
 use super::defaults::{in_hydra_group, is_dynamic};
 use super::search_path::ResolvedSearchPath;
-use super::source::OpenDocuments;
+use super::source::{ConfigDocument, OpenDocuments};
 use super::tree::ConfigId;
 use super::unknown::{Unknown, UnknownKind};
 use super::value::split_top_level;
+use crate::context::config_store::{Stored, StoredConfig};
 use crate::context::{Override, OverrideKind, has_wildcard, is_group_key};
 use crate::yaml::document::ParsedYaml;
 use crate::yaml::{
@@ -541,6 +543,33 @@ pub(super) fn is_hydra_key(key: &str) -> bool {
     key.split(['/', '.', '@']).next() == Some("hydra")
 }
 
+fn stored_document(stored: &StoredConfig) -> (SystemPathBuf, ConfigDocument) {
+    let path = stored.definition().path.clone();
+    (path, ConfigDocument::Python(stored.definition().file))
+}
+
+/// Why the config that `stored` gives at `config_path` is not known.
+fn stored_unknown(config_path: String, stored: &Stored) -> UnknownKind {
+    let calls = |configs: &[Arc<StoredConfig>]| {
+        let calls = configs.iter().map(|config| config.call.to_string());
+        calls.collect()
+    };
+    match stored {
+        Stored::Config(config) => UnknownKind::StoredNotRead {
+            config_path,
+            call: config.call.to_string(),
+        },
+        Stored::Several(configs) => UnknownKind::StoredTwice {
+            config_path,
+            calls: calls(configs),
+        },
+        Stored::Possible(call) => UnknownKind::StoredNameNotRead {
+            config_path,
+            call: call.to_string(),
+        },
+    }
+}
+
 fn flatten(tree: &Tree, order: &mut Vec<ConfigId>) {
     if tree.children.is_empty() {
         order.push(tree.id);
@@ -613,9 +642,37 @@ impl Builder<'_> {
         }
 
         let config_path = default.config_path();
-        let Some(file) = self
+        let file = self
             .search_path
-            .find_config(self.db, self.open, &config_path)
+            .find_config(self.db, self.open, &config_path);
+        let stored = match self.search_path.find_stored(&config_path) {
+            Some(Stored::Config(stored)) => Some(stored),
+            // A name that hydrust cannot read is probably not the name of this file.
+            Some(Stored::Possible(_)) if file.is_some() => None,
+            Some(stored) => {
+                let kind = stored_unknown(config_path, &stored);
+                self.unknown(default.choice.unwrap_or(default.cause), kind);
+                return None;
+            }
+            None => None,
+        };
+        if let Some(stored) = stored.as_ref().filter(|stored| stored.node.is_none()) {
+            let kind = UnknownKind::StoredNotRead {
+                config_path: config_path.clone(),
+                call: stored.call.to_string(),
+            };
+            self.unknown(
+                default.choice.clone().unwrap_or(default.cause.clone()),
+                kind,
+            );
+            if file.is_none() {
+                self.set_known_choice(key, &default);
+                return None;
+            }
+        }
+        let Some((path, document)) = file
+            .map(|file| (file.path, file.document))
+            .or_else(|| stored.as_deref().map(stored_document))
         else {
             if default.optional {
                 return None;
@@ -662,7 +719,7 @@ impl Builder<'_> {
         // A default whose config is not found is not counted: it has a problem of its
         // own, and Hydra stops there.
         self.set_known_choice(key, &default);
-        let parsed = file.document.parsed(self.db);
+        let parsed = document.parsed(self.db);
         let content = match parsed.result() {
             Ok(content) => content,
             Err(error) => {
@@ -670,7 +727,7 @@ impl Builder<'_> {
                 // The check of the primary config itself gives its parse error.
                 if default.cause != Cause::Primary {
                     let kind = ComposeErrorKind::ConfigNotParsed {
-                        path: file.path.clone(),
+                        path: path.clone(),
                         error: error.to_string(),
                     };
                     self.error(default.choice.unwrap_or(default.cause), kind);
@@ -679,15 +736,32 @@ impl Builder<'_> {
             }
         };
 
-        let header = content
-            .package
+        let (header, defaults) = match (&stored, document) {
+            (Some(stored), ConfigDocument::Python(_)) => (&stored.package, &stored.defaults),
+            _ => (&content.package, &content.defaults),
+        };
+        if let Some(stored) = &stored
+            && stored.defaults.is_some()
+            && !matches!(document, ConfigDocument::Python(_))
+        {
+            let kind = ComposeErrorKind::SchemaWithDefaults {
+                config_path: config_path.clone(),
+                call: stored.call.to_string(),
+            };
+            self.error(
+                default.choice.clone().unwrap_or(default.cause.clone()),
+                kind,
+            );
+        }
+        let header = header
             .as_ref()
             .and_then(|header| default.header_package(header, self.legacy));
         let package = default.final_package(header, self.legacy);
         let id = ConfigId(self.configs.len() as u32);
         self.configs.push(ComposedConfig {
-            path: file.path.clone(),
-            document: file.document,
+            path: path.clone(),
+            document,
+            stored: stored.clone(),
             config_path: config_path.clone(),
             package: package.clone(),
             included_by: default.included_by.clone(),
@@ -695,13 +769,12 @@ impl Builder<'_> {
         });
         self.parsed.push(parsed.clone());
 
-        let entries = content
-            .defaults
+        let entries = defaults
             .as_ref()
             .map_or(&[][..], |defaults| defaults.entries.as_slice());
         let mut items: Vec<Item> = entries
             .iter()
-            .filter_map(|entry| self.item(entry, id, &file.path, &group_path, &package))
+            .filter_map(|entry| self.item(entry, id, &path, &group_path, &package))
             .collect();
         let second_self = entries
             .iter()
@@ -709,7 +782,7 @@ impl Builder<'_> {
             .nth(1);
         if let Some(entry) = second_self {
             let cause = Cause::Entry {
-                path: file.path.clone(),
+                path: path.clone(),
                 range: entry.range,
             };
             self.error(cause, ComposeErrorKind::DuplicateSelf);

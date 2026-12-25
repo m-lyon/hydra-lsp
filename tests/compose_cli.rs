@@ -261,7 +261,7 @@ fn test_check_call_gives_no_override_error_where_config_store_can_make_the_launc
     assert_eq!(
         result.lines(),
         [
-            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
         ]
     );
 }
@@ -350,7 +350,7 @@ fn test_a_sweep_function_is_reported_once_and_the_file_is_still_checked() {
         result.lines(),
         [
             "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this runtime context is not composed",
-            "conf/config.yaml:2:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
+            "conf/config.yaml:2:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error",
             "conf/config.yaml:4:13: error: [unresolved-import] Could not resolve module: 'missing_package'",
         ]
     );
@@ -535,7 +535,7 @@ fn test_a_wildcard_option_checks_the_primary_config_for_each_file_of_the_group()
         result.lines(),
         [
             "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `+experiment=*`: The defaults list selects the config group `experiment` more than once. To change its option, use `experiment=*`",
-            "conf/config.yaml:3:16: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
+            "conf/config.yaml:3:16: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error",
         ]
     );
 }
@@ -1341,7 +1341,7 @@ fn test_a_launch_that_config_store_can_change_keeps_the_check_of_each_file() {
     assert_eq!(
         check_in(dir.path(), &["conf"]).lines(),
         [
-            "conf/config.yaml:3:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
+            "conf/config.yaml:3:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error",
             "conf/model/base.yaml:1:11: error: [missing-argument] Missing required parameter 'batch' for 'Data.__init__'",
         ]
     );

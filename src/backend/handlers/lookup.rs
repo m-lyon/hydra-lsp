@@ -24,41 +24,9 @@ use crate::yaml::ParsedContent;
 use crate::yaml::document::{self, Document};
 
 impl HydraLspBackend {
-    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
-    pub(super) async fn cursor_lookup<T: Send + 'static>(
-        &self,
-        params: &TextDocumentPositionParams,
-        feature: fn(&FeatureToggles) -> bool,
-        request: &'static str,
-        failure_context: Option<&'static str>,
-        job: impl FnOnce(
-            &HydraDatabase,
-            PythonConfig,
-            &ParsedContent,
-            Position,
-        ) -> std::result::Result<Option<T>, ResolveError>
-        + Send
-        + 'static,
-    ) -> Result<Option<T>> {
-        let outcome = self
-            .cursor_job(
-                params,
-                feature,
-                request,
-                move |db, python_config, cursor| {
-                    let parsed = document::parsed_yaml(db, cursor.doc);
-                    let Ok(content) = parsed.result() else {
-                        return Ok(None);
-                    };
-                    job(db, python_config, content, cursor.position)
-                },
-            )
-            .await?;
-        Ok(self.resolved_answer(outcome, failure_context))
-    }
-
-    /// Like [`Self::cursor_lookup`], with the launches that load the document. The document
-    /// must be a Hydra file, or a file that a launch loads.
+    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot, with the
+    /// launches that load the document. The document must be a Hydra file, or a file that a
+    /// launch loads.
     pub(super) async fn composed_lookup<T: Send + 'static>(
         &self,
         params: &TextDocumentPositionParams,

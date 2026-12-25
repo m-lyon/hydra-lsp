@@ -15,10 +15,12 @@ use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::Context;
+use super::config_store::{ConfigStore, Stored, workspace_store};
 use super::launch::strip_extension;
 use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
 use super::overrides::Override;
 use super::python_names::{OVERRIDES, PythonNames, argument, has_unpacking};
+use super::reach::{Reach, reach};
 use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, same_path};
 use crate::python::environment::PythonConfig;
 use crate::python::reachable::parsed_file_for_config;
@@ -69,6 +71,7 @@ pub(super) struct PythonLaunch {
 /// when a config needs it.
 pub(crate) fn search_python_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) {
     workspace_launches(db, python);
+    workspace_store(db, python);
 }
 
 /// The launches of the Python files whose primary config is the config file `path`.
@@ -82,20 +85,37 @@ pub(super) fn python_launches(
         return Vec::new();
     };
     let by_file_name = workspace_launches(db, python);
-    let Some(launches) = by_file_name.get(file_name) else {
-        return Vec::new();
-    };
-    launches
-        .iter()
-        .filter(|launch| {
-            let search_path = launch.context.resolve(db, python, open);
-            launch
-                .context
-                .primary_file(db, open, &search_path)
-                .is_some_and(|file| same_path(&file.path, path))
-        })
-        .cloned()
-        .collect()
+    let named = by_file_name.get(file_name).into_iter().flatten();
+    let named = named.filter(|launch| {
+        let search_path = launch.context.resolve(db, python, open);
+        launch
+            .context
+            .primary_file(db, open, &search_path)
+            .is_some_and(|file| same_path(&file.path, path))
+    });
+    let store = workspace_store(db, python);
+    let stored = by_file_name.values().flatten().filter(|launch| {
+        launch.problem.is_none()
+            && has_stored_primary(db, python, open, &store, &launch.context)
+            && reach(db, python, open, &launch.context, path) == Reach::Reached
+    });
+    named.chain(stored).cloned().collect()
+}
+
+/// Whether only `ConfigStore` has the primary config of `context`. The files that the launch
+/// loads then show its diagnostics.
+fn has_stored_primary(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    open: &dyn OpenDocuments,
+    store: &ConfigStore,
+    context: &Context,
+) -> bool {
+    let primary = context.primary_config.as_deref();
+    primary.is_some_and(|primary| matches!(store.find(primary), Some(Stored::Config(_)))) && {
+        let search_path = context.resolve(db, python, open);
+        context.primary_file(db, open, &search_path).is_none()
+    }
 }
 
 /// The launches of every Python file of the workspace, by the file name of the primary
@@ -138,7 +158,10 @@ fn workspace_launches(
 /// The Python files under the workspace root, closest first. Hidden and ignored
 /// directories, virtual environments and symlinks are skipped.
 #[salsa::tracked(returns(clone))]
-fn python_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) -> Arc<Vec<File>> {
+pub(super) fn python_files(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+) -> Arc<Vec<File>> {
     let mut files = Vec::new();
     let mut pending: VecDeque<(SystemPathBuf, Vec<Arc<Gitignore>>)> =
         VecDeque::from([(python.workspace_root(db).clone(), Vec::new())]);
@@ -203,6 +226,17 @@ fn is_ignored(ignores: &[Arc<Gitignore>], path: &SystemPath, is_directory: bool)
         .is_some_and(|found| matches!(found, Match::Ignore(_)))
 }
 
+/// Whether the Python file `file` contains `text`.
+pub(super) fn mentions(db: &dyn ruff_db::Db, file: File, text: &str) -> bool {
+    // `source_text` would keep the text of every Python file in memory.
+    let _ = file.revision(db);
+    file.path(db).as_system_path().is_some_and(|path| {
+        db.system()
+            .read_to_string(path)
+            .is_ok_and(|content| content.contains(text))
+    })
+}
+
 #[salsa::tracked(returns(clone))]
 fn file_launches(
     db: &dyn ty_python_semantic::Db,
@@ -212,13 +246,7 @@ fn file_launches(
     let Some(path) = file.path(db).as_system_path() else {
         return Arc::default();
     };
-    // `source_text` would keep the text of every Python file in memory.
-    let _ = file.revision(db);
-    let mentions_hydra = db
-        .system()
-        .read_to_string(path)
-        .is_ok_and(|text| text.contains("hydra"));
-    if !mentions_hydra {
+    if !mentions(db, file, "hydra") {
         return Arc::default();
     }
     let parsed = parsed_file_for_config(db, python, file);

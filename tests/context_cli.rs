@@ -13,7 +13,7 @@ const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
 /// A primary config that selects one option that exists and one that does not.
 const PRIMARY: &str = "defaults:\n  - db@main: mysql\n  - db: oracle\n";
 
-const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error";
+const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error";
 
 const MAIN_SOURCE: &str = "import hydra\n\n\n@hydra.main(version_base=None, config_path=\"../conf\", config_name=\"config\")\ndef main(cfg):\n    pass\n\n\n@hydra.main(config_path=CONFIG_DIR, config_name=\"config\")\ndef dynamic(cfg):\n    pass\n\n\ndef plain(cfg):\n    pass\n";
 
@@ -89,7 +89,7 @@ const NO_CONTEXT_PRIMARY: &str = "conf/config.yaml:1:1: hint: [no-runtime-contex
 
 const NO_CONTEXT_BASELINE: &str = "extra/experiment/baseline.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
 
-const UNRESOLVED_SQLITE: &str = "extra/experiment/baseline.yaml:2:10: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error";
+const UNRESOLVED_SQLITE: &str = "extra/experiment/baseline.yaml:2:10: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error";
 
 #[test]
 fn test_no_declaration_keeps_the_single_file_check() {
@@ -596,7 +596,7 @@ fn test_run_directive_adds_a_context_to_the_project_file() {
     assert_eq!(
         both.lines(),
         [
-            "conf/config.yaml:4:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+            "conf/config.yaml:4:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
         ]
     );
 }
@@ -617,7 +617,7 @@ fn test_run_directive_states_the_context_of_a_file() {
     assert_eq!(
         result.lines(),
         [
-            "extra/experiment/baseline.yaml:3:10: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
+            "extra/experiment/baseline.yaml:3:10: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error",
             UNRESOLVED_ORACLE,
         ]
     );
@@ -691,7 +691,7 @@ fn test_unresolved_default_can_be_suppressed() {
     assert_eq!(
         inline.lines(),
         [
-            "conf/config.yaml:4:9: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+            "conf/config.yaml:4:9: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
         ]
     );
 }

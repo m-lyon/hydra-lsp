@@ -43,6 +43,21 @@ pub enum UnknownKind {
     NotAMapping {
         config_path: String,
     },
+    /// The content of a stored config.
+    StoredNotRead {
+        config_path: String,
+        call: String,
+    },
+    /// Several calls store the config.
+    StoredTwice {
+        config_path: String,
+        calls: Vec<String>,
+    },
+    /// The call can store the config that the launch needs.
+    StoredNameNotRead {
+        config_path: String,
+        call: String,
+    },
     DeleteThroughInterpolation,
     /// Only the value at `path` is not known, and what is below it.
     MergeOntoInterpolation {
@@ -102,6 +117,18 @@ impl Unknown {
             IncludeCycle { config_path } => format!("the config '{config_path}' includes itself"),
             TooManyConfigs => format!("it loads more than {MAX_CONFIGS} configs"),
             NotAMapping { config_path } => format!("the config '{config_path}' is not a mapping"),
+            StoredNotRead { config_path, call } => {
+                format!(
+                    "hydrust cannot read the content of the stored config '{config_path}' ({call})"
+                )
+            }
+            StoredTwice { config_path, calls } => format!(
+                "hydrust does not know which call stores the config '{config_path}' last ({})",
+                calls.join(", ")
+            ),
+            StoredNameNotRead { config_path, call } => format!(
+                "hydrust does not find the config '{config_path}', and cannot read the name of the config that {call} stores"
+            ),
             DeleteThroughInterpolation => format!(
                 "the override '{written}' goes through an interpolation that hydrust does not resolve"
             ),

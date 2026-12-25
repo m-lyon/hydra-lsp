@@ -136,7 +136,7 @@ pub fn normalize_config_path(path: &str) -> String {
 }
 
 /// The defaults list of the config `root`, when it has a `defaults` key that holds a list.
-pub(super) fn defaults_list(root: &ConfigNode) -> Option<DefaultsList> {
+pub(crate) fn defaults_list(root: &ConfigNode) -> Option<DefaultsList> {
     let entry = root.entry(DEFAULTS_KEY)?;
     let entries = entry.value.items()?.iter().map(defaults_entry).collect();
     Some(DefaultsList {

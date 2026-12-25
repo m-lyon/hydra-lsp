@@ -1,14 +1,18 @@
 //! The config search path: the ordered roots Hydra looks for configs in, and the lookup of
 //! a config or a config group in them.
 
+use std::sync::Arc;
+
 use ruff_db::files::{FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
+use tower_lsp::lsp_types::Range;
 
 use super::source::{ConfigDocument, OpenDocuments};
 use super::tree::Source;
 use super::unknown::UnknownKind;
 use super::value::parse_value;
 use super::version_base::VersionBase;
+use crate::context::config_store::{ConfigStore, Stored};
 use crate::context::{CONFIG_EXTENSION, Override, OverrideKind};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
@@ -186,6 +190,7 @@ impl ConfigSearchPath {
             directories,
             unknown_roots,
             version_base: VersionBase::default(),
+            store: Arc::default(),
         }
     }
 }
@@ -199,6 +204,8 @@ pub struct ResolvedSearchPath {
     unknown_roots: Vec<UnknownKind>,
     /// Which extensions Hydra keeps on a config name.
     version_base: VersionBase,
+    /// Hydra looks here after it looks in the roots.
+    store: Arc<ConfigStore>,
 }
 
 /// Where a config is on a search path.
@@ -229,6 +236,7 @@ impl ResolvedSearchPath {
             directories: directories.into_iter().map(Some).collect(),
             unknown_roots: Vec::new(),
             version_base: VersionBase::default(),
+            store: Arc::default(),
         }
     }
 
@@ -237,6 +245,33 @@ impl ResolvedSearchPath {
     pub fn with_version_base(mut self, version_base: VersionBase) -> Self {
         self.version_base = version_base;
         self
+    }
+
+    /// This search path, with the configs of `store`.
+    #[must_use]
+    pub(crate) fn with_store(mut self, store: Arc<ConfigStore>) -> Self {
+        self.store = store;
+        self
+    }
+
+    pub(crate) fn store(&self) -> &ConfigStore {
+        &self.store
+    }
+
+    /// What `ConfigStore` has at `config_path`. If a root has a file there too, Hydra merges the
+    /// file onto it.
+    pub(crate) fn find_stored(&self, config_path: &str) -> Option<Stored> {
+        self.store.find(config_path)
+    }
+
+    /// Where the call that stores the config `config_path` is, if hydrust knows it.
+    pub fn stored_at(&self, config_path: &str) -> Option<(SystemPathBuf, Range)> {
+        let location = match self.find_stored(config_path)? {
+            Stored::Config(config) => config.call.location.clone(),
+            Stored::Several(configs) => configs.last()?.call.location.clone(),
+            Stored::Possible(call) => call.location,
+        };
+        Some((location.path, location.range))
     }
 
     pub fn version_base(&self) -> VersionBase {
@@ -293,12 +328,13 @@ impl ResolvedSearchPath {
     }
 
     /// Whether a root has a directory for the group `group_path`, such as `db` or
-    /// `server/apache`. The empty group is the root itself.
+    /// `server/apache`, or `ConfigStore` has a config in it. The empty group is the root itself.
     pub fn has_group(&self, db: &dyn ruff_db::Db, group_path: &str) -> bool {
-        self.known_directories().any(|(_, directory)| {
-            let path = SystemPath::absolute(group_path, directory);
-            matches!(system_path_to_file(db, path), Err(FileError::IsADirectory))
-        })
+        self.store.has_group(group_path)
+            || self.known_directories().any(|(_, directory)| {
+                let path = SystemPath::absolute(group_path, directory);
+                matches!(system_path_to_file(db, path), Err(FileError::IsADirectory))
+            })
     }
 
     /// Where the config file `path` is on this search path: under the first root that

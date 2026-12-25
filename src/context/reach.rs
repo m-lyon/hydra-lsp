@@ -2,9 +2,11 @@
 //! through the defaults lists. No config is merged.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
-use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_db::system::SystemPath;
 
+use super::config_store::{Stored, StoredConfig};
 use super::{Context, Override, parent_group};
 use crate::compose::{ConfigFile, OpenDocuments, Resolution, resolve_default};
 use crate::python::environment::PythonConfig;
@@ -26,6 +28,12 @@ pub enum Reach {
     NotReached,
 }
 
+/// A config that the walk visits.
+enum Loaded {
+    File(ConfigFile),
+    Stored(Arc<StoredConfig>),
+}
+
 /// Whether the launch `context` reaches the config file `path`.
 pub fn reach(
     db: &dyn ty_python_semantic::Db,
@@ -36,46 +44,74 @@ pub fn reach(
 ) -> Reach {
     let search_path = context.resolve(db, python, open);
     let mut uncertain = !search_path.is_complete();
-    let mut pending: Vec<(ConfigFile, String)> = Vec::new();
+    let mut pending: Vec<(Loaded, String)> = Vec::new();
 
     if let Some(primary) = &context.primary_config {
-        match search_path.find_config(db, open, primary) {
-            Some(file) => pending.push((file, parent_group(primary).to_string())),
-            None if uncertain => return Reach::Uncertain,
-            None => return Reach::PrimaryNotFound(primary.clone()),
+        let group = parent_group(primary).to_string();
+        let file = search_path.find_config(db, open, primary);
+        match (file, search_path.find_stored(primary)) {
+            (Some(file), _) => pending.push((Loaded::File(file), group)),
+            (None, Some(Stored::Config(config))) => pending.push((Loaded::Stored(config), group)),
+            (None, Some(_)) => uncertain = true,
+            (None, None) if uncertain => return Reach::Uncertain,
+            (None, None) => return Reach::PrimaryNotFound(primary.clone()),
         }
     }
     for config_path in context.overrides.iter().flat_map(Override::config_paths) {
+        let group = parent_group(&config_path).to_string();
         if let Some(file) = search_path.find_config(db, open, &config_path) {
-            pending.push((file, parent_group(&config_path).to_string()));
+            pending.push((Loaded::File(file), group));
+            continue;
+        }
+        match search_path.find_stored(&config_path) {
+            Some(Stored::Config(config)) => pending.push((Loaded::Stored(config), group)),
+            Some(_) => uncertain = true,
+            None => {}
         }
     }
 
-    let mut seen: HashSet<SystemPathBuf> = HashSet::new();
-    while let Some((file, group)) = pending.pop() {
-        if *file.path == *path {
-            return Reach::Reached;
-        }
-        if !seen.insert(file.path.clone()) {
+    let mut seen: HashSet<String> = HashSet::new();
+    while let Some((config, group)) = pending.pop() {
+        let key = match &config {
+            Loaded::File(file) if *file.path == *path => return Reach::Reached,
+            Loaded::File(file) => file.path.to_string(),
+            // Not a path: it has no file of its own.
+            Loaded::Stored(config) => format!("stored:{}", config.config_path),
+        };
+        if !seen.insert(key) {
             continue;
         }
         if seen.len() > MAX_CONFIGS {
             return Reach::Uncertain;
         }
-        let parsed = file.document.parsed(db);
-        let Ok(parsed) = parsed.result() else {
-            uncertain = true;
-            continue;
+        let parsed;
+        let defaults = match &config {
+            Loaded::File(file) => {
+                parsed = file.document.parsed(db);
+                let Ok(content) = parsed.result() else {
+                    uncertain = true;
+                    continue;
+                };
+                &content.defaults
+            }
+            Loaded::Stored(config) => {
+                uncertain |= config.node.is_none();
+                &config.defaults
+            }
         };
-        let Some(defaults) = &parsed.defaults else {
+        let Some(defaults) = defaults else {
             continue;
         };
         for entry in &defaults.entries {
             uncertain |= entry.kind == DefaultKind::Malformed;
             for resolved in resolve_default(db, &search_path, open, &group, entry) {
+                let group = resolved.group_path;
                 match resolved.resolution {
-                    Resolution::Found(file) => pending.push((file, resolved.group_path)),
-                    Resolution::Dynamic | Resolution::UnknownGroup => uncertain = true,
+                    Resolution::Found(file) => pending.push((Loaded::File(file), group)),
+                    Resolution::Stored(config) => pending.push((Loaded::Stored(config), group)),
+                    Resolution::Dynamic | Resolution::UnknownGroup | Resolution::MaybeStored(_) => {
+                        uncertain = true
+                    }
                     Resolution::MissingOption | Resolution::Opaque => {}
                 }
             }

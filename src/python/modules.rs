@@ -120,8 +120,17 @@ pub(super) fn vendored_module_name(
     environment: ResolverEnvironment<'_>,
 ) -> Option<String> {
     file.path(db).as_vendored_path()?;
+    module_name(db, file, environment).map(|name| name.to_string())
+}
+
+/// The dotted name that imports the file `file`.
+pub(super) fn module_name(
+    db: &dyn ty_module_resolver::Db,
+    file: File,
+    environment: ResolverEnvironment<'_>,
+) -> Option<ModuleName> {
     let module = file_to_module(db, ResolverFile::new(db, file, environment))?;
-    Some(module.name(db).to_string())
+    Some(module.name(db).clone())
 }
 
 /// Try to find a module file given a base package path

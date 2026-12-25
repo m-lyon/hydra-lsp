@@ -167,16 +167,11 @@ pub fn check_launch(
                 continue;
             }
             checked.push(&config.path);
-            let parsed = config.document.parsed(db);
-            let Some(defaults) = parsed
-                .result()
-                .ok()
-                .and_then(|parsed| parsed.defaults.as_ref())
-            else {
+            let Some(defaults) = config.defaults(db) else {
                 continue;
             };
             let group = parent_group(&config.config_path);
-            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults)
+            for unresolved in unresolved_defaults(db, &search_path, &open, group, &defaults)
                 .into_iter()
                 .filter(|unresolved| is_selected(&composition, &config.path, unresolved))
             {
@@ -237,10 +232,9 @@ fn ignored_where_caused(
     let Some(rule) = rule_of(&found.diagnostic) else {
         return false;
     };
-    let Some(config) = composition.configs_at(path).next() else {
+    let Some(document) = composition.document_at(path) else {
         return false;
     };
-    let document = composition.config(config).document;
     let parsed = document.parsed(db);
     let in_header = parsed
         .result()

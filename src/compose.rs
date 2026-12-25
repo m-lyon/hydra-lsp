@@ -6,6 +6,7 @@ mod defaults;
 mod interpolation;
 mod merge;
 mod order;
+pub(crate) mod schema;
 mod search_path;
 mod source;
 mod tree;
@@ -19,12 +20,15 @@ pub use composition::{
 };
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub(crate) use order::option_list;
+pub(crate) use schema::{Assignment, EnumClass, StructuredClass, TypeHint, ValueType};
+pub use schema::{ClassRef, PythonLocation};
 pub(crate) use search_path::searchpath_override;
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
 pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet, add_editor_document};
 pub(crate) use source::{EditorOpen, create_editor_documents, path_key, same_path};
+pub(crate) use tree::config_node;
 pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
 pub use unknown::{Unknown, UnknownKind};
 pub(crate) use value::split_top_level;
@@ -132,6 +136,9 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+mod stored_tests;
+
+#[cfg(test)]
 mod tests {
     //! Tests for the composition of a launch. The expected configs were checked against Hydra
     //! 1.3.2 (`hydra.compose`), with the key order that OmegaConf gives.
@@ -205,7 +212,7 @@ mod tests {
             }
             None => match source {
                 Source::Override(index) => (format!("override {index}"), None),
-                Source::File { .. } => unreachable!(),
+                Source::File { .. } | Source::Python { .. } => unreachable!(),
             },
         }
     }

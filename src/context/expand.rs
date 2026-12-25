@@ -1,5 +1,5 @@
 //! A wildcard option in an override of the project file, such as `+experiment=*`: one
-//! launch for each config file of the group that the pattern matches.
+//! launch for each config of the group that the pattern matches.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -128,8 +128,22 @@ pub(super) fn expand_wildcards(
             .flatten()
             .cloned()
             .collect();
-        let key = ExpansionKey::new(db, roots, patterns, context.version_base.loads_yml());
-        matched_options(db, key)
+        let key = ExpansionKey::new(
+            db,
+            roots,
+            patterns.clone(),
+            context.version_base.loads_yml(),
+        );
+        let mut matched = Arc::unwrap_or_clone(matched_options(db, key));
+        for (pattern, options) in patterns.iter().zip(&mut matched) {
+            for name in search_path.store().options(&pattern.directory) {
+                let option = format!("{}{name}", pattern.prefix);
+                if matches_component(&pattern.name, name) && !options.contains(&option) {
+                    options.push(option);
+                }
+            }
+        }
+        matched
     });
     let mut launches = vec![context];
     for (index, options) in indexes

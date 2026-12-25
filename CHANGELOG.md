@@ -7,13 +7,15 @@
 - `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
 - `hydrust check` and the editor also take contexts from the `@hydra.main`, `initialize*` and `compose` calls in the Python files of the workspace. A declared context wins over `@hydra.main`, but not over a `compose` call. A `# hydrust: ignore[...]` comment on the call turns off rules for its context. The server starts the search of the Python files when it starts, before a config is opened.
 - The arguments of `@hydra.main` can now be module-level string constants, also for `--main` and the `main` key.
-- Added the `unresolved-default` diagnostic, an error for a defaults-list entry that selects a config no root of the config search path has. `hydrust` does not read `ConfigStore`, so a config that is only there is also reported.
+- Added the `unresolved-default` diagnostic, an error for a defaults-list entry that selects a config no root of the config search path has.
 - A wildcard option in the `overrides` of the project file, such as `+experiment=*`, gives each config file of the group its own runtime context. `hydrust check` also checks the primary config, and any other file that the block launches, once for each match. The editor, and `hydrust check --no-expand`, check those files once, without the wildcard override.
 - Added the `invalid-runtime-context` diagnostic, an error for a runtime context that Hydra rejects, also when a config it loads is not valid YAML.
 - In a runtime context, the `_target_` and argument rules check the composed config, and report each problem in the file that causes it.
 - Added the `incomplete-runtime-context` diagnostic, a hint that says why the composed config of a runtime context is not fully checked.
 - A mapping that merges onto an interpolation, such as `${train}` or `${.x}`, now merges onto a copy of its target, as in Hydra. If `hydrust` cannot resolve the interpolation, only that value is not checked.
 - In a runtime context, signature help and semantic tokens use the composed config, so they work on an argument whose `_target_` is in another config.
+- In a runtime context, `hydrust` reads the configs that the Python files of the workspace store in `ConfigStore`, and checks values against their dataclasses. Go to definition on a defaults-list entry opens the dataclass, or the `store` call.
+- `_convert_: object` now passes a structured config as an instance of its dataclass.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument or a `???` value in a fragment is reported only in a runtime context that loads it.
 - Added the `conflicting-fragment` diagnostic, a warning on a `fragment` directive in a file that a `config-name` of the project file names without a wildcard.

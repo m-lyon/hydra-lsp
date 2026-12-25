@@ -1,0 +1,402 @@
+//! End-to-end tests for the configs that Python code stores in `ConfigStore`, through
+//! `hydrust check` and `hydrust check call`.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use tempfile::TempDir;
+
+const APP: &str = r#"from dataclasses import dataclass
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+
+@dataclass
+class TrainConfig:
+    epochs: int = 10
+    lr: float = 0.1
+
+
+cs = ConfigStore.instance()
+cs.store(name="base_schema", node=TrainConfig)
+
+
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def main(cfg): ...
+"#;
+
+const PRIMARY: &str = "defaults:\n  - base_schema\n  - _self_\n";
+
+fn write(dir: &Path, path: &str, contents: &str) {
+    let path = dir.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+fn workspace(files: &[(&str, &str)]) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    for (path, contents) in files {
+        write(dir.path(), path, contents);
+    }
+    dir
+}
+
+fn run(dir: &Path, args: &[&str]) -> Vec<String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_hydrust"))
+        .args(args)
+        .args(["--verbosity", "error", "--output-format", "compact"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("OK - "))
+        .map(str::to_string)
+        .collect()
+}
+
+fn check(files: &[(&str, &str)]) -> Vec<String> {
+    run(workspace(files).path(), &["check", "conf"])
+}
+
+/// `hydrust check call -cp conf -cn config`, with `overrides`.
+fn call(files: &[(&str, &str)], overrides: &[&str]) -> Vec<String> {
+    let mut args = vec!["check", "call", "-cp", "conf", "-cn", "config"];
+    args.extend(overrides);
+    run(workspace(files).path(), &args)
+}
+
+/// [`APP`] with `calls` in place of its `store` call.
+fn app(calls: &str) -> String {
+    APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", calls)
+}
+
+const NONE: [&str; 0] = [];
+
+const NOT_IN_CLASS: &str = "conf/config.yaml:4:1: error: [invalid-runtime-context] Hydra rejects this runtime context: `epoch` is not in the structured config `TrainConfig`";
+
+#[test]
+fn test_a_config_is_checked_against_the_dataclass() {
+    let config = format!("{PRIMARY}epoch: 20\n");
+    assert_eq!(
+        check(&[("app.py", APP), ("conf/config.yaml", &config)]),
+        [NOT_IN_CLASS]
+    );
+
+    let config = format!("{PRIMARY}epochs: many\n");
+    assert_eq!(
+        check(&[("app.py", APP), ("conf/config.yaml", &config)]),
+        [
+            "conf/config.yaml:4:9: error: [invalid-runtime-context] Hydra rejects this runtime context: `epochs` has the type `int`, which does not accept `many`"
+        ]
+    );
+
+    let config = format!("{PRIMARY}epochs: 20\nlr: 1\n");
+    assert_eq!(
+        check(&[("app.py", APP), ("conf/config.yaml", &config)]),
+        NONE
+    );
+}
+
+#[test]
+fn test_an_override_is_checked_against_the_dataclass() {
+    let files = [("app.py", APP), ("conf/config.yaml", PRIMARY)];
+    for accepted in ["epochs=20", "lr=1e-3", "+epoch=20", "~epochs"] {
+        assert_eq!(call(&files, &[accepted]), NONE, "{accepted}");
+    }
+    assert_eq!(
+        call(&files, &["epochs=many"]),
+        [
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `epochs=many`: `epochs` has the type `int`, which does not accept `many`"
+        ]
+    );
+    assert_eq!(
+        call(&files, &["epoch=20"]),
+        [
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `epoch=20`: Could not override `epoch`: the config has no such key. To add the key, use `+epoch=20`"
+        ]
+    );
+}
+
+#[test]
+fn test_a_stored_config_of_a_group_goes_to_its_package() {
+    let app = app(
+        "cs.store(group=\"train\", name=\"base\", node=TrainConfig)\ncs.store(group=\"train\", name=\"eval\", node=TrainConfig, package=\"eval\")\n",
+    );
+    let config = "defaults:\n  - train: base\n  - train@other: eval\n  - _self_\ntrain:\n  epoch: 1\nother:\n  epoch: 2\n";
+    assert_eq!(
+        check(&[("app.py", &app), ("conf/config.yaml", config)]),
+        [
+            "conf/config.yaml:6:3: error: [invalid-runtime-context] Hydra rejects this runtime context: `train.epoch` is not in the structured config `TrainConfig`",
+            "conf/config.yaml:8:3: error: [invalid-runtime-context] Hydra rejects this runtime context: `other.epoch` is not in the structured config `TrainConfig`"
+        ]
+    );
+
+    let config = "defaults:\n  - train: eval\n  - _self_\neval:\n  epoch: 1\n";
+    assert_eq!(
+        check(&[("app.py", &app), ("conf/config.yaml", config)]),
+        [
+            "conf/config.yaml:5:3: error: [invalid-runtime-context] Hydra rejects this runtime context: `eval.epoch` is not in the structured config `TrainConfig`"
+        ]
+    );
+
+    // The group has only the stored options.
+    let config = "defaults:\n  - train: bse\n";
+    assert_eq!(
+        check(&[("app.py", &app), ("conf/config.yaml", config)]),
+        [
+            "conf/config.yaml:2:12: error: [unresolved-default] Could not find the config `train/bse`: the config group `train` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+        ]
+    );
+    let files = [
+        ("app.py", app.as_str()),
+        ("conf/config.yaml", "defaults:\n  - train: base\n"),
+    ];
+    assert_eq!(call(&files, &["train=eval", "eval.epochs=3"]), NONE);
+    assert_eq!(
+        call(&files, &["train=other"]),
+        [
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `train=other`: Could not find the config `train/other`: the config group `train` has no such option"
+        ]
+    );
+}
+
+#[test]
+fn test_a_stored_config_can_be_the_primary() {
+    let app = r#"from dataclasses import dataclass, field
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+
+@dataclass
+class DBConfig:
+    port: int = 3306
+
+
+@dataclass
+class Main:
+    defaults: list = field(default_factory=lambda: ["_self_", {"db": "mysql"}])
+    db: DBConfig = field(default_factory=DBConfig)
+
+
+ConfigStore.instance().store("config", Main)
+
+
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def main(cfg): ...
+"#;
+    let mysql = ("conf/db/mysql.yaml", "port: 3307\n");
+    assert_eq!(check(&[("app.py", app), mysql]), NONE);
+    assert_eq!(
+        check(&[("app.py", app), ("conf/db/mysql.yaml", "prt: 3307\n")]),
+        [
+            "conf/db/mysql.yaml:1:1: error: [invalid-runtime-context] Hydra rejects this runtime context: `db.prt` is not in the structured config `DBConfig`"
+        ]
+    );
+    assert_eq!(
+        call(&[("app.py", app), mysql], &["db.port=x"]),
+        [
+            "app.py:18:1: error: [invalid-runtime-context] Hydra rejects the override `db.port=x`: `db.port` has the type `int`, which does not accept `x`"
+        ]
+    );
+    // The entry is in Python, and so is its error.
+    let other = ("conf/db/other.yaml", "port: 1\n");
+    assert_eq!(
+        call(&[("app.py", app), other], &[]),
+        [
+            "app.py:14:71: error: [unresolved-default] Could not find the config `db/mysql`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+        ]
+    );
+}
+
+#[test]
+fn test_a_dict_node_supplies_values() {
+    let app = app(
+        "cs.store(name=\"base_schema\", node={\"db\": {\"port\": 1, \"_target_\": \"app.Missing\"}})\n",
+    );
+    let config = format!("{PRIMARY}db:\n  port: 2\n");
+    assert_eq!(
+        check(&[("app.py", &app), ("conf/config.yaml", &config)]),
+        ["app.py:14:67: error: [unresolved-reference] Symbol 'Missing' not found in module 'app'"]
+    );
+    assert_eq!(
+        call(
+            &[("app.py", &app), ("conf/config.yaml", PRIMARY)],
+            &["db.prt=1"]
+        ),
+        [
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `db.prt=1`: Could not override `db.prt`: the config has no such key. To add the key, use `+db.prt=1`"
+        ]
+    );
+}
+
+#[test]
+fn test_a_yaml_file_merges_onto_the_stored_config_with_its_path() {
+    let app = app("cs.store(group=\"train\", name=\"base\", node=TrainConfig)\n");
+    let files = [
+        ("app.py", app.as_str()),
+        ("conf/config.yaml", "defaults:\n  - train: base\n"),
+        ("conf/train/base.yaml", "epochs: many\nlr: 1\n"),
+    ];
+    assert_eq!(
+        check(&files),
+        [
+            "conf/train/base.yaml:1:9: error: [invalid-runtime-context] Hydra rejects this runtime context: `epochs` has the type `int`, which does not accept `many`"
+        ]
+    );
+}
+
+#[test]
+fn test_a_name_that_is_not_a_literal() {
+    // A constant of the module is read.
+    let constant = app("NAME = \"base_schema\"\ncs.store(name=NAME, node=TrainConfig)\n");
+    let config = format!("{PRIMARY}epoch: 20\n");
+    assert_eq!(
+        check(&[("app.py", &constant), ("conf/config.yaml", &config)]),
+        [NOT_IN_CLASS]
+    );
+
+    // A name from a loop can be the name of the entry.
+    let built = app("for name in [\"base_schema\"]:\n    cs.store(name=name, node=TrainConfig)\n");
+    assert_eq!(
+        check(&[("app.py", &built), ("conf/config.yaml", &config)]),
+        [
+            "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust does not find the config 'base_schema', and cannot read the name of the config that app.py:15 stores"
+        ]
+    );
+
+    // It cannot be in another group.
+    let grouped = app(
+        "for name in [\"base\"]:\n    cs.store(group=\"train\", name=name, node=TrainConfig)\n",
+    );
+    assert_eq!(
+        check(&[("app.py", &grouped), ("conf/config.yaml", &config)]),
+        [
+            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+        ]
+    );
+    // The name of a file in the group is not affected.
+    let files = [
+        ("app.py", grouped.as_str()),
+        ("conf/config.yaml", "defaults:\n  - train: small\n"),
+        ("conf/train/small.yaml", "epoch: 1\n"),
+    ];
+    assert_eq!(check(&files), NONE);
+}
+
+#[test]
+fn test_a_content_that_cannot_be_read_gives_a_hint() {
+    let app = app("cs.store(name=\"base_schema\", node=make())\n");
+    let config = format!("{PRIMARY}epoch: 20\n");
+    assert_eq!(
+        check(&[("app.py", &app), ("conf/config.yaml", &config)]),
+        [
+            "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust cannot read the content of the stored config 'base_schema' (app.py:14)"
+        ]
+    );
+}
+
+#[test]
+fn test_the_last_call_of_a_block_wins_and_two_files_give_a_hint() {
+    let twice = app(
+        "cs.store(name=\"base_schema\", node={})\ncs.store(name=\"base_schema\", node=TrainConfig)\n",
+    );
+    let config = format!("{PRIMARY}epoch: 20\n");
+    assert_eq!(
+        check(&[("app.py", &twice), ("conf/config.yaml", &config)]),
+        [NOT_IN_CLASS]
+    );
+
+    let other = "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"base_schema\", node={\"epoch\": 1})\n";
+    let files = [
+        ("app.py", APP),
+        ("other.py", other),
+        ("conf/config.yaml", config.as_str()),
+    ];
+    assert_eq!(
+        check(&files),
+        [
+            "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
+        ]
+    );
+}
+
+const CONVERT: &str = r#"from dataclasses import dataclass, field
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+
+@dataclass
+class TrainConfig:
+    epochs: int = 10
+
+
+@dataclass
+class ModelConfig:
+    _target_: str = "app.Model"
+    _convert_: str = "none"
+    train: TrainConfig = field(default_factory=TrainConfig)
+
+
+class Model:
+    def __init__(self, train: TrainConfig): ...
+
+
+class Plain:
+    def __init__(self, train: dict): ...
+
+
+ConfigStore.instance().store(name="model", node=ModelConfig)
+
+
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def main(cfg): ...
+"#;
+
+const PASSED_AS_DICT_CONFIG: &str = "Invalid value for 'train' of 'Model.__init__': expected 'TrainConfig', found 'DictConfig'. Hydra passes this structured config as a 'DictConfig'. Set '_convert_: object' on this node or a parent, or '# hydrust: convert[object]' for the file, to pass an instance of its dataclass";
+
+#[test]
+fn test_convert_object_passes_an_instance_of_the_dataclass() {
+    for (target, mode, expected) in [
+        ("app.Model", "object", vec![]),
+        ("app.Model", "none", vec![PASSED_AS_DICT_CONFIG]),
+        ("app.Model", "partial", vec![PASSED_AS_DICT_CONFIG]),
+        (
+            "app.Model",
+            "all",
+            vec![
+                "Invalid value for 'train' of 'Model.__init__': expected 'TrainConfig', found 'dict[str, int]'",
+            ],
+        ),
+        (
+            "app.Plain",
+            "object",
+            vec![
+                "Invalid value for 'train' of 'Plain.__init__': expected 'dict[Unknown, Unknown]', found 'TrainConfig'",
+            ],
+        ),
+        ("app.Plain", "all", vec![]),
+    ] {
+        let config =
+            format!("defaults:\n  - model\n  - _self_\n_target_: {target}\n_convert_: {mode}\n");
+        let files = [
+            ("app.py", CONVERT),
+            ("conf/config.yaml", config.as_str()),
+            (
+                "omegaconf/__init__.py",
+                "class ListConfig: ...\nclass DictConfig: ...\n",
+            ),
+        ];
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|message| format!("app.py:16:5: error: [invalid-argument-type] {message}"))
+            .collect();
+        assert_eq!(check(&files), expected, "{target} {mode}");
+    }
+}

@@ -181,12 +181,11 @@ impl<'a> ComposedObjects<'a> {
 
     /// The rules that an `ignore` comment on the line of `source` turns off.
     fn ignored(&self, source: Source) -> HashSet<DiagnosticRule> {
-        let (Some(config), Some(range)) = (source.config(), source.range()) else {
+        let (Some(document), Some(range)) = (self.composition.document_of(source), source.range())
+        else {
             return HashSet::new();
         };
-        self.composition
-            .config(config)
-            .document
+        document
             .line(self.db, range.start.line)
             .map(|line| inline_suppressions(&line))
             .unwrap_or_default()
@@ -221,6 +220,7 @@ impl<'a> ComposedObjects<'a> {
                 ConfigValue::Mapping {
                     entries,
                     node: None,
+                    dataclass: mapping.class.clone(),
                 }
             }
             ComposedKind::Sequence(items) => {
@@ -316,7 +316,13 @@ impl<'a> ComposedObjects<'a> {
             let config = self.value(&entry.value, options);
             entries.push((key.to_string(), config.clone()));
             let key_range = self.range(entry.key_source);
-            let value_range = if entry.value.source.config() == entry.key_source.config() {
+            // The source of the value of a dataclass field can be the class of the value.
+            let is_class = matches!(entry.value.source, Source::Python { .. })
+                && entry
+                    .value
+                    .mapping()
+                    .is_some_and(|value| value.class.is_some());
+            let value_range = if !is_class && entry.value.source.is_in_file_of(entry.key_source) {
                 self.range(entry.value.source)
             } else {
                 key_range
@@ -339,6 +345,7 @@ impl<'a> ComposedObjects<'a> {
         ConfigValue::Mapping {
             entries: entries.into(),
             node: Some(index),
+            dataclass: mapping.class.clone(),
         }
     }
 
@@ -457,6 +464,7 @@ fn plain_value(node: &ComposedNode) -> ConfigValue {
                 .map(|entry| (entry.key.clone(), plain_value(&entry.value)))
                 .collect(),
             node: None,
+            dataclass: mapping.class.clone(),
         },
         ComposedKind::Sequence(items) => {
             ConfigValue::Sequence(items.iter().map(plain_value).collect())
