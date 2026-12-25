@@ -112,7 +112,24 @@ pub fn check_launch(
             ),
         );
     }
+    // The option that the command line selects can also select the group of an override.
+    let can_select_group = python_call.as_ref().is_some_and(|call| call.is_main)
+        && composition
+            .errors
+            .iter()
+            .any(|error| matches!(error.kind, ComposeErrorKind::MissingChoice { .. }));
     for error in &composition.errors {
+        if can_select_group
+            && matches!(
+                error.kind,
+                ComposeErrorKind::OverrideWithoutDefault {
+                    selected_later: false,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
         let place = match &error.cause {
             Cause::Entry { path, range } => Place::File {
                 path: path.clone(),

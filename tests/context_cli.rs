@@ -993,6 +993,44 @@ fn test_the_hint_says_why_a_call_is_skipped() {
     assert_eq!(result.lines()[0], expected);
 }
 
+#[test]
+fn test_an_unselected_option_of_a_main_function_can_select_the_group_of_an_override() {
+    let dir = workspace_with_no_hydra_call();
+    let main = "import hydra\n\n\n@hydra.main(config_path=\"../conf\", config_name=\"config\")\ndef main(cfg): ...\n";
+    let compose = "from hydra import compose, initialize\n\nwith initialize(config_path=\"../conf\"):\n    compose(\"config\")\n";
+    let unselected = "defaults:\n  - model: ???\n  - override model/encoder: big\n";
+    write(
+        dir.path(),
+        "conf/model/resnet.yaml",
+        "defaults:\n  - encoder: small\n",
+    );
+    write(dir.path(), "conf/model/encoder/small.yaml", "size: 1\n");
+    write(dir.path(), "conf/model/encoder/big.yaml", "size: 2\n");
+
+    write(dir.path(), "app/cli.py", main);
+    write(dir.path(), "conf/config.yaml", unselected);
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(result.code, 0, "got: {}", result.stdout);
+    assert!(result.stdout.contains("[unselected-option]"));
+    assert!(!result.stdout.contains("[invalid-runtime-context]"));
+
+    let rejected = "Could not override `model/encoder`: no defaults list selects";
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "defaults:\n  - override model/encoder: big\n",
+    );
+    let nothing_missing = check_in(dir.path(), &["conf"]);
+    assert_eq!(nothing_missing.code, 1);
+    assert!(nothing_missing.stdout.contains(rejected));
+
+    write(dir.path(), "app/cli.py", compose);
+    write(dir.path(), "conf/config.yaml", unselected);
+    let composed = check_in(dir.path(), &["conf"]);
+    assert_eq!(composed.code, 1);
+    assert!(composed.stdout.contains(rejected));
+}
+
 /// The user selects the option on the command line of the program.
 #[test]
 fn test_a_main_function_with_no_selected_option_is_a_warning() {
