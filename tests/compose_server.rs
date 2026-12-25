@@ -283,8 +283,35 @@ async fn test_a_wildcard_option_checks_the_experiment_file_that_is_opened() {
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
         [
-            "0: incomplete-runtime-context: The composed config is not fully checked: the override '+experiment=*' is not expanded"
+            "0: incomplete-runtime-context: The composed config is not fully checked: the override '+experiment=*' is not expanded. To check the config files that it matches together with this config, open them"
         ]
+    );
+}
+
+/// The composed config of an opened experiment file has the primary config, also when that
+/// is open too.
+#[tokio::test]
+async fn test_an_opened_experiment_file_is_checked_together_with_the_primary_config() {
+    const PRIMARY: &str = "model:\n  _target_: my_module.ClassWithInit\n  value: 1\n  name: main\n";
+    const ADDS: &str = "# @package _global_\nmodel:\n  size: 2\n";
+
+    let mut ctx = context();
+    write(
+        ctx.workspace.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n",
+    );
+    write(ctx.workspace.path(), "conf/config.yaml", PRIMARY);
+    write(ctx.workspace.path(), "conf/experiment/adds.yaml", ADDS);
+    ctx.initialize_with_pull_support().await;
+    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
+        .await;
+    ctx.open_document("conf/experiment/adds.yaml", ADDS.to_string())
+        .await;
+
+    assert_eq!(
+        pull(&mut ctx, "conf/experiment/adds.yaml").await,
+        [format!("2: {UNKNOWN_SIZE}")]
     );
 }
 

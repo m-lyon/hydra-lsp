@@ -10,7 +10,7 @@ use tower_lsp::lsp_types::{Diagnostic, Range};
 
 use super::composed::{Place, composed_diagnostics, is_checked};
 use super::diagnostic_in;
-use super::unresolved_default::unresolved_defaults;
+use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::{
     Cause, ComposeErrorKind, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path,
 };
@@ -176,7 +176,10 @@ pub fn check_launch(
                 continue;
             };
             let group = parent_group(&config.config_path);
-            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults) {
+            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults)
+                .into_iter()
+                .filter(|unresolved| is_selected(&composition, &config.path, unresolved))
+            {
                 report(
                     Place::File {
                         path: config.path.clone(),

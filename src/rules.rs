@@ -67,7 +67,7 @@ diagnostic_rules! {
     InvalidArgumentType => "invalid-argument-type", ERROR,
     MissingValue => "missing-value", WARNING,
     KwargsArgument => "kwargs-argument", HINT,
-    UnresolvedDefault => "unresolved-default", WARNING,
+    UnresolvedDefault => "unresolved-default", ERROR,
     InvalidRuntimeContext => "invalid-runtime-context", ERROR,
     UnsupportedOverride => "unsupported-override", INFORMATION,
     NoRuntimeContext => "no-runtime-context", HINT,

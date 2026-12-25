@@ -244,7 +244,7 @@ fn test_a_searchpath_override_replaces_the_key_of_the_primary_config() {
 /// A config that `ConfigStore` can supply makes the launch not fully read, so an override
 /// that it could make valid is not reported.
 #[test]
-fn test_check_call_gives_no_error_where_config_store_can_make_the_launch_valid() {
+fn test_check_call_gives_no_override_error_where_config_store_can_make_the_launch_valid() {
     let dir = workspace();
     write(
         dir.path(),
@@ -257,13 +257,56 @@ fn test_check_call_gives_no_error_where_config_store_can_make_the_launch_valid()
         &["optimizer=adam", "~scheduler", "model.depth=3"],
     );
 
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
     assert_eq!(
         result.lines(),
-        [incomplete(
-            "conf/config.yaml:2:5",
-            "hydrust does not find the config 'base_schema'"
-        )]
+        [
+            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+        ]
+    );
+}
+
+/// Hydra does not load an entry that is `optional`, or that an override or an `override` entry
+/// replaces.
+#[test]
+fn test_an_entry_that_hydra_does_not_load_is_not_unresolved() {
+    let dir = workspace();
+    let lines = |config: &str, overrides: &[&str]| {
+        write(dir.path(), "conf/config.yaml", config);
+        let result = call_in(dir.path(), overrides);
+        let lines = result.lines();
+        lines
+            .iter()
+            .filter(|line| line.contains("[unresolved-default]"))
+            .count()
+    };
+    let missing = "defaults:\n  - db: oracle\n";
+
+    assert_eq!(lines(missing, &[]), 1);
+    assert_eq!(lines(missing, &["db=mysql"]), 0);
+    assert_eq!(lines(missing, &["~db"]), 0);
+    write(
+        dir.path(),
+        "conf/experiment/swap.yaml",
+        "# @package _global_\ndefaults:\n  - override /db: mysql\n",
+    );
+    assert_eq!(
+        lines(
+            "defaults:\n  - db: oracle\n  - experiment: swap\n",
+            &["~experiment"]
+        ),
+        1
+    );
+    assert_eq!(
+        lines("defaults:\n  - db: oracle\n  - experiment: swap\n", &[]),
+        0
+    );
+    assert_eq!(
+        lines(
+            "defaults:\n  - optional db: oracle\n  - optional model: vit\n",
+            &[]
+        ),
+        0
     );
 }
 
@@ -307,7 +350,7 @@ fn test_a_sweep_function_is_reported_once_and_the_file_is_still_checked() {
         result.lines(),
         [
             "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this runtime context is not composed",
-            "conf/config.yaml:2:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option",
+            "conf/config.yaml:2:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
             "conf/config.yaml:4:13: error: [unresolved-import] Could not resolve module: 'missing_package'",
         ]
     );
@@ -492,7 +535,7 @@ fn test_a_wildcard_option_checks_the_primary_config_for_each_file_of_the_group()
         result.lines(),
         [
             "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `+experiment=*`: The defaults list selects the config group `experiment` more than once. To change its option, use `experiment=*`",
-            "conf/config.yaml:3:16: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option",
+            "conf/config.yaml:3:16: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
         ]
     );
 }
@@ -520,7 +563,7 @@ fn test_no_expand_checks_the_primary_config_without_the_override() {
     assert_eq!(result.code, 1, "got: {}", result.stderr);
     let not_expanded = incomplete(
         "conf/config.yaml:1:1",
-        "the override '+experiment=*' is not expanded",
+        "the override '+experiment=*' is not expanded. To check the config files that it matches together with this config, open them",
     );
     assert_eq!(result.lines(), [not_expanded, experiment]);
 }
@@ -1298,11 +1341,7 @@ fn test_a_launch_that_config_store_can_change_keeps_the_check_of_each_file() {
     assert_eq!(
         check_in(dir.path(), &["conf"]).lines(),
         [
-            incomplete(
-                "conf/config.yaml:3:5",
-                "hydrust does not find the config 'base_schema'"
-            )
-            .as_str(),
+            "conf/config.yaml:3:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
             "conf/model/base.yaml:1:11: error: [missing-argument] Missing required parameter 'batch' for 'Data.__init__'",
         ]
     );

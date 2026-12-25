@@ -395,7 +395,7 @@ pub(super) fn merge_order(
         // A pattern of the project file: the option of this launch is not known, and the
         // group can be one that no root has.
         if unexpanded_wildcards && is_group_key(group) && value.is_some_and(has_wildcard) {
-            builder.unknown(Cause::Override(index), UnknownKind::Wildcard);
+            builder.unknown(Cause::Override(index), UnknownKind::Pattern);
             continue;
         }
         let is_dict = value.is_some_and(|value| value.trim_start().starts_with('{'));
@@ -620,18 +620,17 @@ impl Builder<'_> {
             if default.optional {
                 return None;
             }
-            let is_reported = self.search_path.is_complete()
+            let is_complete = self.search_path.is_complete();
+            let is_reported = is_complete
                 && !group_path.is_empty()
                 && self.search_path.has_group(self.db, &group_path);
             let cause = default.choice.clone().unwrap_or(default.cause);
             self.unknown(
                 cause,
-                if is_reported || !self.search_path.is_complete() {
-                    UnknownKind::Reported
+                if is_complete {
+                    UnknownKind::DefaultNotFound
                 } else {
-                    UnknownKind::ConfigNotFound {
-                        config_path: config_path.clone(),
-                    }
+                    UnknownKind::Reported
                 },
             );
             // A choice of the command line names the config. An entry of a defaults

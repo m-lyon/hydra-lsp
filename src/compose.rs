@@ -776,12 +776,6 @@ mod tests {
                 "hydrust does not resolve '${name}/x' in a defaults list",
             ),
             (
-                "base_schema",
-                &[],
-                entry.clone(),
-                "hydrust does not find the config 'base_schema'",
-            ),
-            (
                 "{db: mysql, a: b}",
                 &[],
                 entry.clone(),

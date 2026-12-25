@@ -1,7 +1,11 @@
 //! What hydrust does not know about a composed config, and why.
 
+use ruff_db::system::SystemPath;
+use tower_lsp::lsp_types::Range;
+
 use super::composition::Cause;
 use super::order::MAX_CONFIGS;
+use super::same_path;
 use crate::context::Override;
 
 /// A part of a launch that hydrust does not know.
@@ -21,12 +25,13 @@ pub enum UnknownKind {
     RootNotFound {
         root: String,
     },
+    /// A pattern of the project file, which other launches expand.
+    Pattern,
     Wildcard,
     /// The override selects a group that only `ConfigStore` can have.
     GroupNotFound,
-    ConfigNotFound {
-        config_path: String,
-    },
+    /// An entry of a defaults list, which the `unresolved-default` rule reports.
+    DefaultNotFound,
     DynamicDefault {
         text: String,
     },
@@ -55,6 +60,17 @@ impl Unknown {
         }
     }
 
+    /// Whether a defaults-list entry at `range` of the file `path` selects a config that no
+    /// root has.
+    pub fn is_default_not_found(&self, path: &SystemPath, range: Range) -> bool {
+        self.kind == UnknownKind::DefaultNotFound
+            && matches!(
+                &self.cause,
+                Cause::Entry { path: file, range: entry }
+                    if same_path(file, path) && entry.start <= range.start && range.end <= entry.end
+            )
+    }
+
     /// The message for a launch with `overrides`. `None` if another diagnostic gives the reason.
     pub fn message(&self, overrides: &[Override]) -> Option<String> {
         use UnknownKind::*;
@@ -64,7 +80,7 @@ impl Unknown {
         }
         .unwrap_or_default();
         let reason = match &self.kind {
-            Reported => return None,
+            Reported | DefaultNotFound => return None,
             UnreadableRoot { root } if root.is_empty() => {
                 "hydrust cannot read a root of 'hydra.searchpath'".to_string()
             }
@@ -72,12 +88,12 @@ impl Unknown {
                 format!("hydrust cannot read the search path root '{root}'")
             }
             RootNotFound { root } => format!("hydrust does not find the search path root '{root}'"),
+            Pattern => format!(
+                "the override '{written}' is not expanded. To check the config files that it matches together with this config, open them"
+            ),
             Wildcard => format!("the override '{written}' is not expanded"),
             GroupNotFound => {
                 format!("hydrust does not find the config group of the override '{written}'")
-            }
-            ConfigNotFound { config_path } => {
-                format!("hydrust does not find the config '{config_path}'")
             }
             DynamicDefault { text } => {
                 format!("hydrust does not resolve '{text}' in a defaults list")
