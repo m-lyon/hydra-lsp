@@ -107,7 +107,7 @@ There are four ways to provide runtime contexts to `hydrust`:
 - **A project file**: `hydrust.toml` or `[tool.hydrust]` in `pyproject.toml`.
 - **Python code** that launches Hydra, with no declaration.
 
-**The four ways are independent.** `hydrust check call` is used in isolation, whilst the run directives, project files and Python code are collected when checking a file or directory. If multiple runtime contexts are provided, e.g. through providing both project files and run directives, `hydrust` checks the config in each context. There is one exception: a `run` directive or a project file context replaces the context of `@hydra.main` for that config. `compose` calls are still checked beside it.
+**The four ways are independent.** `hydrust check call` is used in isolation, whilst the run directives, project files and Python code are collected when checking a file or directory. If multiple runtime contexts are provided, e.g. through providing both project files and run directives, `hydrust` checks the config in each context. The exception is `@hydra.main` in Python code, which a run directive or project file replaces.
 
 **`hydrust check call`**, with Hydra's command line arguments. It checks the primary config of one launch.
 
