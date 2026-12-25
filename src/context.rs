@@ -1,19 +1,24 @@
 //! The context a config runs in. A context is one Hydra launch: a primary config, a search
 //! path and overrides. The project file, the `run` header directive and the flags of
-//! `hydrust check call` define the contexts.
+//! `hydrust check call` declare the contexts, and Hydra calls in Python files state them.
 
 mod expand;
 mod glob;
+mod inferred;
 mod launch;
 mod main_decorator;
 mod overrides;
 mod project;
+mod python_names;
 mod reach;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
 pub(crate) use glob::has_wildcard;
+pub use inferred::PythonCall;
+pub(crate) use inferred::search_python_files;
+use inferred::{Problem, PythonLaunch, python_launches};
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
 pub(crate) use overrides::is_group_key;
@@ -131,12 +136,12 @@ pub enum FileStatus {
     Unknown,
 }
 
-/// A `run` directive that gives no context, or a directive that conflicts with another one or
-/// with the project file.
+/// A `run` directive or a Python call that gives no context, or a directive that conflicts with
+/// another one or with the project file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectiveError {
     pub rule: DiagnosticRule,
-    /// The range of the directive.
+    /// The range of the directive. The start of the file for a Python call.
     pub range: Range,
     pub message: String,
 }
@@ -148,15 +153,24 @@ pub struct FileContexts {
     pub contexts: Vec<Context>,
     pub origins: Vec<ContextOrigin>,
     pub errors: Vec<DirectiveError>,
+    /// Why each Python call that names the file as its primary config, and that hydrust cannot
+    /// read, gives no context.
+    pub skipped_calls: Vec<String>,
+    /// Whether a Python call that names the file as its primary config has an override whose
+    /// text Hydra rejects.
+    pub has_rejected_call: bool,
 }
 
-/// What declares a context of a file.
+/// Where a context of a file comes from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextOrigin {
     /// The range of the `run` directive that declares the context.
     pub directive: Option<Range>,
     /// The overrides given by the project file, when its wildcard options were expanded.
     pub pattern: Option<Vec<Override>>,
+    /// The call in a Python file that states the context, when no declaration states
+    /// the same one.
+    pub python_call: Option<PythonCall>,
 }
 
 impl FileContexts {
@@ -166,6 +180,8 @@ impl FileContexts {
             contexts: Vec::new(),
             origins: Vec::new(),
             errors: Vec::new(),
+            skipped_calls: Vec::new(),
+            has_rejected_call: false,
         }
     }
 
@@ -175,7 +191,7 @@ impl FileContexts {
             status: FileStatus::Runnable,
             origins: vec![ContextOrigin::default(); contexts.len()],
             contexts,
-            errors: Vec::new(),
+            ..Self::unknown()
         }
     }
 
@@ -185,8 +201,9 @@ impl FileContexts {
 }
 
 /// Find the contexts that the config file `path` runs in, and its status: those of the
-/// project file and those of the `run` directives of the file, together. A file with a
-/// `fragment` directive has no contexts.
+/// project file, those of the `run` directives of the file and those of the `compose` calls that
+/// name it, together. A file with no declared context also has those of the `@hydra.main` calls
+/// that name it. A file with a `fragment` directive has no contexts.
 pub fn file_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -248,7 +265,7 @@ pub fn file_contexts(
                             found.contexts.push(context);
                             found.origins.push(ContextOrigin {
                                 directive: Some(directive.range),
-                                pattern: None,
+                                ..ContextOrigin::default()
                             });
                         }
                     }
@@ -261,11 +278,67 @@ pub fn file_contexts(
             }),
         }
     }
+    let mut launches = python_launches(db, python, open, path);
+    if !found.contexts.is_empty() || !directives.runs.is_empty() {
+        // The declaration states what the command line of the program gives. A `compose` call
+        // is a launch of its own.
+        launches.retain(|launch| {
+            let is_declared = launch.problem.is_none()
+                && found
+                    .contexts
+                    .iter()
+                    .any(|declared| declares(declared, &launch.context));
+            !launch.call.is_main && !is_declared
+        });
+    }
+    add_python_launches(&mut found, launches);
     if !found.contexts.is_empty() {
         found.status = FileStatus::Runnable;
     }
     found.errors.extend(directives.fragment.map(conflict));
     found
+}
+
+/// Whether `declared` states the launch `call`. A declaration with no `--main` does not give a
+/// `version_base`.
+fn declares(declared: &Context, call: &Context) -> bool {
+    if declared.version_base != VersionBase::Unknown {
+        return declared == call;
+    }
+    *declared
+        == Context {
+            version_base: VersionBase::Unknown,
+            ..call.clone()
+        }
+}
+
+fn add_python_launches(found: &mut FileContexts, launches: Vec<PythonLaunch>) {
+    let rule = DiagnosticRule::InvalidRuntimeContext;
+    for launch in launches {
+        let call = launch.call;
+        match launch.problem {
+            None => {
+                found.contexts.push(launch.context);
+                found.origins.push(ContextOrigin {
+                    python_call: Some(call),
+                    ..ContextOrigin::default()
+                });
+            }
+            Some(Problem::Skipped(reason)) => found.skipped_calls.push(format!(
+                "The `compose` call at {call} is skipped, because hydrust cannot read its overrides: {reason}"
+            )),
+            Some(Problem::Rejected(message)) => {
+                found.has_rejected_call = true;
+                if !call.ignored.contains(&rule) {
+                    found.errors.push(DirectiveError {
+                        rule,
+                        range: Range::default(),
+                        message: format!("{message} (from {call})"),
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn directive_contexts(

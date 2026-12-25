@@ -449,15 +449,15 @@ fn test_missing_values_are_information_that_can_be_disabled() {
     let result = check_in(dir.path(), &["config.yaml", "--output-format", "compact"]);
     assert_eq!(
         result.code, 0,
-        "information does not fail the check, got: {}",
+        "a warning does not fail the check, got: {}",
         result.stdout
     );
     assert_eq!(
         result.stdout.lines().collect::<Vec<_>>(),
         [
-            "config.yaml:2:13: info: [missing-value] '_target_' is MISSING ('???'); an \
+            "config.yaml:2:13: warning: [missing-value] '_target_' is MISSING ('???'); an \
              override must supply it. hydrust does not check the arguments of this node",
-            "config.yaml:6:6: info: [missing-value] 'a' is MISSING ('???'); an override must \
+            "config.yaml:6:6: warning: [missing-value] 'a' is MISSING ('???'); an override must \
              supply it before 'instantiate'",
         ]
     );
@@ -480,7 +480,7 @@ fn test_missing_values_are_information_that_can_be_disabled() {
     );
 }
 
-/// One diagnostic from each of `missing-value` (information), `unknown-argument`
+/// One diagnostic from each of `missing-value` (warning), `unknown-argument`
 /// (error), `kwargs-argument` (hint) and `unresolved-import` (error).
 fn levels_workspace() -> TempDir {
     let dir = TempDir::new().unwrap();
@@ -514,7 +514,7 @@ fn test_rule_levels_default() {
     assert_eq!(
         compact_prefixes(&result.stdout),
         [
-            "config.yaml:3:6: info: [missing-value]",
+            "config.yaml:3:6: warning: [missing-value]",
             "config.yaml:4:3: error: [unknown-argument]",
             "config.yaml:7:3: hint: [kwargs-argument]",
             "config.yaml:9:13: error: [unresolved-import]",
@@ -543,7 +543,7 @@ fn test_rule_level_flags_decide_the_exit_code() {
     assert_eq!(
         compact_prefixes(&result.stdout),
         [
-            "config.yaml:3:6: info: [missing-value]",
+            "config.yaml:3:6: warning: [missing-value]",
             "config.yaml:4:3: warning: [unknown-argument]",
             "config.yaml:7:3: hint: [kwargs-argument]",
         ]

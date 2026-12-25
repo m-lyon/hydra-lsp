@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::Diagnostic;
 
 use super::diagnostic_in;
 use crate::rules::DiagnosticRule;
@@ -19,7 +19,7 @@ pub(super) fn missing_value_diagnostics(
     if hydra_obj.has_missing_target() {
         diagnostics.push(diagnostic_in(
             hydra_obj.target_range(),
-            DiagnosticSeverity::INFORMATION,
+            rule.default_severity(),
             Some(rule),
             format!(
                 "'{TARGET_KEY}' is MISSING ('{MISSING}'); an override must supply it. \
@@ -48,7 +48,7 @@ pub(super) fn missing_value_diagnostics(
             }
             diagnostics.push(diagnostic_in(
                 missing.range,
-                DiagnosticSeverity::INFORMATION,
+                rule.default_severity(),
                 Some(rule),
                 format!(
                     "'{argument}{}' is MISSING ('{MISSING}'); an override must supply it \
@@ -63,6 +63,8 @@ pub(super) fn missing_value_diagnostics(
 
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::DiagnosticSeverity;
+
     use super::*;
     use crate::yaml::parse;
 
@@ -90,7 +92,7 @@ mod tests {
                         "missing-value".to_string()
                     ))
                 );
-                assert_eq!(d.severity, Some(DiagnosticSeverity::INFORMATION));
+                assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
                 (
                     (d.range.start.line, d.range.start.character),
                     (d.range.end.line, d.range.end.character),
