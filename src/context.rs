@@ -167,7 +167,8 @@ pub struct ContextOrigin {
     pub directive: Option<Range>,
     /// The overrides given by the project file, when its wildcard options were expanded.
     pub pattern: Option<Vec<Override>>,
-    /// The call in a Python file that states the context, when nothing declares it.
+    /// The call in a Python file that states the context, when no declaration states
+    /// the same one.
     pub python_call: Option<PythonCall>,
 }
 
@@ -199,9 +200,9 @@ impl FileContexts {
 }
 
 /// Find the contexts that the config file `path` runs in, and its status: those of the
-/// project file and those of the `run` directives of the file, together. A file with none of
-/// these has those of the Python calls that name it. A file with a `fragment` directive has no
-/// contexts.
+/// project file, those of the `run` directives of the file and those of the `compose` calls that
+/// name it, together. A file with no declared context also has those of the `@hydra.main` calls
+/// that name it. A file with a `fragment` directive has no contexts.
 pub fn file_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -276,9 +277,16 @@ pub fn file_contexts(
             }),
         }
     }
-    if found.contexts.is_empty() && directives.runs.is_empty() {
-        add_python_launches(&mut found, python_launches(db, python, open, path));
+    let mut launches = python_launches(db, python, open, path);
+    if !found.contexts.is_empty() || !directives.runs.is_empty() {
+        // The declaration states what the command line of the program gives. A `compose` call
+        // is a launch of its own.
+        launches.retain(|launch| {
+            let is_declared = launch.problem.is_none() && found.contexts.contains(&launch.context);
+            !launch.call.is_main && !is_declared
+        });
     }
+    add_python_launches(&mut found, launches);
     if !found.contexts.is_empty() {
         found.status = FileStatus::Runnable;
     }

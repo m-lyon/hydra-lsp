@@ -184,7 +184,7 @@ with initialize_config_module(config_module="my_app.conf", version_base=None):
     cfg = compose(config_name="benchmark", overrides=["predictor=baseline"])
 ```
 
-- A declared context wins. A file with a `run` directive, or that a `[[context]]` block runs, gets no context from Python code, and neither does a file marked as a [fragment](#fragments).
+- Each `compose` call is checked, also in a file with a declared context. A declared context wins over `@hydra.main`: a file with a `run` directive, or that a `[[context]]` block runs, gets no context from that decorator. A file marked as a [fragment](#fragments) gets no context from Python code.
 - The arguments must be string literals, or module-level constants that hold one. `overrides` can also be a module-level list of strings that the file assigns once and uses only as the `overrides` of `compose` calls.
 - `hydrust` skips any other call, such as one whose overrides are a function argument. If only the overrides cannot be read and the config gets no other context, the `no-runtime-context` hint names the call and gives the reason. Declare the context for those.
 - `compose` takes its config path from the `initialize`, `initialize_config_module` or `initialize_config_dir` call around it, or before it in the same function.

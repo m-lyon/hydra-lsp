@@ -786,31 +786,41 @@ fn test_a_compose_call_gives_the_context_of_its_primary_config() {
 }
 
 #[test]
-fn test_a_declared_context_wins_over_an_inferred_one() {
-    let overrides = "config_name=\"config\", overrides=[\"size=none\"]";
-    let dir = inferred_workspace(overrides);
-    write(
-        dir.path(),
-        "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+fn test_a_compose_call_is_checked_beside_a_declared_context() {
+    const PROJECT: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+    let check = |overrides: &str, header: &str, project: Option<&str>| {
+        let dir = inferred_workspace(&format!("config_name=\"config\", overrides={overrides}"));
+        let config = fs::read_to_string(dir.path().join("conf/config.yaml")).unwrap();
+        write(
+            dir.path(),
+            "conf/config.yaml",
+            &format!("{header}\n{config}"),
+        );
+        if let Some(project) = project {
+            write(dir.path(), "hydrust.toml", project);
+        }
+        let result = check_in(dir.path(), &["conf"]);
+        let lines: Vec<String> = result.lines().into_iter().map(str::to_string).collect();
+        lines
+    };
+    let missing = "conf/config.yaml:6:13: error: [missing-argument] Missing required parameter 'width' for 'Model.__init__'";
+    let in_call = format!("{missing} (runtime context: config size=none)");
+    let rejected = format!(
+        "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `size=tal`: Could not find the config `size/tal`: the config group `size` has no such option {AT_CALL}"
     );
-    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+    let run = "# hydrust: run[-cp . -cn config]";
+    for (header, project) in [(run, None), ("", Some(PROJECT))] {
+        assert_eq!(check("[\"size=none\"]", header, project), [&*in_call]);
+        assert_eq!(check("[\"size=tal\"]", header, project), [&*rejected]);
+        assert!(check("[]", header, project).is_empty());
+    }
 
-    let dir = inferred_workspace(overrides);
-    let config = fs::read_to_string(dir.path().join("conf/config.yaml")).unwrap();
-    write(
-        dir.path(),
-        "conf/config.yaml",
-        &format!("# hydrust: run[-cp . -cn config]\n{config}"),
-    );
-    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+    // The call and the directive state the same context.
+    let run = "# hydrust: run[-cp . -cn config size=none]";
+    assert_eq!(check("[\"size=none\"]", run, None), [missing]);
 
-    write(
-        dir.path(),
-        "conf/config.yaml",
-        &format!("# hydrust: fragment\n{config}"),
-    );
-    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+    let fragment = "# hydrust: fragment";
+    assert!(check("[\"size=tal\"]", fragment, None).is_empty());
 }
 
 const AT_CALL: &str = "(from tests/test_model.py:6)";
