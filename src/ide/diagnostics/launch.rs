@@ -130,13 +130,7 @@ pub fn check_launch(
         {
             continue;
         }
-        let place = match &error.cause {
-            Cause::Entry { path, range } => Place::File {
-                path: path.clone(),
-                range: *range,
-            },
-            Cause::Override(_) | Cause::Primary => Place::Launch,
-        };
+        let place = place_of(&error.cause);
         let message = error.message(overrides);
         let (rule, message) = match (&error.kind, &python_call) {
             // The command line of the program can select the option.
@@ -153,6 +147,15 @@ pub fn check_launch(
             _ => (DiagnosticRule::InvalidRuntimeContext, message),
         };
         report(place, rule, message);
+    }
+    for unknown in &composition.unknown {
+        if let Some(message) = unknown.message(overrides) {
+            report(
+                place_of(&unknown.cause),
+                DiagnosticRule::IncompleteRuntimeContext,
+                message,
+            );
+        }
     }
 
     if composition.is_composed() {
@@ -207,6 +210,16 @@ pub fn check_launch(
         python_call,
         composition,
         diagnostics,
+    }
+}
+
+fn place_of(cause: &Cause) -> Place {
+    match cause {
+        Cause::Entry { path, range } => Place::File {
+            path: path.clone(),
+            range: *range,
+        },
+        Cause::Override(_) | Cause::Primary => Place::Launch,
     }
 }
 

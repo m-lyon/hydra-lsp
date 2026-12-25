@@ -15,6 +15,7 @@ use super::defaults::{in_hydra_group, is_dynamic};
 use super::search_path::ResolvedSearchPath;
 use super::source::OpenDocuments;
 use super::tree::ConfigId;
+use super::unknown::{Unknown, UnknownKind};
 use super::value::split_top_level;
 use crate::context::{Override, OverrideKind, has_wildcard, is_group_key};
 use crate::yaml::document::ParsedYaml;
@@ -23,7 +24,7 @@ use crate::yaml::{
 };
 
 /// A launch that loads more configs than this is not composed to the end.
-const MAX_CONFIGS: usize = 2000;
+pub(super) const MAX_CONFIGS: usize = 2000;
 
 const GLOBAL: &str = "_global_";
 
@@ -312,8 +313,8 @@ pub(super) struct MergeOrder {
     pub(super) parsed: Vec<ParsedYaml>,
     pub(super) order: Vec<ConfigId>,
     pub(super) errors: Vec<ComposeError>,
-    /// Whether every config of the launch was read.
-    pub(super) complete: bool,
+    /// Why some config of the launch was not read.
+    pub(super) unknown: Vec<Unknown>,
     /// The indexes of the overrides that set a value of the config, not a group.
     pub(super) config_overrides: Vec<usize>,
 }
@@ -331,7 +332,7 @@ struct Builder<'a> {
     configs: Vec<ComposedConfig>,
     parsed: Vec<ParsedYaml>,
     errors: Vec<ComposeError>,
-    complete: bool,
+    unknown: Vec<Unknown>,
     /// The config paths that are being expanded, to stop at a cycle.
     stack: Vec<String>,
 }
@@ -373,7 +374,14 @@ pub(super) fn merge_order(
         configs: Vec::new(),
         parsed: Vec::new(),
         errors: Vec::new(),
-        complete: search_path.is_complete(),
+        unknown: search_path
+            .unknown_roots()
+            .iter()
+            .map(|root| Unknown {
+                cause: Cause::Primary,
+                kind: root.clone(),
+            })
+            .collect(),
         stack: Vec::new(),
     };
     let mut appended = Vec::new();
@@ -387,7 +395,7 @@ pub(super) fn merge_order(
         // A pattern of the project file: the option of this launch is not known, and the
         // group can be one that no root has.
         if unexpanded_wildcards && is_group_key(group) && value.is_some_and(has_wildcard) {
-            builder.complete = false;
+            builder.unknown(Cause::Override(index), UnknownKind::Wildcard);
             continue;
         }
         let is_dict = value.is_some_and(|value| value.trim_start().starts_with('{'));
@@ -400,10 +408,10 @@ pub(super) fn merge_order(
                         .iter()
                         .any(|other| is_below(other, &item.key))
                 {
-                    builder.complete = false;
+                    builder.unknown(Cause::Override(index), UnknownKind::GroupNotFound);
                 }
             } else {
-                builder.complete = false;
+                builder.unknown(Cause::Override(index), UnknownKind::GroupNotFound);
             }
             continue;
         }
@@ -411,7 +419,7 @@ pub(super) fn merge_order(
         // pattern. Hydra looks for a config with that name and finds none. hydrust
         // reports nothing and reads the option as not known.
         if value.is_some_and(has_wildcard) {
-            builder.complete = false;
+            builder.unknown(Cause::Override(index), UnknownKind::Wildcard);
             continue;
         }
         let key = match &item.package {
@@ -441,7 +449,7 @@ pub(super) fn merge_order(
             }
             // Hydra rejects `++group=option`, and `group=null`.
             _ => {
-                builder.complete = false;
+                builder.unknown(Cause::Override(index), UnknownKind::Reported);
                 builder.error(
                     Cause::Override(index),
                     ComposeErrorKind::InvalidGroupOverride { key },
@@ -487,7 +495,7 @@ pub(super) fn merge_order(
     if let Some(tree) = &tree {
         flatten(tree, &mut order);
     }
-    if builder.complete {
+    if builder.unknown.is_empty() {
         for choice in builder.choices.iter().filter(|choice| !choice.used) {
             builder.errors.push(ComposeError {
                 cause: choice.cause.clone(),
@@ -522,7 +530,7 @@ pub(super) fn merge_order(
         parsed: builder.parsed,
         order,
         errors: builder.errors,
-        complete: builder.complete,
+        unknown: builder.unknown,
         config_overrides,
     }
 }
@@ -551,6 +559,10 @@ impl Builder<'_> {
         self.errors.push(ComposeError { cause, kind });
     }
 
+    fn unknown(&mut self, cause: Cause, kind: UnknownKind) {
+        self.unknown.push(Unknown { cause, kind });
+    }
+
     /// Load the config that `default` selects and expand its defaults list. `appended`
     /// holds the `+group=option` overrides, for the primary config.
     ///
@@ -563,7 +575,8 @@ impl Builder<'_> {
             return None;
         }
         if is_dynamic(default.written_path()) {
-            self.complete = false;
+            let text = default.written_path().to_string();
+            self.unknown(default.cause, UnknownKind::DynamicDefault { text });
             return None;
         }
         let key = is_group.then(|| default.override_key(self.legacy));
@@ -593,7 +606,9 @@ impl Builder<'_> {
             return None;
         }
         if is_dynamic(name) {
-            self.complete = false;
+            let text = name.to_string();
+            let cause = default.choice.unwrap_or(default.cause);
+            self.unknown(cause, UnknownKind::DynamicDefault { text });
             return None;
         }
 
@@ -605,14 +620,23 @@ impl Builder<'_> {
             if default.optional {
                 return None;
             }
-            self.complete = false;
+            let is_reported = self.search_path.is_complete()
+                && !group_path.is_empty()
+                && self.search_path.has_group(self.db, &group_path);
+            let cause = default.choice.clone().unwrap_or(default.cause);
+            self.unknown(
+                cause,
+                if is_reported || !self.search_path.is_complete() {
+                    UnknownKind::Reported
+                } else {
+                    UnknownKind::ConfigNotFound {
+                        config_path: config_path.clone(),
+                    }
+                },
+            );
             // A choice of the command line names the config. An entry of a defaults
             // list that names it has the `unresolved-default` rule.
-            if let Some(Cause::Override(index)) = default.choice
-                && self.search_path.is_complete()
-                && !group_path.is_empty()
-                && self.search_path.has_group(self.db, &group_path)
-            {
+            if is_reported && let Some(Cause::Override(index)) = default.choice {
                 self.error(
                     Cause::Override(index),
                     ComposeErrorKind::ConfigNotFound {
@@ -624,8 +648,18 @@ impl Builder<'_> {
             }
             return None;
         };
-        if self.stack.contains(&config_path) || self.configs.len() >= MAX_CONFIGS {
-            self.complete = false;
+        if self.stack.contains(&config_path) {
+            self.unknown(default.cause, UnknownKind::IncludeCycle { config_path });
+            return None;
+        }
+        if self.configs.len() >= MAX_CONFIGS {
+            let is_first = !self
+                .unknown
+                .iter()
+                .any(|unknown| unknown.kind == UnknownKind::TooManyConfigs);
+            if is_first {
+                self.unknown(default.cause, UnknownKind::TooManyConfigs);
+            }
             return None;
         }
         // A default whose config is not found is not counted: it has a problem of its
@@ -635,7 +669,7 @@ impl Builder<'_> {
         let content = match parsed.result() {
             Ok(content) => content,
             Err(error) => {
-                self.complete = false;
+                self.unknown(default.cause.clone(), UnknownKind::Reported);
                 // The check of the primary config itself gives its parse error.
                 if default.cause != Cause::Primary {
                     let kind = ComposeErrorKind::ConfigNotParsed {
@@ -717,7 +751,12 @@ impl Builder<'_> {
                 continue;
             }
             if is_dynamic(entry.written_path()) {
-                self.complete = false;
+                self.unknown.push(Unknown {
+                    cause: entry.cause.clone(),
+                    kind: UnknownKind::DynamicDefault {
+                        text: entry.written_path().to_string(),
+                    },
+                });
                 continue;
             }
             let key = entry.override_key(self.legacy);
@@ -868,7 +907,11 @@ impl Builder<'_> {
             DefaultKind::SelfConfig => Some(Item::SelfConfig),
             // It can be valid in Hydra, as `{db: mysql, optional: true}` is below 1.2.
             DefaultKind::Malformed => {
-                self.complete = false;
+                let cause = Cause::Entry {
+                    path: path.clone(),
+                    range: entry.range,
+                };
+                self.unknown(cause, UnknownKind::MalformedDefault);
                 None
             }
             DefaultKind::Config(config) => Some(Item::Default(

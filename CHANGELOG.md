@@ -11,6 +11,8 @@
 - A wildcard option in the `overrides` of the project file, such as `+experiment=*`, gives each config file of the group its own runtime context. `hydrust check` also checks the primary config, and any other file that the block launches, once for each match. The editor, and `hydrust check --no-expand`, check those files once, without the wildcard override.
 - Added the `invalid-runtime-context` diagnostic, an error for a runtime context that Hydra rejects, also when a config it loads is not valid YAML.
 - In a runtime context, the `_target_` and argument rules check the composed config, and report each problem in the file that causes it.
+- Added the `incomplete-runtime-context` diagnostic, a hint that says why the composed config of a runtime context is not fully checked.
+- A mapping that merges onto an interpolation, such as `${train}` or `${.x}`, now merges onto a copy of its target, as in Hydra. If `hydrust` cannot resolve the interpolation, only that value is not checked.
 - In a runtime context, signature help and semantic tokens use the composed config, so they work on an argument whose `_target_` is in another config.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument or a `???` value in a fragment is reported only in a runtime context that loads it.

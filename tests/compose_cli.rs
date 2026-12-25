@@ -61,6 +61,13 @@ fn write(dir: &Path, path: &str, contents: &str) {
     fs::write(path, contents).unwrap();
 }
 
+/// The `incomplete-runtime-context` hint at `place`.
+fn incomplete(place: &str, reason: &str) -> String {
+    format!(
+        "{place}: hint: [incomplete-runtime-context] The composed config is not fully checked: {reason}"
+    )
+}
+
 const PRIMARY: &str = "defaults:\n  - db: mysql\nname: app\n";
 
 /// A config root `conf` with a primary config, the group `db` and the group `experiment`.
@@ -217,22 +224,27 @@ fn test_a_searchpath_override_replaces_the_key_of_the_primary_config() {
     write(dir.path(), "extra/db/oracle.yaml", "port: 1521\n");
 
     let added = "hydra.searchpath=[file://extra]";
-    for overrides in [
-        vec![added, "db=oracle"],
-        vec!["db=sqlite"],
-        vec!["hydra.searchpath=${roots}", "db=other"],
-    ] {
+    for overrides in [vec![added, "db=oracle"], vec!["db=sqlite"]] {
         let result = call_in(dir.path(), &overrides);
         assert_eq!(result.code, 0, "got: {}", result.stderr);
         assert_eq!(result.lines(), Vec::<&str>::new(), "{overrides:?}");
     }
+    let unknown = call_in(dir.path(), &["hydra.searchpath=${roots}", "db=other"]);
+    assert_eq!(unknown.code, 0, "got: {}", unknown.stderr);
+    assert_eq!(
+        unknown.lines(),
+        [incomplete(
+            "conf/config.yaml:1:1",
+            "hydrust cannot read the search path root '${roots}'"
+        )]
+    );
     assert_eq!(call_in(dir.path(), &[added, "db=sqlite"]).code, 1);
 }
 
 /// A config that `ConfigStore` can supply makes the launch not fully read, so an override
 /// that it could make valid is not reported.
 #[test]
-fn test_check_call_is_silent_where_config_store_can_make_the_launch_valid() {
+fn test_check_call_gives_no_error_where_config_store_can_make_the_launch_valid() {
     let dir = workspace();
     write(
         dir.path(),
@@ -246,7 +258,13 @@ fn test_check_call_is_silent_where_config_store_can_make_the_launch_valid() {
     );
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), Vec::<&str>::new());
+    assert_eq!(
+        result.lines(),
+        [incomplete(
+            "conf/config.yaml:2:5",
+            "hydrust does not find the config 'base_schema'"
+        )]
+    );
 }
 
 #[test]
@@ -500,7 +518,11 @@ fn test_no_expand_checks_the_primary_config_without_the_override() {
 
     let result = check_in(dir.path(), &["conf", "--no-expand"]);
     assert_eq!(result.code, 1, "got: {}", result.stderr);
-    assert_eq!(result.lines(), [experiment.as_str()]);
+    let not_expanded = incomplete(
+        "conf/config.yaml:1:1",
+        "the override '+experiment=*' is not expanded",
+    );
+    assert_eq!(result.lines(), [not_expanded, experiment]);
 }
 
 /// One launch has an error that an entry of the experiment file causes. It is reported in
@@ -553,8 +575,7 @@ fn test_a_sweep_function_beside_a_wildcard_option_is_reported_once() {
     );
 }
 
-/// `hydrust check call` states one launch: its `*` is not a pattern, and nothing is
-/// reported for it.
+/// `hydrust check call` states one launch: its `*` is not a pattern.
 #[test]
 fn test_check_call_does_not_expand_a_wildcard_option() {
     let dir = workspace();
@@ -562,7 +583,13 @@ fn test_check_call_does_not_expand_a_wildcard_option() {
     let result = call_in(dir.path(), &["+experiment=*", "nme=other"]);
 
     assert_eq!(result.code, 0, "got: {}", result.stderr);
-    assert_eq!(result.lines(), Vec::<&str>::new());
+    assert_eq!(
+        result.lines(),
+        [incomplete(
+            "conf/config.yaml:1:1",
+            "the override '+experiment=*' is not expanded"
+        )]
+    );
 }
 
 const MODEL_SOURCE: &str =
@@ -1047,4 +1074,181 @@ fn test_a_loaded_config_that_does_not_parse_is_reported() {
     let result = call_in(dir.path(), &[]);
     assert_eq!(result.lines().len(), 1, "got: {:?}", result.lines());
     assert!(!result.stdout.contains("invalid-runtime-context"));
+}
+
+/// A primary config whose `val` is `value`, with a mapping that merges onto it.
+fn data_workspace(value: &str) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "app/__init__.py",
+        "class Data:\n    def __init__(self, root, batch: int): ...\n",
+    );
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        &format!(
+            "# hydrust: run[-cp . -cn config]\ndefaults:\n  - _self_\n  - model: base\n  - exp: fast\ntrain:\n  _target_: app.Data\n  root: /d\n  batch: 8\nval: {value}\nmodel:\n  batch: 8\n"
+        ),
+    );
+    write(
+        dir.path(),
+        "conf/model/base.yaml",
+        "_target_: app.Data\nroot: /d\n",
+    );
+    write(
+        dir.path(),
+        "conf/exp/fast.yaml",
+        "# @package _global_\nval:\n  bogus: 2\n",
+    );
+    dir
+}
+
+const NOPE: &str = "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `nope=2`: Could not override `nope`: the config has no such key. To add the key, use `+nope=2`";
+const VAL_NOT_CHECKED: &str = "conf/exp/fast.yaml:2:1: hint: [incomplete-runtime-context] 'val' is not checked in the composed config: it merges onto '${my_resolver:1}', which hydrust does not resolve";
+
+#[test]
+fn test_a_mapping_merged_onto_an_interpolation_is_checked_with_its_target() {
+    let dir = data_workspace("${train}");
+
+    for result in [check_in(dir.path(), &["conf"]), call_in(dir.path(), &[])] {
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
+        assert_eq!(
+            result.lines(),
+            [
+                "conf/exp/fast.yaml:3:3: error: [unknown-argument] Unknown parameter 'bogus' for 'Data.__init__'"
+            ]
+        );
+    }
+    assert_eq!(call_in(dir.path(), &["nope=2"]).lines(), [NOPE]);
+}
+
+/// Only `val` is not known. The `_target_` of `model` is still checked with the arguments of
+/// both of its files.
+#[test]
+fn test_an_interpolation_that_is_not_resolved_turns_off_only_its_own_checks() {
+    let dir = data_workspace("${my_resolver:1}");
+
+    let hint = check_in(dir.path(), &["conf"]);
+    assert_eq!(hint.code, 0, "got: {}", hint.stderr);
+    assert_eq!(hint.lines(), [VAL_NOT_CHECKED]);
+    let rejected = call_in(dir.path(), &["nope=2"]);
+    assert_eq!(rejected.code, 1, "got: {}", rejected.stderr);
+    assert_eq!(rejected.lines(), [NOPE, VAL_NOT_CHECKED]);
+
+    write(
+        dir.path(),
+        "conf/model/base.yaml",
+        "_target_: app.Data\nrooot: /d\n",
+    );
+    assert_eq!(
+        check_in(dir.path(), &["conf"]).lines(),
+        [
+            VAL_NOT_CHECKED,
+            "conf/model/base.yaml:1:11: error: [missing-argument] Missing required parameter 'root' for 'Data.__init__'",
+            "conf/model/base.yaml:2:1: error: [unknown-argument] Unknown parameter 'rooot' for 'Data.__init__'",
+        ]
+    );
+}
+
+/// The names of the arguments are checked, and not the type of the unknown value.
+#[test]
+fn test_a_node_above_an_unknown_value_is_still_checked() {
+    let dir = data_workspace("1");
+    write(dir.path(), "conf/model/base.yaml", "size: 1\n");
+    write(
+        dir.path(),
+        "conf/exp/fast.yaml",
+        "# @package _global_\ntrain:\n  batch: {n: ???}\n  bogus: 2\n",
+    );
+    let config = |batch: &str| {
+        write(
+            dir.path(),
+            "conf/config.yaml",
+            &format!(
+                "# hydrust: run[-cp . -cn config]\ndefaults: [_self_, {{exp: fast}}]\ntrain:\n  _target_: app.Data\n  root: /d\n{batch}"
+            ),
+        );
+    };
+    let bogus = "conf/exp/fast.yaml:4:3: error: [unknown-argument] Unknown parameter 'bogus' for 'Data.__init__'";
+
+    config("  batch: ${my_resolver:1}\n");
+    assert_eq!(
+        check_in(dir.path(), &["conf"]).lines(),
+        [
+            "conf/exp/fast.yaml:3:3: hint: [incomplete-runtime-context] 'train.batch' is not checked in the composed config: it merges onto '${my_resolver:1}', which hydrust does not resolve",
+            bogus,
+        ]
+    );
+
+    // With an unknown `_args_`, the call is not known.
+    config("  _args_: ${my_resolver:1}\n");
+    write(
+        dir.path(),
+        "conf/exp/fast.yaml",
+        "# @package _global_\ntrain:\n  _args_: {n: 1}\n",
+    );
+    assert_eq!(
+        check_in(dir.path(), &["conf", "--ignore", "invalid-hydra-parameter"]).lines(),
+        [
+            "conf/exp/fast.yaml:3:3: hint: [incomplete-runtime-context] 'train._args_' is not checked in the composed config: it merges onto '${my_resolver:1}', which hydrust does not resolve"
+        ]
+    );
+}
+
+#[test]
+fn test_the_incomplete_hint_can_be_turned_off() {
+    let dir = data_workspace("${my_resolver:1}");
+    let fast = |header: &str, comment: &str| {
+        write(
+            dir.path(),
+            "conf/exp/fast.yaml",
+            &format!("# @package _global_\n{header}val:{comment}\n  bogus: 2\n"),
+        );
+    };
+    let rule = "incomplete-runtime-context";
+
+    let result = check_in(dir.path(), &["conf", "--ignore", rule]);
+    assert_eq!(result.lines(), Vec::<&str>::new());
+    let ignore = format!("# hydrust: ignore[{rule}]");
+    for (header, comment) in [
+        (format!("{ignore}\n"), String::new()),
+        (String::new(), format!(" {ignore}")),
+    ] {
+        fast(&header, &comment);
+        let result = check_in(dir.path(), &["conf"]);
+        assert_eq!(result.lines(), Vec::<&str>::new(), "{header}{comment}");
+    }
+}
+
+#[test]
+fn test_a_hint_of_several_launches_is_reported_once() {
+    let dir = data_workspace("${my_resolver:1}");
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[], [\"train.batch=9\"]]\n",
+    );
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), [VAL_NOT_CHECKED]);
+}
+
+#[test]
+fn test_a_launch_that_config_store_can_change_keeps_the_check_of_each_file() {
+    let dir = data_workspace("1");
+    write(
+        dir.path(),
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - base_schema\n  - model: base\n",
+    );
+    assert_eq!(
+        check_in(dir.path(), &["conf"]).lines(),
+        [
+            incomplete(
+                "conf/config.yaml:3:5",
+                "hydrust does not find the config 'base_schema'"
+            )
+            .as_str(),
+            "conf/model/base.yaml:1:11: error: [missing-argument] Missing required parameter 'batch' for 'Data.__init__'",
+        ]
+    );
 }

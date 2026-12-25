@@ -36,9 +36,9 @@ pub enum Place {
 }
 
 /// Whether the composed config of the launch can be checked: Hydra composes it and
-/// hydrust knows every config that goes into it.
+/// hydrust knows all of it, except the values at some paths.
 pub(crate) fn is_checked(composition: &Composition) -> bool {
-    composition.is_composed() && composition.complete && composition.errors.is_empty()
+    composition.is_composed() && composition.is_mostly_known() && composition.errors.is_empty()
 }
 
 /// The call that `node`, a node of `composition`, describes. Its positions are made up.
@@ -83,7 +83,7 @@ fn launch_argument_diagnostics<'db>(
     if !is_checked(&composition) {
         return Arc::default();
     }
-    let objects = ComposedObjects::new(db, &composition);
+    let objects = ComposedObjects::of(db, &composition, &composition.known_root());
     let checks = key
         .check_types(db)
         .then(|| check_calls(db, python, *key.defaults(db), &objects.objects));
@@ -130,10 +130,6 @@ struct ComposedObjects<'a> {
 }
 
 impl<'a> ComposedObjects<'a> {
-    fn new(db: &'a dyn ty_python_semantic::Db, composition: &'a Composition) -> Self {
-        Self::of(db, composition, &composition.root)
-    }
-
     fn of(
         db: &'a dyn ty_python_semantic::Db,
         composition: &'a Composition,

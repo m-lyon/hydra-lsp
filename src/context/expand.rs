@@ -414,7 +414,7 @@ mod tests {
 
             let composition = compose(&db, python, &primary.contexts[0]);
             assert_eq!(composition.errors, [], "{expected}");
-            assert!(!composition.complete, "{expected}");
+            assert!(!composition.is_complete(), "{expected}");
             assert!(composition.is_composed(), "{expected}");
         }
     }
@@ -473,7 +473,7 @@ mod tests {
             ["+experiment=baseline", "+experiment=large"]
         );
         for context in &primary.contexts {
-            assert!(!compose(&db, python, context).complete);
+            assert!(!compose(&db, python, context).is_complete());
         }
     }
 }

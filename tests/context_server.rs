@@ -507,7 +507,7 @@ async fn test_a_config_created_on_disk_resolves_a_default() {
     );
 }
 
-/// A new group directory: the entry is silent while no root has the group, and is
+/// A new group directory: the entry has only a hint while no root has the group, and is
 /// reported once a file in the group exists.
 #[tokio::test]
 async fn test_a_group_created_on_disk_is_seen() {
@@ -517,7 +517,12 @@ async fn test_a_group_created_on_disk_is_seen() {
     let primary = "defaults:\n  - model: resnet\n";
     ctx.open_document("conf/config.yaml", primary.to_string())
         .await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [
+            "1: incomplete-runtime-context: The composed config is not fully checked: hydrust does not find the config 'model/resnet'"
+        ]
+    );
 
     write(ctx.workspace.path(), "conf/model/vit.yaml", "depth: 12\n");
     notify_watched(&mut ctx, "conf/model/vit.yaml", FileChangeType::CREATED).await;

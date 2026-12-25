@@ -73,6 +73,7 @@ diagnostic_rules! {
     NoRuntimeContext => "no-runtime-context", HINT,
     ConflictingFragment => "conflicting-fragment", WARNING,
     MissingDefault => "missing-default", WARNING,
+    IncompleteRuntimeContext => "incomplete-runtime-context", HINT,
 }
 
 impl fmt::Display for DiagnosticRule {

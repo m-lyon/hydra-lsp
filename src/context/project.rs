@@ -1125,7 +1125,7 @@ overrides = [[], ["predictor=baseline"]]
         let primary = skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
         let composition = compose(&db, python, &primary.contexts[0]);
         assert!(composition.is_composed());
-        assert!(!composition.complete);
+        assert!(!composition.is_complete());
         assert_eq!(composition.errors, []);
         assert_eq!(
             composition
