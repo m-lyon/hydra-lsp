@@ -131,6 +131,9 @@ pub fn validate_document_in_contexts(
     if is_fragment || launches.rejected || has_rejected_call {
         diagnostics.retain(|found| rule_of(found) != Some(DiagnosticRule::MissingArgument));
     }
+    if is_fragment {
+        diagnostics.retain(|found| rule_of(found) != Some(DiagnosticRule::MissingValue));
+    }
     let suppressions = suppressed_rules(parsed_content, rule_levels);
     if let Some(document) = document {
         diagnostics.extend(context_diagnostics(

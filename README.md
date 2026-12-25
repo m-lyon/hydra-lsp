@@ -204,7 +204,7 @@ The comment turns off the rules that it names for the runtime context of that ca
 
 #### Fragments
 
-A **fragment** is a config that other configs source and that never runs alone, so another file can supply its missing arguments. Mark one in the header comments:
+A **fragment** is a config that other configs source and that never runs alone, so another file can supply its missing arguments and `???` values. Mark one in the header comments:
 
 ```yaml
 # hydrust: fragment
