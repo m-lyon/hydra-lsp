@@ -127,12 +127,14 @@ pub fn validate_document_in_contexts(
         None => parsed_content.context_directives.fragment.is_some(),
     };
     let has_rejected_call = document.is_some_and(|document| document.contexts.has_rejected_call);
-    // The launch that Hydra rejects can be the one that supplies the argument.
+    // The launch that Hydra rejects can be the one that supplies the argument or the value.
     if is_fragment || launches.rejected || has_rejected_call {
-        diagnostics.retain(|found| rule_of(found) != Some(DiagnosticRule::MissingArgument));
-    }
-    if is_fragment {
-        diagnostics.retain(|found| rule_of(found) != Some(DiagnosticRule::MissingValue));
+        diagnostics.retain(|found| {
+            !matches!(
+                rule_of(found),
+                Some(DiagnosticRule::MissingArgument | DiagnosticRule::MissingValue)
+            )
+        });
     }
     let suppressions = suppressed_rules(parsed_content, rule_levels);
     if let Some(document) = document {

@@ -818,6 +818,16 @@ fn test_a_compose_call_is_checked_beside_a_declared_context() {
     // The call and the directive state the same context.
     let run = "# hydrust: run[-cp . -cn config size=none]";
     assert_eq!(check("[\"size=none\"]", run, None), [missing]);
+    let project = format!("{PROJECT}overrides = [\"size=tal\"]\n");
+    let run = "# hydrust: run[-cp . -cn config size=tal]";
+    for (header, project) in [(run, None), ("", Some(&*project))] {
+        let lines = check("[\"size=tal\"]", header, project);
+        let [line] = lines.as_slice() else {
+            panic!("{lines:?}");
+        };
+        assert!(line.contains("[invalid-runtime-context]"), "{line}");
+        assert!(!line.contains(AT_CALL), "{line}");
+    }
 
     let fragment = "# hydrust: fragment";
     assert!(check("[\"size=tal\"]", fragment, None).is_empty());
@@ -862,6 +872,32 @@ fn test_an_override_that_hydra_rejects_in_a_compose_call_is_an_error() {
         let result = check_in(inferred_workspace(&arguments).path(), &["conf"]);
         assert_eq!(result.lines().len(), 1, "{}", result.stdout);
     }
+}
+
+#[test]
+fn test_a_rejected_call_hides_the_missing_values_of_the_config() {
+    let check = |arguments: &str| {
+        let dir = inferred_workspace(arguments);
+        let config = fs::read_to_string(dir.path().join("conf/config.yaml")).unwrap();
+        write(
+            dir.path(),
+            "conf/config.yaml",
+            &config.replace("depth: 2", "depth: ???"),
+        );
+        check_in(dir.path(), &["conf"]).stdout
+    };
+    let rejected = "config_name=\"config\", overrides=[\"model.depth=2\", \"size=tal\"]";
+    let output = check(rejected);
+    assert!(output.contains("[invalid-runtime-context]"), "{output}");
+    assert!(!output.contains("[missing-value]"), "{output}");
+
+    let ignored = format!("{rejected})  # hydrust: ignore[invalid-runtime-context]\n        ");
+    let output = check(&format!("{ignored}print("));
+    assert!(!output.contains("[missing-value]"), "{output}");
+
+    // An accepted call leaves the value unset.
+    let output = check(&format!("{ignored}compose(config_name=\"config\""));
+    assert!(output.contains("[missing-value]"), "{output}");
 }
 
 #[test]

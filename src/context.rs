@@ -283,7 +283,11 @@ pub fn file_contexts(
         // The declaration states what the command line of the program gives. A `compose` call
         // is a launch of its own.
         launches.retain(|launch| {
-            let is_declared = launch.problem.is_none() && found.contexts.contains(&launch.context);
+            let is_declared = launch.problem.is_none()
+                && found
+                    .contexts
+                    .iter()
+                    .any(|declared| declares(declared, &launch.context));
             !launch.call.is_main && !is_declared
         });
     }
@@ -293,6 +297,19 @@ pub fn file_contexts(
     }
     found.errors.extend(directives.fragment.map(conflict));
     found
+}
+
+/// Whether `declared` states the launch `call`. A declaration with no `--main` does not give a
+/// `version_base`.
+fn declares(declared: &Context, call: &Context) -> bool {
+    if declared.version_base != VersionBase::Unknown {
+        return declared == call;
+    }
+    *declared
+        == Context {
+            version_base: VersionBase::Unknown,
+            ..call.clone()
+        }
 }
 
 fn add_python_launches(found: &mut FileContexts, launches: Vec<PythonLaunch>) {
