@@ -246,6 +246,13 @@ impl<'a> ComposedObjects<'a> {
         );
         let value_start = value.start.character + u32::from(quoted);
         let index = self.objects.len();
+        let mut partial = self.keyword(mapping, PARTIAL_KEY, bool_value, false);
+        let partial_unknown = mapping
+            .entry(PARTIAL_KEY)
+            .is_some_and(|entry| is_interpolated(&entry.value));
+        if let Some(partial) = &mut partial {
+            partial.invalid &= !partial_unknown;
+        }
         self.objects.push(HydraObject {
             target: HydraParameter {
                 value: text.text.clone(),
@@ -257,7 +264,8 @@ impl<'a> ComposedObjects<'a> {
             },
             parameters: Vec::new(),
             suppressed_rules: self.ignored(target.key_source),
-            partial: self.keyword(mapping, PARTIAL_KEY, bool_value, false),
+            partial,
+            partial_unknown,
             recursive: self.keyword(mapping, RECURSIVE_KEY, bool_value, false),
             convert: self.keyword(
                 mapping,
@@ -278,10 +286,7 @@ impl<'a> ComposedObjects<'a> {
             if key == ARGS_KEY {
                 let range = self.range(entry.key_source);
                 let items = entry.value.items();
-                let unknown = matches!(
-                    &entry.value.kind,
-                    ComposedKind::Scalar(scalar) if is_interpolation(&scalar.text)
-                );
+                let unknown = is_interpolated(&entry.value);
                 self.objects[index].args_unknown = unknown;
                 self.objects[index].args = Some(HydraParameter {
                     value: None,
@@ -422,6 +427,11 @@ impl<'a> ComposedObjects<'a> {
 }
 
 /// `options`, with the valid `_convert_` and `_recursive_` keys of `mapping`.
+fn is_interpolated(node: &ComposedNode) -> bool {
+    node.scalar()
+        .is_some_and(|scalar| is_interpolation(&scalar.text))
+}
+
 fn with_keys_of(mapping: &ComposedMapping, options: InstantiateOptions) -> InstantiateOptions {
     let scalar = |key| mapping.entry(key).and_then(|entry| entry.value.scalar());
     InstantiateOptions {

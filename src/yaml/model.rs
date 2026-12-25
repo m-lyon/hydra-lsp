@@ -232,6 +232,8 @@ pub struct HydraObject {
     pub suppressed_rules: HashSet<DiagnosticRule>,
     /// The `_partial_` keyword (if present)
     pub partial: Option<HydraParameter<bool>>,
+    /// Whether `_partial_` is an interpolation, so its value is not known.
+    pub partial_unknown: bool,
     /// The `_recursive_` keyword (if present)
     pub recursive: Option<HydraParameter<bool>>,
     /// The `_convert_` keyword (if present)
@@ -299,6 +301,10 @@ impl HydraObject {
     /// Check if this HydraObject is marked as partial
     pub fn is_partial(&self) -> bool {
         self.partial.as_ref().is_some_and(|p| !p.invalid && p.value)
+    }
+
+    pub(crate) fn may_be_partial(&self) -> bool {
+        self.partial_unknown || self.is_partial()
     }
 
     /// The optional Hydra keywords (`_partial_`, `_recursive_`, `_convert_`,

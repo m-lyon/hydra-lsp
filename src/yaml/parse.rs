@@ -363,7 +363,12 @@ fn extract_hydra_objects(
         };
 
         let bool_value = |node: &MarkedYamlOwned| bool_of(node, scalars);
-        let partial = extract_keyword(map, PARTIAL_KEY, lines, bool_value, false);
+        let mut partial = extract_keyword(map, PARTIAL_KEY, lines, bool_value, false);
+        let partial_unknown =
+            find_entry(map, PARTIAL_KEY).is_some_and(|(_, value)| is_interpolated(value));
+        if let Some(partial) = &mut partial {
+            partial.invalid &= !partial_unknown;
+        }
         let recursive = extract_keyword(map, RECURSIVE_KEY, lines, bool_value, false);
         let convert = extract_keyword(
             map,
@@ -392,6 +397,7 @@ fn extract_hydra_objects(
             parameters: Vec::new(),
             suppressed_rules: HashSet::new(),
             partial,
+            partial_unknown,
             recursive,
             convert,
             args: None,
@@ -1809,6 +1815,20 @@ model:
                 .iter()
                 .all(|p| p.key() != Some("_args_"))
         );
+    }
+
+    #[test]
+    fn test_partial_interpolation() {
+        for (value, unknown) in [("${a}", true), ("x-${a}", false), ("1", false)] {
+            let parsed = parse(&format!("_target_: pkg.f\n_partial_: {value}\n")).unwrap();
+            let object = &parsed.hydra_objects[0];
+            assert_eq!(object.partial_unknown, unknown, "{value}");
+            assert_eq!(
+                object.partial.as_ref().unwrap().invalid,
+                !unknown,
+                "{value}"
+            );
+        }
     }
 
     #[test]

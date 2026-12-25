@@ -106,7 +106,7 @@ pub(crate) fn check_calls(
         // Hydra passes `_args_` before the keywords.
         let (positional, mut keywords): (Vec<usize>, Vec<usize>) =
             (0..object.parameters.len()).partition(|&i| object.parameters[i].is_positional());
-        if object.is_partial() {
+        if object.may_be_partial() {
             keywords.retain(|&i| !object.parameters[i].is_missing());
         }
         let order: Vec<usize> = positional.into_iter().chain(keywords).collect();
@@ -130,7 +130,7 @@ pub(crate) fn check_calls(
             .collect();
 
         // Unknown positional arguments leave parameters unbound, as `_partial_` does.
-        let check = if object.is_partial() || object.args_unknown {
+        let check = if object.may_be_partial() || object.args_unknown {
             check_partial_call(db, &env, callable, &args)
         } else {
             check_call(db, &env, callable, &args)
@@ -168,7 +168,7 @@ pub(crate) fn check_calls(
                 }
             })
             .collect();
-        if !object.args_unknown {
+        if !object.args_unknown && !object.partial_unknown {
             built[index] = check.return_type;
         }
         checks[index] = Some(TargetCallCheck {
@@ -446,6 +446,26 @@ parent:
         assert_eq!(
             check(&db, yaml, InstantiateDefaults::default()),
             ["shapes.Model:3 layers: list[int] | None <- Literal[1]"]
+        );
+    }
+
+    #[test]
+    fn an_interpolated_partial_is_checked_as_a_partial_of_unknown_type() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+bad: {_target_: shapes.Model, _partial_: '${f}', layers: 1}
+factory:
+  _target_: shapes.build
+  factory: {_target_: shapes.Model, _partial_: '${f}', width: 1}
+model:
+  _target_: shapes.train
+  model: {_target_: shapes.Model, _partial_: '${f}', width: 1}
+  lr: 1
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            ["shapes.Model:1 layers: list[int] | None <- Literal[1]"]
         );
     }
 

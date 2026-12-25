@@ -217,7 +217,7 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
 
 fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
     let rule = DiagnosticRule::MissingArgument;
-    if binding.hydra_obj.is_partial() || binding.rule_suppressed(rule) {
+    if binding.hydra_obj.may_be_partial() || binding.rule_suppressed(rule) {
         return;
     }
     for param in &binding.params {
