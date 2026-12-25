@@ -684,3 +684,24 @@ async fn test_a_python_call_gives_a_context_and_is_read_again_when_it_changes() 
         [NO_CONTEXT]
     );
 }
+
+#[tokio::test]
+async fn test_a_rejected_override_is_reported_in_a_config_with_no_hydra_marker() {
+    const PLAIN: &str = "db:\n  host: x\n";
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/config.yaml", PLAIN);
+    write(
+        ctx.workspace.path(),
+        "run.py",
+        "from hydra import compose, initialize\n\nwith initialize(\"conf\"):\n    compose(\"config\", overrides=[\"db.host=a,b\"])\n",
+    );
+    ctx.initialize_with_pull_support().await;
+    ctx.open_document("conf/config.yaml", PLAIN.to_string())
+        .await;
+    assert_eq!(
+        pull(&mut ctx, "conf/config.yaml").await,
+        [
+            "0: invalid-runtime-context: Hydra rejects the override `db.host=a,b`: it is a sweep, which `compose` does not accept (from run.py:4)"
+        ]
+    );
+}

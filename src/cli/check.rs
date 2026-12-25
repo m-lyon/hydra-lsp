@@ -457,7 +457,10 @@ fn check_file(
         is_hydra,
     } = file;
     let doc = *doc;
-    let reached = contexts.as_ref().is_some_and(FileContexts::is_runnable) || launches.loaded;
+    let reached = launches.loaded
+        || contexts
+            .as_ref()
+            .is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call);
     if !is_hydra && !reached {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);

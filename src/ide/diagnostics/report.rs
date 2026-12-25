@@ -8,7 +8,7 @@ use super::{
     validate_document_in_contexts,
 };
 use crate::compose::OpenSet;
-use crate::context::{FileContexts, WildcardOptions, load_project_file};
+use crate::context::{WildcardOptions, load_project_file};
 use crate::database::HydraDatabase;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
@@ -45,8 +45,11 @@ pub(crate) fn document_diagnostics(
         related_information,
     };
     let launches = editor.document_launches(db, python_config, doc, contexts.as_ref());
-    let runnable = contexts.as_ref().is_some_and(FileContexts::is_runnable);
-    if !runnable && !launches.loaded && !is_hydra_file(db, doc) {
+    let reached = launches.loaded
+        || contexts
+            .as_ref()
+            .is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call);
+    if !reached && !is_hydra_file(db, doc) {
         return Vec::new();
     }
     let document = contexts

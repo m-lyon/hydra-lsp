@@ -855,6 +855,29 @@ fn test_an_override_that_hydra_rejects_in_a_compose_call_is_an_error() {
 }
 
 #[test]
+fn test_a_rejected_override_is_reported_in_a_config_with_no_hydra_marker() {
+    for overrides in ["db.host", "db.host=a,b"] {
+        let dir = inferred_workspace(&format!(
+            "config_name=\"config\", overrides=[\"{overrides}\"]"
+        ));
+        write(dir.path(), "conf/config.yaml", "db:\n  host: x\n");
+        // A file that no call names is skipped, so its syntax error is not reported.
+        write(dir.path(), "conf/other.yaml", "db: [\n");
+        let result = check_in(dir.path(), &["."]);
+        assert_eq!(result.code, 1, "{overrides}: {}", result.stdout);
+        let lines = result.lines();
+        let [line] = lines.as_slice() else {
+            panic!("{overrides}: {}", result.stdout);
+        };
+        let start = format!(
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `{overrides}`: "
+        );
+        assert!(line.starts_with(&start), "{line}");
+        assert!(line.ends_with(AT_CALL), "{line}");
+    }
+}
+
+#[test]
 fn test_an_ignored_call_does_not_hide_the_problems_of_another_call() {
     let dir = inferred_workspace(
         "config_name=\"config\", overrides=[\"size=tal\"])  # hydrust: ignore[invalid-runtime-context]\n        compose(config_name=\"config\", overrides=[\"size=none\"]",
