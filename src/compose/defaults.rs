@@ -28,8 +28,7 @@ pub enum Resolution {
     Found(ConfigFile),
     /// A root has a directory for the group, and no root has the file.
     MissingOption,
-    /// No root has a directory for the group, or the config is at the root. The config can
-    /// come from `ConfigStore`.
+    /// No root has a directory for the group, or the config is at the root.
     UnknownGroup,
     /// The config is in the `hydra` group.
     Opaque,

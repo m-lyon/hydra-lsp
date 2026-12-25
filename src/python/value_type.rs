@@ -7,7 +7,7 @@ use ty_python_semantic::embed::{
 };
 use ty_python_semantic::types::Type;
 
-use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING};
+use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, is_interpolation};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
 pub(super) struct ContainerTypes<'db> {
@@ -53,26 +53,32 @@ impl<'db> ContainerTypes<'db> {
 /// infers in the context of the parameter it is passed to.
 ///
 /// `child` gives the type a nested `_target_` node instantiates to, by its index in
-/// `ParsedContent::hydra_objects`.
+/// `ParsedContent::hydra_objects`. A `convert` or `recursive` of `None` is not known.
 pub(super) fn argument_value<'db>(
     db: &'db dyn ty_python_semantic::Db,
     env: &ProgramEnvironment<'db>,
     containers: &ContainerTypes<'db>,
     value: &ConfigValue,
-    convert: ConvertMode,
-    recursive: bool,
+    convert: Option<ConvertMode>,
+    recursive: Option<bool>,
     child: &impl Fn(usize) -> Type<'db>,
 ) -> ArgValue<'db> {
     let nested = |value| argument_value(db, env, containers, value, convert, recursive, child);
     match value {
-        ConfigValue::Mapping { node, .. } if recursive && value.has_target() => {
+        ConfigValue::Mapping { .. } if recursive.is_none() && value.has_target() => {
+            ArgValue::Type(Type::unknown())
+        }
+        ConfigValue::Mapping { node, .. } if recursive == Some(true) && value.has_target() => {
             // A `_target_` that is not a string is not parsed as a node.
             ArgValue::Type(node.map_or_else(Type::unknown, child))
         }
-        ConfigValue::Mapping { .. } if convert == ConvertMode::None => {
+        ConfigValue::Mapping { .. } | ConfigValue::Sequence(_) if convert.is_none() => {
+            ArgValue::Type(Type::unknown())
+        }
+        ConfigValue::Mapping { .. } if convert == Some(ConvertMode::None) => {
             ArgValue::Type(containers.dict_config)
         }
-        ConfigValue::Sequence(_) if convert == ConvertMode::None => {
+        ConfigValue::Sequence(_) if convert == Some(ConvertMode::None) => {
             ArgValue::Type(containers.list_config)
         }
         ConfigValue::Mapping { entries, .. } => ArgValue::Dict(
@@ -105,28 +111,6 @@ fn scalar_type<'db>(
         ConfigScalar::Str(text) if text.contains("${") => str_instance(db, env),
         ConfigScalar::Str(text) => str_literal(db, text),
     }
-}
-
-/// Whether `text` is a single interpolation, such as `${model.width}` or
-/// `${oc.env:HOME,${x}}`, whose value can have any type.
-fn is_interpolation(text: &str) -> bool {
-    let Some(body) = text.strip_prefix("${") else {
-        return false;
-    };
-    let mut depth = 1;
-    for (index, ch) in body.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return index == body.len() - 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -191,6 +175,7 @@ mod tests {
         let env = ProgramEnvironment::from_program(program(db, *config));
         let containers = ContainerTypes::new(db, &env);
         let child = |_| float_instance(db, &env);
+        let (convert, recursive) = (Some(convert), Some(recursive));
         let value = argument_value(db, &env, &containers, value, convert, recursive, &child);
         literal_type(db, &env, &value, None)
             .display(db, &env)
@@ -350,15 +335,5 @@ mod tests {
         let env = ProgramEnvironment::from_program(program(&db, config));
         let containers = ContainerTypes::new(&db, &env);
         assert_eq!(containers.config_container(Type::unknown()), None);
-    }
-
-    #[test]
-    fn interpolations() {
-        assert!(is_interpolation("${a}"));
-        assert!(is_interpolation("${oc.env:A,${b}}"));
-        assert!(!is_interpolation("${a}${b}"));
-        assert!(!is_interpolation("x${a}"));
-        assert!(!is_interpolation("${a"));
-        assert!(!is_interpolation("$a"));
     }
 }

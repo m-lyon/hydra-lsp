@@ -106,7 +106,7 @@ pub(crate) fn check_calls(
         // Hydra passes `_args_` before the keywords.
         let (positional, mut keywords): (Vec<usize>, Vec<usize>) =
             (0..object.parameters.len()).partition(|&i| object.parameters[i].is_positional());
-        if object.is_partial() {
+        if object.may_be_partial() {
             keywords.retain(|&i| !object.parameters[i].is_missing());
         }
         let order: Vec<usize> = positional.into_iter().chain(keywords).collect();
@@ -129,7 +129,8 @@ pub(crate) fn check_calls(
             })
             .collect();
 
-        let check = if object.is_partial() {
+        // Unknown positional arguments leave parameters unbound, as `_partial_` does.
+        let check = if object.may_be_partial() || object.args_unknown {
             check_partial_call(db, &env, callable, &args)
         } else {
             check_call(db, &env, callable, &args)
@@ -146,7 +147,7 @@ pub(crate) fn check_calls(
                         &env,
                         &containers,
                         &object.parameters[argument].config,
-                        ConvertMode::All,
+                        Some(ConvertMode::All),
                         recursive,
                         &built_type,
                     );
@@ -167,7 +168,9 @@ pub(crate) fn check_calls(
                 }
             })
             .collect();
-        built[index] = check.return_type;
+        if !object.args_unknown && !object.partial_unknown {
+            built[index] = check.return_type;
+        }
         checks[index] = Some(TargetCallCheck {
             callable: name,
             mismatches,
@@ -410,6 +413,63 @@ popen:
     }
 
     #[test]
+    fn keywords_are_checked_when_args_is_an_interpolation() {
+        let tmp = workspace();
+        write_file(
+            &tmp.path().join("over.py"),
+            "\
+from typing import overload
+
+@overload
+def f(x: int, *, k: int) -> int: ...
+@overload
+def f(x: str, y: str, *, k: str) -> str: ...
+def f(*args, k): ...
+
+@overload
+def g(*, k: int) -> int: ...
+@overload
+def g(x: int, *, k: str) -> str: ...
+def g(*args, k): ...
+",
+        );
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+f: {_target_: over.f, _args_: '${a}', k: s}
+g: {_target_: over.g, _args_: '${a}', k: s}
+model: {_target_: shapes.Model, _args_: '${a}', layers: 1}
+parent:
+  _target_: shapes.build
+  factory: {_target_: shapes.Model, _partial_: true, _args_: '${a}'}
+  scale: {_target_: over.g, _args_: '${a}', k: s}
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            ["shapes.Model:3 layers: list[int] | None <- Literal[1]"]
+        );
+    }
+
+    #[test]
+    fn an_interpolated_partial_is_checked_as_a_partial_of_unknown_type() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+bad: {_target_: shapes.Model, _partial_: '${f}', layers: 1}
+factory:
+  _target_: shapes.build
+  factory: {_target_: shapes.Model, _partial_: '${f}', width: 1}
+model:
+  _target_: shapes.train
+  model: {_target_: shapes.Model, _partial_: '${f}', width: 1}
+  lr: 1
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            ["shapes.Model:1 layers: list[int] | None <- Literal[1]"]
+        );
+    }
+
+    #[test]
     fn nested_targets_are_checked_before_their_parents() {
         let tmp = workspace();
         let db = database(&canonicalize(tmp.path()));
@@ -542,6 +602,32 @@ not_recursive:
         assert_eq!(
             check(&db, &directive, InstantiateDefaults::default()),
             ["shapes.configure:14 model: DictConfig <- dict[str, str | int]"]
+        );
+    }
+
+    #[test]
+    fn interpolated_convert_and_recursive_leave_container_types_unknown() {
+        let tmp = workspace();
+        let db = database(&canonicalize(tmp.path()));
+        let yaml = "\
+convert: {_target_: shapes.Model, _convert_: '${c}', width: x, layers: [1, 2]}
+recursive:
+  _target_: shapes.configure
+  _recursive_: '${f}'
+  model: {_target_: shapes.Model, width: 1}
+  options: {a: 1}
+nested:
+  _target_: shapes.stack
+  _convert_: all
+  _recursive_: '${f}'
+  layers: [{_target_: shapes.make_point, x: 1}]
+";
+        assert_eq!(
+            check(&db, yaml, InstantiateDefaults::default()),
+            [
+                "shapes.Model:1 width: int <- Literal[\"x\"]",
+                "shapes.configure:6 options: dict[str, int] | None <- DictConfig [DictConfig]",
+            ]
         );
     }
 

@@ -5,7 +5,7 @@ use saphyr::MarkedYamlOwned;
 use std::collections::HashMap;
 use std::fmt;
 
-use super::load::{bool_of, find_entry};
+use super::load::{bool_of, find_entry, is_interpolated};
 use super::scalar::Scalar;
 
 pub const TARGET_KEY: &str = "_target_";
@@ -84,10 +84,35 @@ impl std::str::FromStr for ConvertMode {
     }
 }
 
+/// The value of a key that is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting<T> {
+    Known(T),
+    /// An interpolation.
+    Unknown,
+}
+
+impl<T> Setting<T> {
+    /// `None` if the key is not valid: it has no `value` and is not `interpolated`.
+    pub(crate) fn new(value: Option<T>, interpolated: bool) -> Option<Self> {
+        match value {
+            Some(value) => Some(Setting::Known(value)),
+            None => interpolated.then_some(Setting::Unknown),
+        }
+    }
+
+    pub(super) fn known(self) -> Option<T> {
+        match self {
+            Setting::Known(value) => Some(value),
+            Setting::Unknown => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InstantiateOptions {
-    pub convert: Option<ConvertMode>,
-    pub recursive: Option<bool>,
+    pub convert: Option<Setting<ConvertMode>>,
+    pub recursive: Option<Setting<bool>>,
 }
 
 impl InstantiateOptions {
@@ -99,9 +124,11 @@ impl InstantiateOptions {
     ) -> Self {
         let value = |key| find_entry(map, key).map(|(_, value)| value);
         InstantiateOptions {
-            convert: value(CONVERT_KEY).and_then(convert_value).or(self.convert),
+            convert: value(CONVERT_KEY)
+                .and_then(|value| Setting::new(convert_value(value), is_interpolated(value)))
+                .or(self.convert),
             recursive: value(RECURSIVE_KEY)
-                .and_then(|value| bool_of(value, scalars))
+                .and_then(|value| Setting::new(bool_of(value, scalars), is_interpolated(value)))
                 .or(self.recursive),
         }
     }

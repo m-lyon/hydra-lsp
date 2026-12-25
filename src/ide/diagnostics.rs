@@ -362,9 +362,11 @@ mod test_support {
             } else {
                 None
             },
+            partial_unknown: false,
             recursive: None,
             convert: None,
             args: None,
+            args_unknown: false,
             instantiate_options: Default::default(),
         }
     }

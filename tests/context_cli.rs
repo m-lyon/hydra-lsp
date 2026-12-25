@@ -13,7 +13,7 @@ const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
 /// A primary config that selects one option that exists and one that does not.
 const PRIMARY: &str = "defaults:\n  - db@main: mysql\n  - db: oracle\n";
 
-const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option";
+const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error";
 
 const MAIN_SOURCE: &str = "import hydra\n\n\n@hydra.main(version_base=None, config_path=\"../conf\", config_name=\"config\")\ndef main(cfg):\n    pass\n\n\n@hydra.main(config_path=CONFIG_DIR, config_name=\"config\")\ndef dynamic(cfg):\n    pass\n\n\ndef plain(cfg):\n    pass\n";
 
@@ -89,7 +89,7 @@ const NO_CONTEXT_PRIMARY: &str = "conf/config.yaml:1:1: hint: [no-runtime-contex
 
 const NO_CONTEXT_BASELINE: &str = "extra/experiment/baseline.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
 
-const UNRESOLVED_SQLITE: &str = "extra/experiment/baseline.yaml:2:10: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option";
+const UNRESOLVED_SQLITE: &str = "extra/experiment/baseline.yaml:2:10: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error";
 
 #[test]
 fn test_no_declaration_keeps_the_single_file_check() {
@@ -112,7 +112,7 @@ fn test_flags_alone_check_the_primary_config() {
         ["--config-path=conf", "--config-name=config.yaml", "-w", "."],
     ] {
         let result = call_in(dir.path(), &args);
-        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
         assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{args:?}");
     }
 }
@@ -131,7 +131,7 @@ fn test_a_symlinked_search_root_holds_the_target() {
     let absolute = format!("{}/conf", link.display());
     for root in [absolute.as_str(), "conf_link"] {
         let result = call_in(dir.path(), &["-cp", root, "-cn", "config"]);
-        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
         assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{root}");
     }
 }
@@ -153,9 +153,9 @@ fn test_cli_takes_overrides_and_no_paths() {
             "db=mysql",
         ],
     );
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
-    // The launch also checks the experiment file it loads.
-    assert_eq!(result.lines(), [UNRESOLVED_ORACLE, UNRESOLVED_SQLITE]);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
+    // The launch also checks the experiment file it loads. It does not load `db/oracle`.
+    assert_eq!(result.lines(), [UNRESOLVED_SQLITE]);
 
     let result = call_in(
         dir.path(),
@@ -256,7 +256,7 @@ fn test_check_takes_only_paths() {
 
     // A walked file that is not Hydra text is skipped, so it cannot fail to parse.
     let result = check_in(dir.path(), &["."]);
-    assert_eq!(result.code, 0, "got: {}{}", result.stdout, result.stderr);
+    assert_eq!(result.code, 1, "got: {}{}", result.stdout, result.stderr);
     assert!(
         !result.stdout.contains("broken.yaml"),
         "got: {}",
@@ -322,7 +322,7 @@ fn test_short_flags_do_not_clash() {
         &["-cp", "conf", "-cn", "config", "-w", ".", "-p", "python3"],
     );
 
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
 }
 
@@ -331,7 +331,7 @@ fn test_main_supplies_the_config_path_and_name() {
     let dir = workspace();
 
     let result = call_in(dir.path(), &["--main", "app.cli:main"]);
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_ORACLE]);
 
     // An explicit flag wins over the decorator.
@@ -384,7 +384,7 @@ fn test_project_file_gives_each_file_its_contexts() {
 
         let result = check_in(dir.path(), &["."]);
 
-        assert_eq!(result.code, 0, "got: {}", result.stderr);
+        assert_eq!(result.code, 1, "got: {}", result.stderr);
         assert_eq!(
             result.lines(),
             [UNRESOLVED_ORACLE, UNRESOLVED_SQLITE],
@@ -415,7 +415,7 @@ fn test_a_wildcard_character_in_the_workspace_path_is_literal() {
 
     let result = check_in(&root, &["."]);
 
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_ORACLE, UNRESOLVED_SQLITE]);
 }
 
@@ -564,7 +564,7 @@ fn test_a_tool_table_is_reported_in_hydrust_toml_only() {
         &format!("[tool.ruff]\nline-length = 100\n\n{block}"),
     );
     let result = check_in(dir.path(), &["."]);
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_ORACLE, NO_CONTEXT_BASELINE]);
 }
 
@@ -592,11 +592,11 @@ fn test_run_directive_adds_a_context_to_the_project_file() {
         &format!("# hydrust: run[-cp . -cn config]\n{PRIMARY}"),
     );
     let both = check_in(dir.path(), &["conf/config.yaml"]);
-    assert_eq!(both.code, 0, "got: {}", both.stderr);
+    assert_eq!(both.code, 1, "got: {}", both.stderr);
     assert_eq!(
         both.lines(),
         [
-            "conf/config.yaml:4:9: warning: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option"
+            "conf/config.yaml:4:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
         ]
     );
 }
@@ -612,12 +612,12 @@ fn test_run_directive_states_the_context_of_a_file() {
 
     let result = check_in(dir.path(), &["extra/experiment/baseline.yaml"]);
 
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
     // The launch also checks the primary config, which is outside the given path.
     assert_eq!(
         result.lines(),
         [
-            "extra/experiment/baseline.yaml:3:10: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option",
+            "extra/experiment/baseline.yaml:3:10: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
             UNRESOLVED_ORACLE,
         ]
     );
@@ -691,12 +691,12 @@ fn test_unresolved_default_can_be_suppressed() {
     assert_eq!(
         inline.lines(),
         [
-            "conf/config.yaml:4:9: warning: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option"
+            "conf/config.yaml:4:9: error: [unresolved-default] Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
         ]
     );
 }
 
-const UNRESOLVED_YML: &str = "conf/yml.yaml:2:9: warning: [unresolved-default] Could not find the config `db/sqlite.yml`: the config group `db` has no such option. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`";
+const UNRESOLVED_YML: &str = "conf/yml.yaml:2:9: error: [unresolved-default] Could not find the config `db/sqlite.yml`: the config group `db` has no such option. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`";
 
 /// A workspace whose primary config `yml` selects the `.yml` file `db/sqlite.yml`.
 fn yml_workspace() -> TempDir {
@@ -721,7 +721,7 @@ fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
 
     // The decorator of `app.cli:main` has `version_base=None`.
     let result = call_in(dir.path(), &["--main", "app.cli:main", "-cn", "yml"]);
-    assert_eq!(result.code, 0, "got: {}", result.stderr);
+    assert_eq!(result.code, 1, "got: {}", result.stderr);
     assert_eq!(result.lines(), [UNRESOLVED_YML]);
 
     // Without `version_base`, Hydra keeps a `.yml` name.

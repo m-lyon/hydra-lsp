@@ -10,7 +10,7 @@ use tower_lsp::lsp_types::{Diagnostic, Range};
 
 use super::composed::{Place, composed_diagnostics, is_checked};
 use super::diagnostic_in;
-use super::unresolved_default::unresolved_defaults;
+use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::{
     Cause, ComposeErrorKind, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path,
 };
@@ -130,13 +130,7 @@ pub fn check_launch(
         {
             continue;
         }
-        let place = match &error.cause {
-            Cause::Entry { path, range } => Place::File {
-                path: path.clone(),
-                range: *range,
-            },
-            Cause::Override(_) | Cause::Primary => Place::Launch,
-        };
+        let place = place_of(&error.cause);
         let message = error.message(overrides);
         let (rule, message) = match (&error.kind, &python_call) {
             // The command line of the program can select the option.
@@ -153,6 +147,15 @@ pub fn check_launch(
             _ => (DiagnosticRule::InvalidRuntimeContext, message),
         };
         report(place, rule, message);
+    }
+    for unknown in &composition.unknown {
+        if let Some(message) = unknown.message(overrides) {
+            report(
+                place_of(&unknown.cause),
+                DiagnosticRule::IncompleteRuntimeContext,
+                message,
+            );
+        }
     }
 
     if composition.is_composed() {
@@ -173,7 +176,10 @@ pub fn check_launch(
                 continue;
             };
             let group = parent_group(&config.config_path);
-            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults) {
+            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults)
+                .into_iter()
+                .filter(|unresolved| is_selected(&composition, &config.path, unresolved))
+            {
                 report(
                     Place::File {
                         path: config.path.clone(),
@@ -207,6 +213,16 @@ pub fn check_launch(
         python_call,
         composition,
         diagnostics,
+    }
+}
+
+fn place_of(cause: &Cause) -> Place {
+    match cause {
+        Cause::Entry { path, range } => Place::File {
+            path: path.clone(),
+            range: *range,
+        },
+        Cause::Override(_) | Cause::Primary => Place::Launch,
     }
 }
 

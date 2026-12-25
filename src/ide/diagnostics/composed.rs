@@ -20,8 +20,8 @@ use crate::rules::DiagnosticRule;
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigScalar, ConfigValue, ConvertMode, HYDRA_KEYWORDS,
     HydraObject, HydraParameter, InstantiateDefaults, InstantiateOptions, MissingValue,
-    PARTIAL_KEY, Parameter, PositionedValue, RECURSIVE_KEY, TARGET_KEY, YamlValue,
-    inline_suppressions, utf16_len,
+    PARTIAL_KEY, Parameter, PositionedValue, RECURSIVE_KEY, Setting, TARGET_KEY, YamlValue,
+    inline_suppressions, is_interpolation, utf16_len,
 };
 
 /// Where a diagnostic of a launch is.
@@ -36,9 +36,9 @@ pub enum Place {
 }
 
 /// Whether the composed config of the launch can be checked: Hydra composes it and
-/// hydrust knows every config that goes into it.
+/// hydrust knows all of it, except the values at some paths.
 pub(crate) fn is_checked(composition: &Composition) -> bool {
-    composition.is_composed() && composition.complete && composition.errors.is_empty()
+    composition.is_composed() && composition.is_mostly_known() && composition.errors.is_empty()
 }
 
 /// The call that `node`, a node of `composition`, describes. Its positions are made up.
@@ -83,7 +83,7 @@ fn launch_argument_diagnostics<'db>(
     if !is_checked(&composition) {
         return Arc::default();
     }
-    let objects = ComposedObjects::new(db, &composition);
+    let objects = ComposedObjects::of(db, &composition, &composition.known_root());
     let checks = key
         .check_types(db)
         .then(|| check_calls(db, python, *key.defaults(db), &objects.objects));
@@ -130,10 +130,6 @@ struct ComposedObjects<'a> {
 }
 
 impl<'a> ComposedObjects<'a> {
-    fn new(db: &'a dyn ty_python_semantic::Db, composition: &'a Composition) -> Self {
-        Self::of(db, composition, &composition.root)
-    }
-
     fn of(
         db: &'a dyn ty_python_semantic::Db,
         composition: &'a Composition,
@@ -250,6 +246,10 @@ impl<'a> ComposedObjects<'a> {
         );
         let value_start = value.start.character + u32::from(quoted);
         let index = self.objects.len();
+        let partial = self.keyword(mapping, PARTIAL_KEY, bool_value, false);
+        let partial_unknown = mapping
+            .entry(PARTIAL_KEY)
+            .is_some_and(|entry| is_interpolated(&entry.value));
         self.objects.push(HydraObject {
             target: HydraParameter {
                 value: text.text.clone(),
@@ -261,7 +261,8 @@ impl<'a> ComposedObjects<'a> {
             },
             parameters: Vec::new(),
             suppressed_rules: self.ignored(target.key_source),
-            partial: self.keyword(mapping, PARTIAL_KEY, bool_value, false),
+            partial,
+            partial_unknown,
             recursive: self.keyword(mapping, RECURSIVE_KEY, bool_value, false),
             convert: self.keyword(
                 mapping,
@@ -270,6 +271,7 @@ impl<'a> ComposedObjects<'a> {
                 ConvertMode::None,
             ),
             args: None,
+            args_unknown: false,
             instantiate_options: options.or(self.file_options(target.key_source)),
         });
 
@@ -281,10 +283,12 @@ impl<'a> ComposedObjects<'a> {
             if key == ARGS_KEY {
                 let range = self.range(entry.key_source);
                 let items = entry.value.items();
+                let unknown = is_interpolated(&entry.value);
+                self.objects[index].args_unknown = unknown;
                 self.objects[index].args = Some(HydraParameter {
                     value: None,
                     line: range.start.line,
-                    invalid: items.is_none(),
+                    invalid: items.is_none() && !unknown,
                     key_start: range.start.character,
                     value_start: range.end.character,
                     value_end: range.end.character,
@@ -350,7 +354,7 @@ impl<'a> ComposedObjects<'a> {
         let value_range = self.range(entry.value.source);
         let value = entry.value.scalar().and_then(parse);
         Some(HydraParameter {
-            invalid: value.is_none(),
+            invalid: value.is_none() && !is_interpolated(&entry.value),
             value: value.unwrap_or(fallback),
             line: key_range.start.line,
             key_start: key_range.start.character,
@@ -419,15 +423,26 @@ impl<'a> ComposedObjects<'a> {
     }
 }
 
+fn is_interpolated(node: &ComposedNode) -> bool {
+    node.scalar()
+        .is_some_and(|scalar| is_interpolation(&scalar.text))
+}
+
 /// `options`, with the valid `_convert_` and `_recursive_` keys of `mapping`.
 fn with_keys_of(mapping: &ComposedMapping, options: InstantiateOptions) -> InstantiateOptions {
-    let scalar = |key| mapping.entry(key).and_then(|entry| entry.value.scalar());
+    let value = |key| mapping.entry(key).map(|entry| &entry.value);
     InstantiateOptions {
-        convert: scalar(CONVERT_KEY)
-            .and_then(|scalar| scalar.text.parse::<ConvertMode>().ok())
+        convert: value(CONVERT_KEY)
+            .and_then(|node| {
+                let mode = node.scalar().and_then(|scalar| scalar.text.parse().ok());
+                Setting::new(mode, is_interpolated(node))
+            })
             .or(options.convert),
-        recursive: scalar(RECURSIVE_KEY)
-            .and_then(bool_value)
+        recursive: value(RECURSIVE_KEY)
+            .and_then(|node| {
+                let recursive = node.scalar().and_then(bool_value);
+                Setting::new(recursive, is_interpolated(node))
+            })
             .or(options.recursive),
     }
 }
