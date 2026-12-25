@@ -46,7 +46,6 @@ fn at(ctx: &TestContext, path: &str, line: u32, character: u32) -> TextDocumentP
     }
 }
 
-/// The hover text, with the workspace directory as `<root>`.
 async fn hover(ctx: &mut TestContext, path: &str, line: u32, character: u32) -> Option<String> {
     let hover = ctx
         .request::<HoverRequest>(HoverParams {
@@ -57,8 +56,7 @@ async fn hover(ctx: &mut TestContext, path: &str, line: u32, character: u32) -> 
     let HoverContents::Markup(markup) = hover.contents else {
         panic!("expected markup, got {hover:?}");
     };
-    let root = Url::from_file_path(ctx.workspace.path()).unwrap();
-    Some(markup.value.replace(root.as_str(), "<root>"))
+    Some(markup.value)
 }
 
 /// Each signature as `label [active parameter] documentation`.
@@ -134,14 +132,7 @@ async fn a_fragment_takes_the_target_of_the_config_that_loads_it() {
     ctx.open_document("conf/config.yaml", PRIMARY.to_string())
         .await;
 
-    assert_eq!(
-        hover(&mut ctx, "conf/model/small.yaml", 0, 2)
-            .await
-            .unwrap(),
-        "```python\nclass Small:\n\n    def __init__(self, width: int, names: list):\n```\n\n`_target_` from [conf/config.yaml:6](<root>/conf/config.yaml#L6)"
-    );
-    // The value of an argument has no hover.
-    assert_eq!(hover(&mut ctx, "conf/model/small.yaml", 0, 7).await, None);
+    assert_eq!(hover(&mut ctx, "conf/model/small.yaml", 0, 2).await, None);
     assert_eq!(
         signatures(&mut ctx, "conf/model/small.yaml", 1, 8)
             .await
@@ -167,17 +158,12 @@ async fn contexts_that_disagree_are_named() {
     let primary = PRIMARY.replace(
         "\ndefaults",
         "\n# hydrust: run[-cp . -cn config model._target_=calls.Large]\ndefaults",
-    );
+    ) + "  names: []\n";
     ctx.open_document("conf/config.yaml", primary).await;
     ctx.open_document("conf/model/small.yaml", SMALL.to_string())
         .await;
 
-    assert_eq!(
-        hover(&mut ctx, "conf/model/small.yaml", 0, 2)
-            .await
-            .unwrap(),
-        "Runtime context: `config`\n\n```python\nclass Small:\n\n    def __init__(self, width: int, names: list):\n```\n\n`_target_` from [conf/config.yaml:7](<root>/conf/config.yaml#L7)\n\n---\n\nRuntime context: `config model._target_=calls.Large`\n\n```python\nclass Large:\n\n    def __init__(self, depth: int, width: int):\n```\n\n`_target_` from the override `model._target_=calls.Large`"
-    );
+    assert_eq!(hover(&mut ctx, "conf/model/small.yaml", 0, 2).await, None);
     assert_eq!(
         signatures(&mut ctx, "conf/model/small.yaml", 0, 7)
             .await
@@ -187,6 +173,7 @@ async fn contexts_that_disagree_are_named() {
             "Large(depth: int, width: int) [1] Runtime context: `config model._target_=calls.Large`",
         ]
     );
+    assert_eq!(hover(&mut ctx, "conf/config.yaml", 7, 4).await, None);
     // The hover on a `_target_` value describes that value.
     assert_eq!(
         hover(&mut ctx, "conf/config.yaml", 6, 20).await.unwrap(),
@@ -215,6 +202,20 @@ async fn an_overload_is_chosen_from_the_merged_arguments() {
     let hovered = hover(&mut ctx, "conf/config.yaml", 5, 14).await.unwrap();
     assert!(hovered.contains("b: str"), "{hovered}");
     assert!(!hovered.contains("-> int"), "{hovered}");
+
+    let disagreeing = format!(
+        "# hydrust: run[-cp . -cn config]\n# hydrust: run[-cp . -cn config ~model.b]\n{alone}"
+    );
+    ctx.open_document("conf/config.yaml", disagreeing).await;
+    let hovered = hover(&mut ctx, "conf/config.yaml", 6, 14).await.unwrap();
+    let (first, second) = hovered.split_once("\n\n---\n\n").unwrap();
+    assert!(first.starts_with("Runtime context: `config`\n"), "{first}");
+    assert!(first.contains("-> str"), "{first}");
+    assert!(
+        second.starts_with("Runtime context: `config ~model.b`\n"),
+        "{second}"
+    );
+    assert!(second.contains("-> int"), "{second}");
 }
 
 #[tokio::test]

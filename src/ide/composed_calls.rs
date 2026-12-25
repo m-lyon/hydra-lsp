@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{Position, Range};
 
 use crate::compose::{ComposedKind, ComposedNode, Composition, OpenSet, Source, same_path};
@@ -24,7 +24,6 @@ pub(crate) struct DocumentCompositions {
 
 struct Launch {
     label: String,
-    overrides: Vec<String>,
     composition: Arc<Composition>,
 }
 
@@ -34,18 +33,8 @@ pub(crate) struct ComposedCall {
     pub(crate) label: String,
     /// The call with its merged arguments. Its positions are made up.
     pub(crate) object: HydraObject,
-    pub(crate) target_origin: TargetOrigin,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TargetOrigin {
-    /// The mapping itself.
-    Mapping,
-    Elsewhere {
-        path: SystemPathBuf,
-        line: u32,
-    },
-    Override(String),
+    /// Whether the `_target_` is written in the mapping itself.
+    pub(crate) has_own_target: bool,
 }
 
 impl DocumentCompositions {
@@ -67,7 +56,6 @@ impl DocumentCompositions {
             .into_iter()
             .map(|(context, composition)| Launch {
                 label: launch_label(&context),
-                overrides: context.overrides.iter().map(ToString::to_string).collect(),
                 composition,
             })
             .collect();
@@ -110,10 +98,13 @@ impl DocumentCompositions {
                 } else {
                     format!("`{}`", launch.label)
                 };
+                let has_own_target = self
+                    .range_here(composition, target_source)
+                    .is_some_and(|key| mapping.start <= key.start && key.end <= mapping.end);
                 calls.push(ComposedCall {
                     label,
                     object,
-                    target_origin: self.origin(launch, target_source, mapping),
+                    has_own_target,
                 });
             }
         }
@@ -137,23 +128,6 @@ impl DocumentCompositions {
             });
         }
         found
-    }
-
-    fn origin(&self, launch: &Launch, source: Source, mapping: Range) -> TargetOrigin {
-        match source {
-            Source::Override(index) => TargetOrigin::Override(launch.overrides[index].clone()),
-            Source::File { config, range } => {
-                let path: &SystemPath = &launch.composition.config(config).path;
-                let is_in_mapping = mapping.start <= range.start && range.end <= mapping.end;
-                if is_in_mapping && same_path(path, &self.path) {
-                    return TargetOrigin::Mapping;
-                }
-                TargetOrigin::Elsewhere {
-                    path: path.to_path_buf(),
-                    line: range.start.line,
-                }
-            }
-        }
     }
 
     /// The range of `source`, if it is in the document.

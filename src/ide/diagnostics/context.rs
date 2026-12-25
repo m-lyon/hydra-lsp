@@ -316,11 +316,7 @@ impl OpenLaunches<'_> {
 }
 
 /// `path` as a message shows it: relative to the workspace root if it is below it.
-pub(crate) fn shown_path(
-    db: &dyn ty_python_semantic::Db,
-    python: PythonConfig,
-    path: &SystemPath,
-) -> String {
+fn shown_path(db: &dyn ty_python_semantic::Db, python: PythonConfig, path: &SystemPath) -> String {
     path.strip_prefix(python.workspace_root(db))
         .unwrap_or(path)
         .as_str()

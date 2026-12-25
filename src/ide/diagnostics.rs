@@ -30,7 +30,7 @@ pub use composed::Place;
 pub(crate) use composed::composed_object;
 use context::context_diagnostics;
 pub use context::{DocumentContexts, DocumentLaunches, document_file_contexts};
-pub(crate) use context::{EditorLaunches, OpenLaunches, document_key, shown_path};
+pub(crate) use context::{EditorLaunches, OpenLaunches, document_key};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
 pub(crate) use launch::launch_label;
 use launch::rule_of;

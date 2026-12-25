@@ -78,8 +78,6 @@ impl ParsedContent {
 pub(crate) struct MappingEntry {
     /// The range of the mapping.
     pub(crate) mapping: Range,
-    /// The range of the key. `None` for an item of `_args_` on a line of its own.
-    pub(crate) key: Option<Range>,
     pub(crate) argument: EntryArgument,
 }
 
@@ -125,17 +123,10 @@ fn collect_mapping_entries(
         let key = entry.key_text().unwrap_or_default();
         let key_start = entry.key.range.start;
         let args = (key == ARGS_KEY).then(|| entry.value.items()).flatten();
-        let mut add = |start: Position, key: Option<Range>, argument| {
+        let mut add = |start: Position, argument| {
             if start.line == line {
                 let mapping = node.range;
-                found.push((
-                    start.character,
-                    MappingEntry {
-                        mapping,
-                        key,
-                        argument,
-                    },
-                ));
+                found.push((start.character, MappingEntry { mapping, argument }));
             }
         };
         let argument = match args {
@@ -146,11 +137,11 @@ fn collect_mapping_entries(
             None if HYDRA_KEYWORDS.contains(&key) => EntryArgument::HydraKeyword,
             None => EntryArgument::Keyword(key.to_string()),
         };
-        add(key_start, Some(entry.key.range), argument);
+        add(key_start, argument);
         for (index, item) in args.unwrap_or_default().iter().enumerate() {
             if item.range.start.line != key_start.line {
                 let argument = EntryArgument::Positional(index as u32);
-                add(item.range.start, None, argument);
+                add(item.range.start, argument);
             }
         }
         collect_mapping_entries(&entry.value, position, found);
