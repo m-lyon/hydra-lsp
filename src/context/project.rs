@@ -308,7 +308,7 @@ impl ProjectFile {
             status,
             origins,
             contexts,
-            errors: Vec::new(),
+            ..FileContexts::unknown()
         }
     }
 }

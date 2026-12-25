@@ -16,7 +16,8 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
 pub(crate) use glob::has_wildcard;
-use inferred::inferred_contexts;
+pub use inferred::PythonCall;
+use inferred::{Problem, PythonLaunch, python_launches};
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
 pub(crate) use overrides::is_group_key;
@@ -134,12 +135,12 @@ pub enum FileStatus {
     Unknown,
 }
 
-/// A `run` directive that gives no context, or a directive that conflicts with another one or
-/// with the project file.
+/// A `run` directive or a Python call that gives no context, or a directive that conflicts with
+/// another one or with the project file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectiveError {
     pub rule: DiagnosticRule,
-    /// The range of the directive.
+    /// The range of the directive. The start of the file for a Python call.
     pub range: Range,
     pub message: String,
 }
@@ -151,6 +152,12 @@ pub struct FileContexts {
     pub contexts: Vec<Context>,
     pub origins: Vec<ContextOrigin>,
     pub errors: Vec<DirectiveError>,
+    /// Why each Python call that names the file as its primary config, and that hydrust cannot
+    /// read, gives no context.
+    pub skipped_calls: Vec<String>,
+    /// Whether a Python call that names the file as its primary config has an override whose
+    /// text Hydra rejects.
+    pub has_rejected_call: bool,
 }
 
 /// Where a context of a file comes from.
@@ -160,8 +167,8 @@ pub struct ContextOrigin {
     pub directive: Option<Range>,
     /// The overrides given by the project file, when its wildcard options were expanded.
     pub pattern: Option<Vec<Override>>,
-    /// Whether a call in a Python file states the context, and nothing declares it.
-    pub inferred: bool,
+    /// The call in a Python file that states the context, when nothing declares it.
+    pub python_call: Option<PythonCall>,
 }
 
 impl FileContexts {
@@ -171,6 +178,8 @@ impl FileContexts {
             contexts: Vec::new(),
             origins: Vec::new(),
             errors: Vec::new(),
+            skipped_calls: Vec::new(),
+            has_rejected_call: false,
         }
     }
 
@@ -180,7 +189,7 @@ impl FileContexts {
             status: FileStatus::Runnable,
             origins: vec![ContextOrigin::default(); contexts.len()],
             contexts,
-            errors: Vec::new(),
+            ..Self::unknown()
         }
     }
 
@@ -268,18 +277,42 @@ pub fn file_contexts(
         }
     }
     if found.contexts.is_empty() && directives.runs.is_empty() {
-        found.contexts = inferred_contexts(db, python, open, path);
-        let origin = ContextOrigin {
-            inferred: true,
-            ..ContextOrigin::default()
-        };
-        found.origins = vec![origin; found.contexts.len()];
+        add_python_launches(&mut found, python_launches(db, python, open, path));
     }
     if !found.contexts.is_empty() {
         found.status = FileStatus::Runnable;
     }
     found.errors.extend(directives.fragment.map(conflict));
     found
+}
+
+fn add_python_launches(found: &mut FileContexts, launches: Vec<PythonLaunch>) {
+    let rule = DiagnosticRule::InvalidRuntimeContext;
+    for launch in launches {
+        let call = launch.call;
+        match launch.problem {
+            None => {
+                found.contexts.push(launch.context);
+                found.origins.push(ContextOrigin {
+                    python_call: Some(call),
+                    ..ContextOrigin::default()
+                });
+            }
+            Some(Problem::Skipped(reason)) => found.skipped_calls.push(format!(
+                "The `compose` call at {call} is skipped, because hydrust cannot read its overrides: {reason}"
+            )),
+            Some(Problem::Rejected(message)) => {
+                found.has_rejected_call = true;
+                if !call.ignored.contains(&rule) {
+                    found.errors.push(DirectiveError {
+                        rule,
+                        range: Range::default(),
+                        message: format!("{message} (from {call})"),
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn directive_contexts(

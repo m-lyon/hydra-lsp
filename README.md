@@ -185,10 +185,22 @@ with initialize_config_module(config_module="my_app.conf", version_base=None):
 ```
 
 - A declared context wins. A file with a `run` directive, or that a `[[context]]` block runs, gets no context from Python code, and neither does a file marked as a [fragment](#fragments).
-- The arguments must be string literals, or module-level constants that hold one. `hydrust` skips any other call, such as one with `overrides=overrides`. Declare the context for those.
+- The arguments must be string literals, or module-level constants that hold one. `overrides` can also be a module-level list of strings that the file assigns once and uses only as the `overrides` of `compose` calls.
+- `hydrust` skips any other call, such as one whose overrides are a function argument. If only the overrides cannot be read and the config gets no other context, the `no-runtime-context` hint names the call and gives the reason. Declare the context for those.
 - `compose` takes its config path from the `initialize`, `initialize_config_module` or `initialize_config_dir` call around it, or before it in the same function.
-- A problem that the Python call causes, such as an override that Hydra rejects, is not reported. An option that the defaults list leaves as `???` is not an error, because the command line can select it.
+- An override that Hydra rejects is an `invalid-runtime-context` error at the start of the config, and the message names the Python call.
+- An option that the defaults list leaves as `???` is the same error for a `compose` call, because nothing can select it after the call. For `@hydra.main` it is a `no-runtime-context` hint, because the command line can select it.
+- An option that only Python code registers, in the `ConfigStore`, is rejected if its group is also a directory. Ignore the error with a comment, as below.
 - Hidden directories, virtual environments and what a `.gitignore` in the workspace ignores are not read.
+
+To silence a call that fails on purpose, put an ignore comment on any line of the call in the Python file:
+
+```python
+with pytest.raises(ConfigCompositionException):
+    compose(config_name="config", overrides=["size=huge"])  # hydrust: ignore[invalid-runtime-context]
+```
+
+The comment turns off the rules that it names for the runtime context of that call only.
 
 #### Fragments
 

@@ -9,6 +9,7 @@ use crate::compose::VersionBase;
 
 const HYDRA_MODULE: &str = "hydra";
 const VERSION_BASE: &str = "version_base";
+pub(super) const OVERRIDES: &str = "overrides";
 
 /// A string literal or `None`, written in place or through a constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,13 @@ impl<'a> Literal<'a> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    Parameter,
+    Import,
+    Other,
+}
+
 #[derive(Default)]
 pub(super) struct PythonNames<'a> {
     /// The names bound to the `hydra` module.
@@ -41,8 +49,16 @@ pub(super) struct PythonNames<'a> {
     /// The names bound to an attribute of `hydra`, with the attribute.
     attributes: Vec<(&'a str, &'a str)>,
     constants: HashMap<&'a str, Literal<'a>>,
-    /// How many times the file binds each name, in any scope.
-    bindings: HashMap<&'a str, usize>,
+    /// The module-level names that hold a list or a tuple, with its items.
+    sequences: HashMap<&'a str, &'a [Expr]>,
+    /// Every binding of each name, in any scope.
+    bindings: HashMap<&'a str, Vec<Binding>>,
+    /// How many times the file reads each name.
+    reads: HashMap<&'a str, usize>,
+    /// The names that a module-level assignment binds.
+    top_level: Vec<&'a str>,
+    /// The names given as the `overrides` of a call, with the callee.
+    override_arguments: Vec<(&'a Expr, &'a str)>,
 }
 
 impl<'a> PythonNames<'a> {
@@ -61,12 +77,21 @@ impl<'a> PythonNames<'a> {
                 },
                 _ => continue,
             };
+            if let Expr::Name(name) = target {
+                names.top_level.push(name.id.as_str());
+            }
             // A name with a second binding, also in a function, can have another value.
             if let Expr::Name(name) = target
-                && names.bindings.get(name.id.as_str()) == Some(&1)
-                && let Some(literal) = Literal::of(value)
+                && names
+                    .bindings
+                    .get(name.id.as_str())
+                    .is_some_and(|bindings| bindings.len() == 1)
             {
-                names.constants.insert(name.id.as_str(), literal);
+                if let Some(literal) = Literal::of(value) {
+                    names.constants.insert(name.id.as_str(), literal);
+                } else if let Some(items) = sequence_items(value) {
+                    names.sequences.insert(name.id.as_str(), items);
+                }
             }
         }
         names
@@ -109,8 +134,75 @@ impl<'a> PythonNames<'a> {
         }
     }
 
-    fn bind(&mut self, name: &'a str) {
-        *self.bindings.entry(name).or_default() += 1;
+    /// The strings of `value`, a list or a tuple of strings, or a name that the module binds
+    /// once to one. `Err` says why it cannot be read.
+    pub(super) fn strings(&self, value: &'a Expr) -> Result<Vec<&'a str>, String> {
+        let items = match value {
+            Expr::Name(name) => self.sequence(name.id.as_str())?,
+            _ => sequence_items(value).ok_or("they are not a list of plain strings")?,
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                self.literal(item).and_then(Literal::text).ok_or_else(|| {
+                    let reason = match item {
+                        Expr::Name(name) => self.unknown_name(name.id.as_str()),
+                        _ => None,
+                    };
+                    reason.unwrap_or_else(|| format!("item {} is not a plain string", index + 1))
+                })
+            })
+            .collect()
+    }
+
+    fn sequence(&self, name: &str) -> Result<&'a [Expr], String> {
+        let Some(items) = self.sequences.get(name) else {
+            return Err(self
+                .unknown_name(name)
+                .unwrap_or_else(|| format!("`{name}` is not a list of plain strings")));
+        };
+        let as_overrides = self
+            .override_arguments
+            .iter()
+            .filter(|(callee, argument)| {
+                *argument == name && self.hydra_attribute(callee) == Some("compose")
+            })
+            .count();
+        // Any other use, such as `name.append(...)`, can change the list.
+        if self.reads.get(name) != Some(&as_overrides) {
+            return Err(format!(
+                "the file also uses `{name}` in another place, which can change it"
+            ));
+        }
+        Ok(items)
+    }
+
+    /// Why the value of `name` is not known. `None` when the module binds it once, at the
+    /// top level.
+    fn unknown_name(&self, name: &str) -> Option<String> {
+        let bindings = self.bindings.get(name).map_or(&[][..], Vec::as_slice);
+        let reason = match bindings {
+            [] => "is not assigned in the file",
+            [Binding::Import] => "is imported",
+            bindings if bindings.contains(&Binding::Parameter) => "is a function argument",
+            [_] if self.top_level.contains(&name) => return None,
+            [_] => "is not assigned at the top level of the file",
+            _ => "is assigned more than once",
+        };
+        Some(format!("`{name}` {reason}"))
+    }
+
+    fn bind(&mut self, name: &'a str, binding: Binding) {
+        self.bindings.entry(name).or_default().push(binding);
+    }
+}
+
+fn sequence_items(value: &Expr) -> Option<&[Expr]> {
+    match value {
+        Expr::List(list) => Some(&list.elts),
+        Expr::Tuple(tuple) => Some(&tuple.elts),
+        _ => None,
     }
 }
 
@@ -150,7 +242,7 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
                     } else {
                         top_level
                     };
-                    self.bind(bound);
+                    self.bind(bound, Binding::Import);
                     if imported == HYDRA_MODULE {
                         self.modules.push(bound);
                     }
@@ -161,37 +253,45 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
                     && import.module.as_ref().map(ast::Identifier::as_str) == Some(HYDRA_MODULE);
                 for alias in &import.names {
                     let bound = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
-                    self.bind(bound);
+                    self.bind(bound, Binding::Import);
                     if from_hydra {
                         self.attributes.push((bound, alias.name.as_str()));
                     }
                 }
             }
-            Stmt::FunctionDef(function) => self.bind(function.name.as_str()),
-            Stmt::ClassDef(class) => self.bind(class.name.as_str()),
+            Stmt::FunctionDef(function) => self.bind(function.name.as_str(), Binding::Other),
+            Stmt::ClassDef(class) => self.bind(class.name.as_str(), Binding::Other),
             _ => {}
         }
         visitor::walk_stmt(self, statement);
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Name(name) = expr
-            && !name.ctx.is_load()
-        {
-            self.bind(name.id.as_str());
+        match expr {
+            Expr::Name(name) if name.ctx.is_load() => {
+                *self.reads.entry(name.id.as_str()).or_default() += 1;
+            }
+            Expr::Name(name) => self.bind(name.id.as_str(), Binding::Other),
+            Expr::Call(call) => {
+                if let Some(Expr::Name(name)) = argument(call, OVERRIDES, 1) {
+                    self.override_arguments
+                        .push((&*call.func, name.id.as_str()));
+                }
+            }
+            _ => {}
         }
         visitor::walk_expr(self, expr);
     }
 
     fn visit_parameter(&mut self, parameter: &'a ast::Parameter) {
-        self.bind(parameter.name.as_str());
+        self.bind(parameter.name.as_str(), Binding::Parameter);
         visitor::walk_parameter(self, parameter);
     }
 
     fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
         let ast::ExceptHandler::ExceptHandler(inner) = handler;
         if let Some(name) = &inner.name {
-            self.bind(name.as_str());
+            self.bind(name.as_str(), Binding::Other);
         }
         visitor::walk_except_handler(self, handler);
     }
@@ -204,7 +304,7 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
             _ => None,
         };
         if let Some(name) = name {
-            self.bind(name.as_str());
+            self.bind(name.as_str(), Binding::Other);
         }
         visitor::walk_pattern(self, pattern);
     }

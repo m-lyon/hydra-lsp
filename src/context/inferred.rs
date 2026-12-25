@@ -1,49 +1,90 @@
 //! The contexts that the Python files of the workspace state: `@hydra.main`, and `compose` after `initialize*`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fmt;
 use std::sync::Arc;
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ruff_db::files::{File, directory_listing, system_path_to_file};
-use ruff_db::source::source_text;
+use ruff_db::source::{SourceText, line_index, source_text};
 use ruff_db::system::{FileType, SystemPath, SystemPathBuf};
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{self as ast, Expr, Stmt};
+use ruff_source_file::LineIndex;
+use ruff_text_size::{Ranged, TextRange};
 
 use super::Context;
 use super::launch::strip_extension;
 use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
 use super::overrides::Override;
-use super::python_names::{PythonNames, argument, has_unpacking};
+use super::python_names::{OVERRIDES, PythonNames, argument, has_unpacking};
 use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, same_path};
 use crate::python::environment::PythonConfig;
 use crate::python::reachable::parsed_file_for_config;
+use crate::rules::DiagnosticRule;
+use crate::yaml::inline_suppressions;
 
 /// The scan stops here, for a workspace root such as a home directory.
 const MAX_DIRECTORIES: usize = 10_000;
 
 const SKIPPED_DIRECTORIES: [&str; 3] = ["__pycache__", "node_modules", "site-packages"];
 
-/// The contexts of the Python files whose primary config is the config file `path`.
-pub(super) fn inferred_contexts(
+/// A call in a Python file that states a launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonCall {
+    /// From the workspace root, with `/` separators.
+    pub path: String,
+    /// 1-based.
+    pub line: u32,
+    /// Whether the call is `@hydra.main`, whose user can add overrides on the command line.
+    pub is_main: bool,
+    /// The rules that an `ignore` comment on a line of the call turns off.
+    pub ignored: BTreeSet<DiagnosticRule>,
+}
+
+impl fmt::Display for PythonCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.path, self.line)
+    }
+}
+
+/// Why a call gives no context to the primary config that it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Problem {
+    /// hydrust cannot read the overrides.
+    Skipped(String),
+    /// Hydra raises an error for the text of an override.
+    Rejected(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PythonLaunch {
+    pub(super) context: Context,
+    pub(super) call: PythonCall,
+    pub(super) problem: Option<Problem>,
+}
+
+/// The launches of the Python files whose primary config is the config file `path`.
+pub(super) fn python_launches(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     open: &dyn OpenDocuments,
     path: &SystemPath,
-) -> Vec<Context> {
+) -> Vec<PythonLaunch> {
     let Some(file_name) = path.file_name() else {
         return Vec::new();
     };
-    let by_file_name = workspace_contexts(db, python);
-    let Some(contexts) = by_file_name.get(file_name) else {
+    let by_file_name = workspace_launches(db, python);
+    let Some(launches) = by_file_name.get(file_name) else {
         return Vec::new();
     };
-    contexts
+    launches
         .iter()
-        .filter(|context| {
-            let search_path = context.resolve(db, python, open);
-            context
+        .filter(|launch| {
+            let search_path = launch.context.resolve(db, python, open);
+            launch
+                .context
                 .primary_file(db, open, &search_path)
                 .is_some_and(|file| same_path(&file.path, path))
         })
@@ -51,29 +92,40 @@ pub(super) fn inferred_contexts(
         .collect()
 }
 
-/// The contexts of every Python file of the workspace, by the file name of the primary config.
+/// The launches of every Python file of the workspace, by the file name of the primary
+/// config. Equal contexts count once, with the call that ignores the fewest rules.
 #[salsa::tracked(returns(clone))]
-fn workspace_contexts(
+fn workspace_launches(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-) -> Arc<HashMap<String, Vec<Context>>> {
-    let mut seen = HashSet::new();
-    let mut by_file_name: HashMap<String, Vec<Context>> = HashMap::new();
+) -> Arc<HashMap<String, Vec<PythonLaunch>>> {
+    let mut launches: Vec<PythonLaunch> = Vec::new();
+    let mut seen: HashMap<Context, usize> = HashMap::new();
     for file in python_files(db, python).iter() {
-        for context in file_contexts(db, python, *file).iter() {
-            let Some(primary) = &context.primary_config else {
-                continue;
-            };
-            if !seen.insert(context.clone()) {
-                continue;
+        for launch in file_launches(db, python, *file).iter() {
+            if launch.problem.is_none() {
+                if let Some(index) = seen.get(&launch.context) {
+                    let known = &mut launches[*index].call;
+                    if (launch.call.ignored.len(), launch.call.is_main)
+                        < (known.ignored.len(), known.is_main)
+                    {
+                        *known = launch.call.clone();
+                    }
+                    continue;
+                }
+                seen.insert(launch.context.clone(), launches.len());
             }
-            let written = context.version_base.file_name(primary);
-            let file_name = written.rsplit('/').next().unwrap_or(&written);
-            by_file_name
-                .entry(file_name.to_string())
-                .or_default()
-                .push(context.clone());
+            launches.push(launch.clone());
         }
+    }
+    let mut by_file_name: HashMap<String, Vec<PythonLaunch>> = HashMap::new();
+    for launch in launches {
+        let Some(primary) = &launch.context.primary_config else {
+            continue;
+        };
+        let written = launch.context.version_base.file_name(primary);
+        let file_name = written.rsplit('/').next().unwrap_or(&written).to_string();
+        by_file_name.entry(file_name).or_default().push(launch);
     }
     Arc::new(by_file_name)
 }
@@ -147,11 +199,11 @@ fn is_ignored(ignores: &[Arc<Gitignore>], path: &SystemPath, is_directory: bool)
 }
 
 #[salsa::tracked(returns(clone))]
-fn file_contexts(
+fn file_launches(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     file: File,
-) -> Arc<Vec<Context>> {
+) -> Arc<Vec<PythonLaunch>> {
     let Some(path) = file.path(db).as_system_path() else {
         return Arc::default();
     };
@@ -169,11 +221,13 @@ fn file_contexts(
         names: PythonNames::of(parsed.suite()),
         path,
         base: python.workspace_root(db),
+        text: source_text(db, file),
+        lines: line_index(db, file),
         initialized: None,
-        contexts: Vec::new(),
+        launches: Vec::new(),
     };
     finder.visit_body(parsed.suite());
-    Arc::new(finder.contexts)
+    Arc::new(finder.launches)
 }
 
 /// What an `initialize*` call gives to the `compose` calls after it.
@@ -188,21 +242,57 @@ struct LaunchFinder<'a> {
     path: &'a SystemPath,
     /// Hydra resolves a relative `hydra.searchpath` root from the current directory.
     base: &'a SystemPath,
+    text: SourceText,
+    lines: LineIndex,
     /// `None` when no `initialize*` call applies, or when it cannot be read.
     initialized: Option<Initialized>,
-    contexts: Vec<Context>,
+    launches: Vec<PythonLaunch>,
 }
 
 impl<'a> LaunchFinder<'a> {
-    fn push(&mut self, launch: Initialized, primary: &str, overrides: Vec<Override>) {
-        self.contexts.push(Context {
-            primary_config: Some(strip_extension(primary).to_string()),
-            search_path: ConfigSearchPath::new(launch.root.into_iter().collect()),
-            overrides,
-            base_directory: self.base.to_path_buf(),
-            version_base: launch.version_base,
-            unexpanded_wildcards: false,
+    fn push(
+        &mut self,
+        launch: Initialized,
+        primary: &str,
+        overrides: Result<Vec<Override>, Problem>,
+        call: PythonCall,
+    ) {
+        let (overrides, problem) = match overrides {
+            Ok(overrides) => (overrides, None),
+            Err(problem) => (Vec::new(), Some(problem)),
+        };
+        self.launches.push(PythonLaunch {
+            context: Context {
+                primary_config: Some(strip_extension(primary).to_string()),
+                search_path: ConfigSearchPath::new(launch.root.into_iter().collect()),
+                overrides,
+                base_directory: self.base.to_path_buf(),
+                version_base: launch.version_base,
+                unexpanded_wildcards: false,
+            },
+            call,
+            problem,
         });
+    }
+
+    fn python_call(&self, range: TextRange, is_main: bool) -> PythonCall {
+        let first = self.lines.line_index(range.start()).to_zero_indexed();
+        let last = self.lines.line_index(range.end()).to_zero_indexed();
+        let ignored = self
+            .text
+            .as_str()
+            .lines()
+            .skip(first)
+            .take(last - first + 1)
+            .flat_map(inline_suppressions)
+            .collect();
+        let path = self.path.strip_prefix(self.base).unwrap_or(self.path);
+        PythonCall {
+            path: path.as_str().replace('\\', "/"),
+            line: first as u32 + 1,
+            is_main,
+            ignored,
+        }
     }
 
     fn text(&self, call: &'a ast::ExprCall, name: &str, position: usize) -> Option<&'a str> {
@@ -256,29 +346,37 @@ impl<'a> LaunchFinder<'a> {
     }
 
     fn compose(&mut self, call: &'a ast::ExprCall) {
-        if has_unpacking(call) {
-            return;
-        }
         if let Some(initialized) = self.initialized.clone()
             && let Some(config_name) = self.text(call, "config_name", 0)
-            && let Some(overrides) = self.overrides(argument(call, "overrides", 1))
         {
-            self.push(initialized, config_name, overrides);
+            let overrides = self.overrides(call);
+            let python_call = self.python_call(call.range(), false);
+            self.push(initialized, config_name, overrides, python_call);
         }
     }
 
-    /// `None` for overrides that are not literals, and for those that `compose` rejects.
-    fn overrides(&self, value: Option<&'a Expr>) -> Option<Vec<Override>> {
-        let items = match value {
-            None | Some(Expr::NoneLiteral(_)) => return Some(Vec::new()),
-            Some(Expr::List(list)) => &list.elts,
-            Some(Expr::Tuple(tuple)) => &tuple.elts,
-            Some(_) => return None,
+    fn overrides(&self, call: &'a ast::ExprCall) -> Result<Vec<Override>, Problem> {
+        if has_unpacking(call) {
+            return Err(Problem::Skipped(
+                "the call unpacks its arguments with `*` or `**`".to_string(),
+            ));
+        }
+        let texts = match argument(call, OVERRIDES, 1) {
+            None | Some(Expr::NoneLiteral(_)) => return Ok(Vec::new()),
+            Some(value) => self.names.strings(value).map_err(Problem::Skipped)?,
         };
-        items
-            .iter()
-            .map(|item| Override::parse(self.names.literal(item)?.text()?).ok())
-            .map(|item| item.filter(|item| !item.is_sweep()))
+        texts
+            .into_iter()
+            .map(|text| {
+                let reason = match Override::parse(text) {
+                    Ok(item) if !item.is_sweep() => return Ok(item),
+                    Ok(_) => "it is a sweep, which `compose` does not accept",
+                    Err(error) => error.reason,
+                };
+                Err(Problem::Rejected(format!(
+                    "Hydra rejects the override `{text}`: {reason}"
+                )))
+            })
             .collect()
     }
 }
@@ -292,15 +390,19 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
                     .decorator_list
                     .iter()
                     .find(|decorator| is_hydra_main(&self.names, decorator))
-                    .and_then(|decorator| read_decorator(&self.names, self.path, decorator).ok());
-                if let Some(main) = main
+                    .and_then(|decorator| {
+                        let main = read_decorator(&self.names, self.path, decorator).ok()?;
+                        Some((main, decorator.range()))
+                    });
+                if let Some((main, range)) = main
                     && let Some(config_name) = &main.config_name
                 {
                     let launch = Initialized {
                         root: main.config_root(),
                         version_base: main.version_base,
                     };
-                    self.push(launch, config_name, Vec::new());
+                    let python_call = self.python_call(range, true);
+                    self.push(launch, config_name, Ok(Vec::new()), python_call);
                 }
                 // The function can run after another `initialize*` call.
                 self.initialized = None;
@@ -351,9 +453,10 @@ mod tests {
         let db = test_db();
         let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
         let root = fixture.path(".");
-        inferred_contexts(&db, python, &NoOpenDocuments, &fixture.path(path))
+        python_launches(&db, python, &NoOpenDocuments, &fixture.path(path))
             .iter()
-            .map(|context| {
+            .filter(|launch| launch.problem.is_none())
+            .map(|PythonLaunch { context, .. }| {
                 let roots: Vec<String> = context
                     .search_path
                     .roots()
@@ -504,6 +607,91 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// The overrides of a `compose` call with `arguments` after the statements `before`.
+    fn overrides_of(before: &str, arguments: &str) -> Result<String, Problem> {
+        let fixture = fixture();
+        fixture.write(
+            "app/run.py",
+            &format!(
+                "from hydra import compose, initialize\n{before}\nwith initialize('conf'):\n    compose('config', {arguments})\n"
+            ),
+        );
+        let db = test_db();
+        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let config = fixture.path("app/conf/config.yaml");
+        let launches = python_launches(&db, python, &NoOpenDocuments, &config);
+        let launch = launches.into_iter().next().unwrap();
+        match launch.problem {
+            Some(problem) => Err(problem),
+            None => Ok(launch
+                .context
+                .overrides
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")),
+        }
+    }
+
+    #[test]
+    fn a_module_level_list_of_strings_is_read() {
+        for (before, arguments) in [
+            ("X = ['a=1', 'b=2']", "X"),
+            ("X = ('a=1', 'b=2')", "overrides=X"),
+            ("X: list[str] = ['a=1', 'b=2']", "X"),
+            ("B = 'b=2'\nX = ['a=1', B]", "X"),
+            ("X = ['a=1', 'b=2']\ndef f():\n    compose('other', X)", "X"),
+        ] {
+            assert_eq!(
+                overrides_of(before, arguments),
+                Ok("a=1 b=2".to_string()),
+                "{before}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_skipped_call_says_why_its_overrides_are_not_read() {
+        let other_use = "the file also uses `x` in another place, which can change it";
+        for (before, arguments, reason) in [
+            ("def f(x): ...", "x", "`x` is a function argument"),
+            ("from a import x", "x", "`x` is imported"),
+            ("", "x", "`x` is not assigned in the file"),
+            (
+                "x = ['a=1']\nx = ['a=2']",
+                "x",
+                "`x` is assigned more than once",
+            ),
+            (
+                "x = ['a=1']\nx += ['a=2']",
+                "x",
+                "`x` is assigned more than once",
+            ),
+            (
+                "def f():\n    x = ['a=1']",
+                "x",
+                "`x` is not assigned at the top level of the file",
+            ),
+            ("x = ['a=1']\nx.append('a=2')", "x", other_use),
+            ("x = ['a=1']\nother.compose('c', x)", "x", other_use),
+            ("x = f()", "x", "`x` is not a list of plain strings"),
+            ("", "f()", "they are not a list of plain strings"),
+            ("", "['a=1', f'b={n}']", "item 2 is not a plain string"),
+            ("def f(x): ...", "['a=1', x]", "`x` is a function argument"),
+            (
+                "",
+                "**options",
+                "the call unpacks its arguments with `*` or `**`",
+            ),
+        ] {
+            assert_eq!(
+                overrides_of(before, arguments),
+                Err(Problem::Skipped(reason.to_string())),
+                "{before} {arguments}"
+            );
+        }
     }
 
     #[test]

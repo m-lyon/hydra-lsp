@@ -813,29 +813,123 @@ fn test_a_declared_context_wins_over_an_inferred_one() {
     assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
 }
 
+const AT_CALL: &str = "(from tests/test_model.py:6)";
+
 #[test]
-fn test_a_problem_that_the_python_call_causes_is_not_reported() {
-    for overrides in [
-        "sise=none",
-        "+size=none",
-        "model.heigth=1",
-        "+model.heigth=1",
+fn test_an_override_that_hydra_rejects_in_a_compose_call_is_an_error() {
+    for (overrides, reason) in [
+        ("size=tal", "Could not find the config `size/tal`"),
+        ("size", ""),
+        ("size=small,none", "it is a sweep"),
     ] {
-        let dir = inferred_workspace(&format!(
-            "config_name=\"config\", overrides=[\"{overrides}\", \"size=small\"]"
-        ));
-        let result = check_in(dir.path(), &["conf"]);
-        assert!(
-            !result.stdout.contains("override"),
-            "{overrides}: {}",
-            result.stdout
+        let arguments = format!("config_name=\"config\", overrides=[\"{overrides}\"]");
+        let result = check_in(inferred_workspace(&arguments).path(), &["conf"]);
+        assert_eq!(result.code, 1, "{overrides}: {}", result.stdout);
+        let lines = result.lines();
+        // The argument that the override fails to supply is not reported too.
+        let [line] = lines.as_slice() else {
+            panic!("{overrides}: {}", result.stdout);
+        };
+        let start = format!(
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `{overrides}`: {reason}"
         );
+        assert!(line.starts_with(&start), "{line}");
+        assert!(line.ends_with(AT_CALL), "{line}");
+
+        // The comment works on each line of the call.
+        for arguments in [
+            format!("{arguments})  # hydrust: ignore[invalid-runtime-context]\n        print("),
+            format!(
+                "config_name=\"config\", overrides=[\n            \"{overrides}\",  # hydrust: ignore[invalid-runtime-context]\n        ]"
+            ),
+        ] {
+            let result = check_in(inferred_workspace(&arguments).path(), &["conf"]);
+            assert_eq!(result.lines(), Vec::<&str>::new(), "{arguments}");
+        }
+
+        let arguments =
+            format!("{arguments})  # hydrust: ignore[missing-argument]\n        print(");
+        let result = check_in(inferred_workspace(&arguments).path(), &["conf"]);
+        assert_eq!(result.lines().len(), 1, "{}", result.stdout);
     }
+}
+
+#[test]
+fn test_an_ignored_call_does_not_hide_the_problems_of_another_call() {
+    let dir = inferred_workspace(
+        "config_name=\"config\", overrides=[\"size=tal\"])  # hydrust: ignore[invalid-runtime-context]\n        compose(config_name=\"config\", overrides=[\"size=none\"]",
+    );
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), [MISSING_WIDTH]);
+
+    // The same call with no comment is still an error.
+    let dir = inferred_workspace(
+        "config_name=\"config\", overrides=[\"size=tal\"])  # hydrust: ignore[invalid-runtime-context]\n        compose(config_name=\"config\", overrides=[\"size=tal\"]",
+    );
+    let result = check_in(dir.path(), &["conf"]);
+    assert_eq!(result.lines().len(), 1, "{}", result.stdout);
+    assert!(result.stdout.contains("(from tests/test_model.py:7)"));
+}
+
+#[test]
+fn test_a_compose_call_must_select_every_option() {
+    for (overrides, expected) in [
+        (
+            "",
+            Some(
+                "conf/config.yaml:2:5: error: [invalid-runtime-context] Hydra rejects this runtime context: No option is selected for `size`: add `size=<option>` to the runtime context (from tests/test_model.py:6)",
+            ),
+        ),
+        ("\"size=small\"", None),
+    ] {
+        let dir = inferred_workspace(&format!("config_name=\"config\", overrides=[{overrides}]"));
+        let config = fs::read_to_string(dir.path().join("conf/config.yaml")).unwrap();
+        write(
+            dir.path(),
+            "conf/config.yaml",
+            &config.replace("size: small", "size: ???"),
+        );
+        let result = check_in(dir.path(), &["conf"]);
+        assert_eq!(result.lines(), Vec::from_iter(expected));
+    }
+}
+
+#[test]
+fn test_overrides_in_a_module_level_list_are_read() {
+    let dir = inferred_workspace("config_name=\"config\", overrides=EXTRA");
+    let test = fs::read_to_string(dir.path().join("tests/test_model.py")).unwrap();
+    write(
+        dir.path(),
+        "tests/test_model.py",
+        &format!("{test}\n\nEXTRA = [\"size=none\"]\n"),
+    );
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), [MISSING_WIDTH]);
+}
+
+#[test]
+fn test_the_hint_says_why_a_call_is_skipped() {
+    let dir = inferred_workspace("config_name=\"config\", overrides=extra");
+    let test = fs::read_to_string(dir.path().join("tests/test_model.py")).unwrap();
+    let test = test.replace("test_model()", "test_model(extra)");
+    write(dir.path(), "tests/test_model.py", &test);
+    let hint = "conf/config.yaml:1:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked. The `compose` call at tests/test_model.py:6 is skipped, because hydrust cannot read its overrides: `extra` is a function argument";
+    assert_eq!(
+        check_in(dir.path(), &["conf"]).lines(),
+        [hint, MISSING_WIDTH]
+    );
+
+    write(
+        dir.path(),
+        "tests/test_model.py",
+        &format!("{test}        compose(\"config\", overrides=[*extra])\n"),
+    );
+    let result = check_in(dir.path(), &["conf"]);
+    let expected = format!("{hint}. 1 other call is skipped");
+    assert_eq!(result.lines()[0], expected);
 }
 
 /// The user selects the option on the command line of the program.
 #[test]
-fn test_an_inferred_context_accepts_a_group_with_no_option() {
+fn test_a_main_function_with_no_selected_option_is_a_hint() {
     let dir = workspace_with_no_hydra_call();
     write(
         dir.path(),
@@ -843,7 +937,12 @@ fn test_an_inferred_context_accepts_a_group_with_no_option() {
         "import hydra\n\n\n@hydra.main(config_path=\"../conf\", config_name=\"config\")\ndef main(cfg): ...\n",
     );
     write(dir.path(), "conf/config.yaml", "defaults:\n  - db: ???\n");
-    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+    assert_eq!(
+        check_in(dir.path(), &["conf"]).lines(),
+        [
+            "conf/config.yaml:2:5: hint: [no-runtime-context] No option is selected for `db`: the runtime context of `@hydra.main` at app/cli.py:4 is not checked"
+        ]
+    );
 
     let declared = call_in(dir.path(), &["--main", "app.cli:main"]);
     assert_eq!(

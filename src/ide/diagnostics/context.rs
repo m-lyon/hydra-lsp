@@ -125,6 +125,8 @@ pub struct DocumentLaunches {
     pub composed: HashSet<(u32, u32)>,
     /// Whether a known launch loads the document.
     pub loaded: bool,
+    /// Whether Hydra rejects a known launch that loads the document.
+    pub rejected: bool,
 }
 
 /// How the editor shows the diagnostics of launches in a document.
@@ -171,6 +173,9 @@ impl EditorLaunches<'_> {
             })
             .unzip();
         found.loaded = own.is_some() || !checks.is_empty();
+        found.rejected = checks
+            .iter()
+            .any(|check| !check.composition.errors.is_empty());
         label_disagreements(&mut checks);
 
         let header = parsed_yaml(db, doc)
@@ -225,8 +230,8 @@ impl EditorLaunches<'_> {
             for (context, origin) in contexts.contexts.into_iter().zip(contexts.origins) {
                 let launch = (
                     context,
-                    origin.inferred.then(|| ContextOrigin {
-                        inferred: true,
+                    origin.python_call.is_some().then(|| ContextOrigin {
+                        python_call: origin.python_call,
                         ..ContextOrigin::default()
                     }),
                 );

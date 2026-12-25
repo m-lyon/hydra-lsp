@@ -14,7 +14,7 @@ use super::unresolved_default::unresolved_defaults;
 use crate::compose::{
     Cause, ComposeErrorKind, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path,
 };
-use crate::context::{Context, ContextOrigin, parent_group};
+use crate::context::{Context, ContextOrigin, PythonCall, parent_group};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::{InstantiateDefaults, inline_suppressions};
@@ -30,8 +30,8 @@ pub struct LaunchDiagnostic {
 /// One composed launch and its diagnostics.
 pub struct LaunchCheck {
     pub context: Context,
-    /// See [`ContextOrigin::inferred`].
-    pub inferred: bool,
+    /// See [`ContextOrigin::python_call`].
+    pub python_call: Option<PythonCall>,
     pub composition: Arc<Composition>,
     pub diagnostics: Vec<LaunchDiagnostic>,
 }
@@ -83,7 +83,7 @@ pub fn check_launch(
     rule_levels: &RuleSeverities,
 ) -> LaunchCheck {
     let composition = compose(db, python, context);
-    let inferred = origin.is_some_and(|origin| origin.inferred);
+    let python_call = origin.and_then(|origin| origin.python_call.clone());
     let mut diagnostics = Vec::new();
     let mut report = |place: Place, rule: DiagnosticRule, message: String| {
         let range = match &place {
@@ -113,10 +113,6 @@ pub fn check_launch(
         );
     }
     for error in &composition.errors {
-        // The command line of the program can select the option.
-        if inferred && matches!(error.kind, ComposeErrorKind::MissingChoice { .. }) {
-            continue;
-        }
         let place = match &error.cause {
             Cause::Entry { path, range } => Place::File {
                 path: path.clone(),
@@ -124,11 +120,22 @@ pub fn check_launch(
             },
             Cause::Override(_) | Cause::Primary => Place::Launch,
         };
-        report(
-            place,
-            DiagnosticRule::InvalidRuntimeContext,
-            error.message(overrides),
-        );
+        let message = error.message(overrides);
+        let (rule, message) = match (&error.kind, &python_call) {
+            // The command line of the program can select the option.
+            (ComposeErrorKind::MissingChoice { key }, Some(call)) if call.is_main => (
+                DiagnosticRule::NoRuntimeContext,
+                format!(
+                    "No option is selected for `{key}`: the runtime context of `@hydra.main` at {call} is not checked"
+                ),
+            ),
+            (ComposeErrorKind::MissingChoice { .. }, Some(call)) if place != Place::Launch => (
+                DiagnosticRule::InvalidRuntimeContext,
+                format!("{message} (from {call})"),
+            ),
+            _ => (DiagnosticRule::InvalidRuntimeContext, message),
+        };
+        report(place, rule, message);
     }
 
     if composition.is_composed() {
@@ -167,11 +174,20 @@ pub fn check_launch(
     diagnostics.extend(composed.iter().cloned());
 
     diagnostics.retain(|found| !ignored_where_caused(db, &composition, found));
-    // Its cause is in the Python file, which hydrust does not report on.
-    diagnostics.retain(|found| !inferred || found.place != Place::Launch);
+    if let Some(call) = &python_call {
+        diagnostics.retain(|found| {
+            !rule_of(&found.diagnostic).is_some_and(|rule| call.ignored.contains(&rule))
+        });
+        for found in &mut diagnostics {
+            if found.place == Place::Launch {
+                let message = &mut found.diagnostic.message;
+                *message = format!("{message} (from {call})");
+            }
+        }
+    }
     LaunchCheck {
         context: context.clone(),
-        inferred,
+        python_call,
         composition,
         diagnostics,
     }

@@ -12,7 +12,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 macro_rules! diagnostic_rules {
     ($($variant:ident => $code:literal, $severity:ident),+ $(,)?) => {
         /// Diagnostic rule codes for Hydrust diagnostics.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum DiagnosticRule {
             $($variant,)+
         }

@@ -126,7 +126,9 @@ pub fn validate_document_in_contexts(
         Some(document) => document.contexts.status == FileStatus::Fragment,
         None => parsed_content.context_directives.fragment.is_some(),
     };
-    if is_fragment {
+    let has_rejected_call = document.is_some_and(|document| document.contexts.has_rejected_call);
+    // The launch that Hydra rejects can be the one that supplies the argument.
+    if is_fragment || launches.rejected || has_rejected_call {
         diagnostics.retain(|found| rule_of(found) != Some(DiagnosticRule::MissingArgument));
     }
     let suppressions = suppressed_rules(parsed_content, rule_levels);
@@ -145,6 +147,7 @@ pub fn validate_document_in_contexts(
     let rule = DiagnosticRule::NoRuntimeContext;
     if !runnable
         && !launches.loaded
+        && !has_rejected_call
         && parsed_content.context_directives == ContextDirectives::default()
         && !suppressions.contains(&rule)
         && let Some(defaults) = &parsed_content.defaults
@@ -156,11 +159,22 @@ pub fn validate_document_in_contexts(
             .nth(range.start.line as usize)
             .is_some_and(|line| inline_suppressions(line).contains(&rule));
         if !ignored {
+            let mut message = "No runtime context: the defaults list is not checked".to_string();
+            if let Some(document) = document
+                && let [skipped, others @ ..] = document.contexts.skipped_calls.as_slice()
+            {
+                message = format!("{message}. {skipped}");
+                match others.len() {
+                    0 => {}
+                    1 => message.push_str(". 1 other call is skipped"),
+                    count => message.push_str(&format!(". {count} other calls are skipped")),
+                }
+            }
             diagnostics.push(diagnostic_in(
                 range,
                 rule.default_severity(),
                 Some(rule),
-                "No runtime context: the defaults list is not checked".to_string(),
+                message,
             ));
         }
     }

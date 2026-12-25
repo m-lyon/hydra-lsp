@@ -383,7 +383,7 @@ fn launch_diagnostics(
         for (context, origin) in contexts.contexts.iter().zip(&contexts.origins) {
             let declaration = (file.doc, origin.directive.unwrap_or_default());
             if let Some(index) = checks.iter().position(|check: &LaunchCheck| {
-                check.context == *context && check.inferred == origin.inferred
+                check.context == *context && check.python_call == origin.python_call
             }) {
                 declared[index].push(declaration);
                 continue;
@@ -406,6 +406,7 @@ fn launch_diagnostics(
         for config in &check.composition.configs {
             let launches = by_path.entry(config.path.as_str().to_string()).or_default();
             launches.loaded = true;
+            launches.rejected |= !check.composition.errors.is_empty();
             launches
                 .composed
                 .extend(check.composed_targets(&config.path));
