@@ -625,14 +625,12 @@ impl Builder<'_> {
                 && !group_path.is_empty()
                 && self.search_path.has_group(self.db, &group_path);
             let cause = default.choice.clone().unwrap_or(default.cause);
-            self.unknown(
-                cause,
-                if is_complete {
-                    UnknownKind::DefaultNotFound
-                } else {
-                    UnknownKind::Reported
-                },
-            );
+            let kind = match default.choice {
+                _ if !is_complete => UnknownKind::Reported,
+                Some(Cause::Override(_)) if !is_reported => UnknownKind::GroupNotFound,
+                _ => UnknownKind::DefaultNotFound,
+            };
+            self.unknown(cause, kind);
             // A choice of the command line names the config. An entry of a defaults
             // list that names it has the `unresolved-default` rule.
             if is_reported && let Some(Cause::Override(index)) = default.choice {

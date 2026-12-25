@@ -1431,6 +1431,21 @@ mod tests {
     }
 
     #[test]
+    fn names_an_override_whose_option_is_in_a_group_that_does_not_exist() {
+        let fixture = app();
+
+        let overrides = ["+experiment=[sub/missing]"];
+        let composition = composed(&fixture, "config", &overrides);
+        assert!(composition.errors.is_empty());
+        assert_eq!(
+            unknown(&composition, &overrides),
+            [
+                "The composed config is not fully checked: hydrust does not find the config group of the override '+experiment=[sub/missing]'"
+            ]
+        );
+    }
+
+    #[test]
     fn reports_the_other_launches_that_hydra_rejects() {
         let fixture = app();
         fixture.write("conf/required.yaml", "defaults:\n  - db: ???\n");
