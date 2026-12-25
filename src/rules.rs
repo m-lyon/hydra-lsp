@@ -65,14 +65,14 @@ diagnostic_rules! {
     PositionalOnlyParameter => "positional-only-parameter", ERROR,
     YamlSyntaxError => "yaml-syntax-error", ERROR,
     InvalidArgumentType => "invalid-argument-type", ERROR,
-    MissingValue => "missing-value", INFORMATION,
+    MissingValue => "missing-value", WARNING,
     KwargsArgument => "kwargs-argument", HINT,
     UnresolvedDefault => "unresolved-default", WARNING,
     InvalidRuntimeContext => "invalid-runtime-context", ERROR,
     UnsupportedOverride => "unsupported-override", INFORMATION,
     NoRuntimeContext => "no-runtime-context", HINT,
     ConflictingFragment => "conflicting-fragment", WARNING,
-    UnselectedOption => "unselected-option", WARNING,
+    MissingDefault => "missing-default", WARNING,
 }
 
 impl fmt::Display for DiagnosticRule {
@@ -246,7 +246,7 @@ mod tests {
             severities,
             [
                 DiagnosticSeverity::WARNING,
-                DiagnosticSeverity::INFORMATION,
+                DiagnosticSeverity::WARNING,
                 DiagnosticSeverity::HINT,
             ]
         );

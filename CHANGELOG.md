@@ -14,11 +14,11 @@
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument in a fragment is reported only in a runtime context that loads it.
 - Added the `conflicting-fragment` diagnostic, a warning on a `fragment` directive in a file that a `config-name` of the project file names without a wildcard.
-- Added the `unselected-option` diagnostic, a warning for an option that the defaults list leaves as `???` in a config that `@hydra.main` runs, when no runtime context is declared.
+- Added the `missing-default` diagnostic, a warning for an option that the defaults list leaves as `???` in a config that `@hydra.main` runs, when no runtime context is declared.
 - Added the `unsupported-override` diagnostic, an information for an override with a sweep function such as `range()`, `choice()` or `glob()`. `hydrust` does not compose that runtime context.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.
-- Added the `missing-value` diagnostic.
+- Added the `missing-value` diagnostic, a warning for a value of an instantiated object that is still `???`.
 - A YAML file with a top-level `defaults` list now counts as a Hydra file, as one with a `_target_` key does.
 - Fix: a file that holds only comments, such as a lone `# @hydra` line, no longer makes the YAML parser panic.
 - Each rule's severity is now configurable: the `rules` setting maps a rule code to `error`, `warning`, `information`, `hint` or `off`, and takes precedence over `disabledRules` for the codes it names.

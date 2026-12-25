@@ -141,7 +141,7 @@ pub fn check_launch(
         let (rule, message) = match (&error.kind, &python_call) {
             // The command line of the program can select the option.
             (ComposeErrorKind::MissingChoice { key }, Some(call)) if call.is_main => (
-                DiagnosticRule::UnselectedOption,
+                DiagnosticRule::MissingDefault,
                 format!(
                     "No option is selected for `{key}`, so the runtime context of `@hydra.main` at {call} is not checked: add a `run` directive with `{key}=<option>` to the primary config"
                 ),

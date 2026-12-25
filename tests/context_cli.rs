@@ -1011,7 +1011,7 @@ fn test_an_unselected_option_of_a_main_function_can_select_the_group_of_an_overr
     write(dir.path(), "conf/config.yaml", unselected);
     let result = check_in(dir.path(), &["conf"]);
     assert_eq!(result.code, 0, "got: {}", result.stdout);
-    assert!(result.stdout.contains("[unselected-option]"));
+    assert!(result.stdout.contains("[missing-default]"));
     assert!(!result.stdout.contains("[invalid-runtime-context]"));
 
     let rejected = "Could not override `model/encoder`: no defaults list selects";
@@ -1046,7 +1046,7 @@ fn test_a_main_function_with_no_selected_option_is_a_warning() {
     assert_eq!(
         result.lines(),
         [
-            "conf/config.yaml:2:5: warning: [unselected-option] No option is selected for `db`, so the runtime context of `@hydra.main` at app/cli.py:4 is not checked: add a `run` directive with `db=<option>` to the primary config"
+            "conf/config.yaml:2:5: warning: [missing-default] No option is selected for `db`, so the runtime context of `@hydra.main` at app/cli.py:4 is not checked: add a `run` directive with `db=<option>` to the primary config"
         ]
     );
 
