@@ -27,10 +27,12 @@ use crate::yaml::{
 };
 use argument_types::argument_type_diagnostics;
 pub use composed::Place;
+pub(crate) use composed::composed_object;
 use context::context_diagnostics;
 pub use context::{DocumentContexts, DocumentLaunches, document_file_contexts};
-pub(crate) use context::{EditorLaunches, document_key};
+pub(crate) use context::{EditorLaunches, OpenLaunches, document_key, shown_path};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
+pub(crate) use launch::launch_label;
 use launch::rule_of;
 pub use launch::{LaunchCheck, LaunchDiagnostic, check_launch, label_disagreements};
 use missing_values::missing_value_diagnostics;

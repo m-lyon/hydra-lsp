@@ -1,11 +1,13 @@
 //! What the cursor is on in a parsed document.
 
-use tower_lsp::lsp_types::Position;
+use tower_lsp::lsp_types::{Position, Range};
 
+use super::keywords::{ARGS_KEY, HYDRA_KEYWORDS};
 use super::model::{
     ArgKind, EntryKind, HydraObject, InlineArgsText, LineEntry, Parameter, ParsedContent,
 };
 use super::position::utf16_col_to_byte_offset;
+use super::tree::ConfigNode;
 
 impl ParsedContent {
     /// The entry under the cursor position.
@@ -45,14 +47,8 @@ impl ParsedContent {
     ) -> Option<(&HydraObject, ResolvedParameterContext)> {
         let entry = self.entry_at(position)?;
         let hydra_object = &self.hydra_objects[entry.object_index];
-        let positional = |index| {
-            let (num_args, keyword_keys) = count_param_kinds(&hydra_object.parameters);
-            ResolvedParameterContext::Positional {
-                index,
-                num_args,
-                keyword_keys,
-            }
-        };
+        let positional =
+            |index| ResolvedParameterContext::positional(index, &hydra_object.parameters);
         let resolved = match &entry.kind {
             // Instantiate flags support completion, not Python signature help.
             EntryKind::Target | EntryKind::InstantiateFlag(_) => return None,
@@ -76,6 +72,91 @@ impl ParsedContent {
     }
 }
 
+/// An entry of a mapping, as the call that the mapping can describe takes it. The mapping
+/// itself can have no `_target_`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MappingEntry {
+    /// The range of the mapping.
+    pub(crate) mapping: Range,
+    /// The range of the key. `None` for an item of `_args_` on a line of its own.
+    pub(crate) key: Option<Range>,
+    pub(crate) argument: EntryArgument,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EntryArgument {
+    Keyword(String),
+    /// The item of `_args_` with this index.
+    Positional(u32),
+    /// Another Hydra keyword, such as `_target_`.
+    HydraKeyword,
+}
+
+impl ParsedContent {
+    /// The mapping entries that the cursor can be on, innermost first: those that start at
+    /// or before it on its line, or else the first entry of the line.
+    pub(crate) fn mapping_entries_at(&self, position: Position) -> Vec<MappingEntry> {
+        let mut found = Vec::new();
+        if let Some(tree) = &self.tree {
+            collect_mapping_entries(tree, position, &mut found);
+        }
+        found.sort_by_key(|(start, _)| *start);
+        let before = found.partition_point(|(start, _)| *start <= position.character);
+        found.truncate(before.max(1));
+        found.into_iter().rev().map(|(_, entry)| entry).collect()
+    }
+}
+
+/// Add the entries of the mappings in `node` that start on the line of the cursor, each with
+/// its column.
+fn collect_mapping_entries(
+    node: &ConfigNode,
+    position: Position,
+    found: &mut Vec<(u32, MappingEntry)>,
+) {
+    let line = position.line;
+    if line < node.range.start.line || node.range.end.line < line {
+        return;
+    }
+    for item in node.items().unwrap_or_default() {
+        collect_mapping_entries(item, position, found);
+    }
+    for entry in node.entries_written_here() {
+        let key = entry.key_text().unwrap_or_default();
+        let key_start = entry.key.range.start;
+        let args = (key == ARGS_KEY).then(|| entry.value.items()).flatten();
+        let mut add = |start: Position, key: Option<Range>, argument| {
+            if start.line == line {
+                let mapping = node.range;
+                found.push((
+                    start.character,
+                    MappingEntry {
+                        mapping,
+                        key,
+                        argument,
+                    },
+                ));
+            }
+        };
+        let argument = match args {
+            Some(items) => {
+                let passed = items.iter().filter(|item| item.range.end < position);
+                EntryArgument::Positional(passed.count() as u32)
+            }
+            None if HYDRA_KEYWORDS.contains(&key) => EntryArgument::HydraKeyword,
+            None => EntryArgument::Keyword(key.to_string()),
+        };
+        add(key_start, Some(entry.key.range), argument);
+        for (index, item) in args.unwrap_or_default().iter().enumerate() {
+            if item.range.start.line != key_start.line {
+                let argument = EntryArgument::Positional(index as u32);
+                add(item.range.start, None, argument);
+            }
+        }
+        collect_mapping_entries(&entry.value, position, found);
+    }
+}
+
 /// Resolved parameter context returned by [`ParsedContent::parameter_at`].
 ///
 /// Inline `_args_` sequences are resolved to a concrete `Positional` index
@@ -89,6 +170,18 @@ pub enum ResolvedParameterContext {
         num_args: u32,
         keyword_keys: Vec<String>,
     },
+}
+
+impl ResolvedParameterContext {
+    /// The item `index` of `_args_`, in a call with `parameters`.
+    pub(crate) fn positional(index: u32, parameters: &[Parameter]) -> Self {
+        let (num_args, keyword_keys) = count_param_kinds(parameters);
+        Self::Positional {
+            index,
+            num_args,
+            keyword_keys,
+        }
+    }
 }
 
 /// Count positional args and collect keyword keys from a parameter list.
@@ -391,6 +484,68 @@ model:
             resolved,
             positional(0, 2, &[]),
             "cursor before the first comma is positional arg 0 of 2"
+        );
+    }
+
+    /// The start of the mapping and the argument of each entry at `position`.
+    fn entries_at(content: &str, line: u32, character: u32) -> Vec<(Position, EntryArgument)> {
+        parse(content)
+            .unwrap()
+            .mapping_entries_at(Position::new(line, character))
+            .into_iter()
+            .map(|entry| (entry.mapping.start, entry.argument))
+            .collect()
+    }
+
+    #[test]
+    fn mapping_entries_at_needs_no_target() {
+        let content = "model:\n  width: 3\n  cfg: {a: 1, b: 2}\n  _partial_: true\n";
+        let model = Position::new(1, 2);
+        let keyword = |key: &str| EntryArgument::Keyword(key.to_string());
+
+        assert_eq!(entries_at(content, 1, 4), [(model, keyword("width"))]);
+        assert_eq!(entries_at(content, 1, 0), [(model, keyword("width"))]);
+        assert_eq!(
+            entries_at(content, 2, 14),
+            [
+                (Position::new(2, 7), keyword("b")),
+                (Position::new(2, 7), keyword("a")),
+                (model, keyword("cfg")),
+            ]
+        );
+        assert_eq!(
+            entries_at(content, 3, 4),
+            [(model, EntryArgument::HydraKeyword)]
+        );
+        assert_eq!(entries_at(content, 9, 0), []);
+    }
+
+    #[test]
+    fn mapping_entries_at_counts_the_items_of_args() {
+        let block = "_args_:\n  - 1\n  - 2\n";
+        let root = Position::new(0, 0);
+        assert_eq!(
+            entries_at(block, 2, 4),
+            [(root, EntryArgument::Positional(1))]
+        );
+        let flow = "_args_: [10, 20]\n";
+        for (character, index) in [(9, 0), (11, 0), (12, 1), (14, 1)] {
+            assert_eq!(
+                entries_at(flow, 0, character),
+                [(root, EntryArgument::Positional(index))]
+            );
+        }
+    }
+
+    #[test]
+    fn mapping_entries_at_leaves_out_the_entries_of_an_alias() {
+        let content = "base: &base\n  k: v\nother: *base\n";
+        assert_eq!(
+            entries_at(content, 2, 3),
+            [(
+                Position::new(0, 0),
+                EntryArgument::Keyword("other".to_string())
+            )]
         );
     }
 

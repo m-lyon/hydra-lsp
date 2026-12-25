@@ -13,7 +13,7 @@ use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
 };
-use crate::ide::diagnostics::{EditorLaunches, document_key};
+use crate::ide::diagnostics::{OpenLaunches, document_key};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::is_yaml_path;
@@ -122,14 +122,11 @@ impl HydraLspBackend {
                 related_information,
             );
             let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
-            let editor = EditorLaunches {
+            let known = OpenLaunches {
                 open: &open,
                 project: project.as_ref(),
-                defaults,
-                rule_levels: &rule_levels,
-                related_information,
             };
-            let files = editor.launch_files(db, python_config, doc);
+            let files = known.launch_files(db, python_config, doc);
             launch_files.insert(doc, files);
             diagnostics
         }
@@ -170,24 +167,21 @@ impl HydraLspBackend {
     pub(super) async fn refresh_after_edit(&self, uri: &Url) {
         if self.settings.read().features.diagnostics {
             self.publish_diagnostics_if_needed(uri).await;
-            self.refresh_dependents(uri).await;
         }
+        self.refresh_dependents(uri).await;
     }
 
     /// After a document is opened or closed: publish its diagnostics, for a push client and
     /// while diagnostics are enabled, and refresh the open documents that depend on it.
     pub(super) async fn refresh_after_open_or_close(&self, uri: &Url, opened: bool) {
-        if !self.settings.read().features.diagnostics {
-            return;
-        }
-        if opened {
+        if opened && self.settings.read().features.diagnostics {
             self.publish_diagnostics_if_needed(uri).await;
         }
         self.refresh_dependents(uri).await;
     }
 
-    /// Refresh the other open documents whose diagnostics can depend on the config
-    /// `uri`. A pull client re-pulls all of them. Retries a cancelled search, because an
+    /// Refresh the diagnostics and semantic tokens of the other open documents that can
+    /// depend on the config `uri`. A pull client re-pulls all of them. Retries a cancelled search, because an
     /// edit to any document cancels it.
     async fn refresh_dependents(&self, uri: &Url) {
         let Ok(path) = uri.to_file_path() else {
@@ -200,7 +194,9 @@ impl HydraLspBackend {
             return;
         };
         let negotiated = self.negotiated();
-        if negotiated.pull_diagnostics && !negotiated.diagnostic_refresh {
+        let refresh_diagnostics = self.settings.read().features.diagnostics
+            && (!negotiated.pull_diagnostics || negotiated.diagnostic_refresh);
+        if !refresh_diagnostics && !negotiated.semantic_tokens_refresh {
             return;
         }
         if self.worker_pool.get().is_none() {
@@ -230,6 +226,12 @@ impl HydraLspBackend {
         if dependents.is_empty() {
             return;
         }
+        if negotiated.semantic_tokens_refresh {
+            self.outbox.semantic_tokens_refresh();
+        }
+        if !refresh_diagnostics {
+            return;
+        }
         if negotiated.pull_diagnostics {
             self.outbox.workspace_diagnostic_refresh();
             return;
@@ -250,23 +252,16 @@ impl HydraLspBackend {
         path: SystemPathBuf,
         python_config: PythonConfig,
     ) -> impl FnOnce(&HydraDatabase) -> Vec<Url> + Send + 'static {
-        let (rule_levels, defaults) = {
-            let settings = self.settings.read();
-            (settings.rule_levels.clone(), settings.instantiate_defaults)
-        };
         let docs = self.documents();
         let launch_files = self.launch_files.clone();
         move |db| {
             let open = open_set(&docs, db);
             let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
-            let editor = EditorLaunches {
+            let known = OpenLaunches {
                 open: &open,
                 project: project.as_ref(),
-                defaults,
-                rule_levels: &rule_levels,
-                related_information: false,
             };
-            let dependents = editor.dependents(db, python_config, &path);
+            let dependents = known.dependents(db, python_config, &path);
             let changed_key = document_key(&path);
             let depended_before = |doc: &Document| {
                 launch_files

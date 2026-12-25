@@ -1,6 +1,7 @@
 //! The diagnostics a document gets from the contexts it runs in.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticRelatedInformation, Location, Range, Url};
@@ -9,7 +10,7 @@ use super::composed::Place;
 use super::diagnostic_in;
 use super::launch::{LaunchCheck, check_launch, label_disagreements, rule_of};
 use super::unresolved_default::unresolved_defaults;
-use crate::compose::{OpenDocuments, OpenSet, compose, path_key, same_path};
+use crate::compose::{Composition, OpenDocuments, OpenSet, compose, path_key, same_path};
 use crate::context::{
     Context, ContextOrigin, FileContexts, ProjectFile, WildcardOptions, file_contexts,
 };
@@ -134,84 +135,34 @@ pub struct DocumentLaunches {
     pub rejected: bool,
 }
 
-/// How the editor shows the diagnostics of launches in a document.
-pub struct EditorLaunches<'a> {
+/// The launches that the open documents and the project file give.
+#[derive(Clone, Copy)]
+pub struct OpenLaunches<'a> {
     pub open: &'a OpenSet,
     pub project: Option<&'a ProjectFile>,
-    pub defaults: InstantiateDefaults,
-    pub rule_levels: &'a RuleSeverities,
-    /// Whether the client shows `relatedInformation`.
-    pub related_information: bool,
 }
 
-impl EditorLaunches<'_> {
-    /// The launches of `doc` when it has contexts, else those of the other open documents
-    /// that load it.
-    ///
-    /// A diagnostic in a closed file, or in an open file with contexts of its own, is shown
-    /// on the defaults-list entry that loads that file.
-    pub fn document_launches(
+impl OpenLaunches<'_> {
+    /// The composed launches that load `doc`: those of its contexts, or if it has none, those
+    /// of the other open documents.
+    pub fn compositions(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         doc: Document,
-        contexts: Option<&FileContexts>,
-    ) -> DocumentLaunches {
-        let mut found = DocumentLaunches::default();
+    ) -> Vec<(Context, Arc<Composition>)> {
         let Some(path) = doc.path(db) else {
-            return found;
+            return Vec::new();
         };
-        let check = |context, origin| {
-            check_launch(db, python, context, origin, self.defaults, self.rule_levels)
-        };
-        let own = contexts.filter(|contexts| contexts.is_runnable());
-        let launches = self.launches(db, python, doc, own);
-        let (mut checks, declared): (Vec<LaunchCheck>, Vec<Range>) = launches
-            .iter()
-            .filter(|(context, _)| own.is_some() || compose(db, python, context).loads(path))
-            .map(|(context, origin)| {
-                let declared_at = origin.as_ref().and_then(|origin| origin.directive);
-                (
-                    check(context, origin.as_ref()),
-                    declared_at.unwrap_or_default(),
-                )
+        let own = self.runnable_contexts(db, python, doc);
+        self.launches(db, python, doc, own.as_ref())
+            .into_iter()
+            .map(|(context, _)| {
+                let composition = compose(db, python, &context);
+                (context, composition)
             })
-            .unzip();
-        found.loaded = own.is_some() || !checks.is_empty();
-        found.rejected = checks
-            .iter()
-            .any(|check| !check.composition.errors.is_empty());
-        label_disagreements(&mut checks);
-
-        let header = parsed_yaml(db, doc)
-            .result()
-            .map(|parsed| parsed.file_suppressions.clone())
-            .unwrap_or_default();
-        for (check, declared_at) in checks.iter().zip(declared) {
-            found.composed.extend(check.composed_targets(path));
-            for launch_diagnostic in &check.diagnostics {
-                let mut diagnostic = launch_diagnostic.diagnostic.clone();
-                match &launch_diagnostic.place {
-                    Place::Launch if own.is_some() => {
-                        if rule_of(&diagnostic).is_some_and(|rule| header.contains(&rule)) {
-                            continue;
-                        }
-                        diagnostic.range = declared_at;
-                    }
-                    Place::File { path: file, .. } if same_path(file, path) => {}
-                    Place::File { path: file, range } if own.is_some() => {
-                        if self.shows_launch_diagnostics(db, python, file) {
-                            continue;
-                        }
-                        diagnostic.range = check.entry_loading(path, file).unwrap_or(declared_at);
-                        self.link(db, python, &mut diagnostic, file, *range);
-                    }
-                    _ => continue,
-                }
-                found.diagnostics.push(diagnostic);
-            }
-        }
-        found
+            .filter(|(_, composition)| composition.loads(path))
+            .collect()
     }
 
     /// The contexts of `own` with their origins, else those of the other open documents.
@@ -362,6 +313,98 @@ impl EditorLaunches<'_> {
             .open_document(path)
             .is_some_and(|doc| self.runnable_contexts(db, python, doc).is_none())
     }
+}
+
+/// `path` as a message shows it: relative to the workspace root if it is below it.
+pub(crate) fn shown_path(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    path: &SystemPath,
+) -> String {
+    path.strip_prefix(python.workspace_root(db))
+        .unwrap_or(path)
+        .as_str()
+        .replace('\\', "/")
+}
+
+/// How the editor shows the diagnostics of launches in a document.
+pub struct EditorLaunches<'a> {
+    pub known: OpenLaunches<'a>,
+    pub defaults: InstantiateDefaults,
+    pub rule_levels: &'a RuleSeverities,
+    /// Whether the client shows `relatedInformation`.
+    pub related_information: bool,
+}
+
+impl EditorLaunches<'_> {
+    /// The launches of `doc` when it has contexts, else those of the other open documents
+    /// that load it.
+    ///
+    /// A diagnostic in a closed file, or in an open file with contexts of its own, is shown
+    /// on the defaults-list entry that loads that file.
+    pub fn document_launches(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+        contexts: Option<&FileContexts>,
+    ) -> DocumentLaunches {
+        let mut found = DocumentLaunches::default();
+        let Some(path) = doc.path(db) else {
+            return found;
+        };
+        let check = |context, origin| {
+            check_launch(db, python, context, origin, self.defaults, self.rule_levels)
+        };
+        let own = contexts.filter(|contexts| contexts.is_runnable());
+        let launches = self.known.launches(db, python, doc, own);
+        let (mut checks, declared): (Vec<LaunchCheck>, Vec<Range>) = launches
+            .iter()
+            .filter(|(context, _)| own.is_some() || compose(db, python, context).loads(path))
+            .map(|(context, origin)| {
+                let declared_at = origin.as_ref().and_then(|origin| origin.directive);
+                (
+                    check(context, origin.as_ref()),
+                    declared_at.unwrap_or_default(),
+                )
+            })
+            .unzip();
+        found.loaded = own.is_some() || !checks.is_empty();
+        found.rejected = checks
+            .iter()
+            .any(|check| !check.composition.errors.is_empty());
+        label_disagreements(&mut checks);
+
+        let header = parsed_yaml(db, doc)
+            .result()
+            .map(|parsed| parsed.file_suppressions.clone())
+            .unwrap_or_default();
+        for (check, declared_at) in checks.iter().zip(declared) {
+            found.composed.extend(check.composed_targets(path));
+            for launch_diagnostic in &check.diagnostics {
+                let mut diagnostic = launch_diagnostic.diagnostic.clone();
+                match &launch_diagnostic.place {
+                    Place::Launch if own.is_some() => {
+                        if rule_of(&diagnostic).is_some_and(|rule| header.contains(&rule)) {
+                            continue;
+                        }
+                        diagnostic.range = declared_at;
+                    }
+                    Place::File { path: file, .. } if same_path(file, path) => {}
+                    Place::File { path: file, range } if own.is_some() => {
+                        if self.known.shows_launch_diagnostics(db, python, file) {
+                            continue;
+                        }
+                        diagnostic.range = check.entry_loading(path, file).unwrap_or(declared_at);
+                        self.link(db, python, &mut diagnostic, file, *range);
+                    }
+                    _ => continue,
+                }
+                found.diagnostics.push(diagnostic);
+            }
+        }
+        found
+    }
 
     /// Point `diagnostic` at `range` in the file `path`: with `relatedInformation`, or in
     /// the message when the client does not show it.
@@ -382,15 +425,10 @@ impl EditorLaunches<'_> {
             }]);
             return;
         }
-        let root = python.workspace_root(db);
-        let shown = path
-            .strip_prefix(root)
-            .unwrap_or(path)
-            .as_str()
-            .replace('\\', "/");
         diagnostic.message = format!(
-            "{} (in {shown}:{})",
+            "{} (in {}:{})",
             diagnostic.message,
+            shown_path(db, python, path),
             range.start.line + 1
         );
     }

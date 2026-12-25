@@ -98,6 +98,15 @@ impl ConfigNode {
         }
     }
 
+    /// The entries of this mapping that have a position of their own. An alias has none:
+    /// its entries are written at the anchor.
+    pub(crate) fn entries_written_here(&self) -> impl Iterator<Item = &ConfigEntry> {
+        self.entries()
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| entry.key.range != self.range)
+    }
+
     /// The entry of this mapping whose key is written as `key`.
     pub fn entry(&self, key: &str) -> Option<&ConfigEntry> {
         self.entries()?

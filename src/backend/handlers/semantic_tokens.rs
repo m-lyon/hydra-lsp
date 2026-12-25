@@ -6,8 +6,9 @@ use tower_lsp::lsp_types::{
 use super::content_modified_error;
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
-use crate::backend::session::SessionSnapshot;
-use crate::ide::semantic_tokens::{HydraSemanticToken, semantic_tokens};
+use crate::backend::session::{SessionSnapshot, open_set};
+use crate::ide::composed_calls::DocumentCompositions;
+use crate::ide::semantic_tokens::{HydraSemanticToken, semantic_tokens, with_composed_calls};
 use crate::yaml::document;
 
 impl HydraLspBackend {
@@ -35,12 +36,21 @@ impl HydraLspBackend {
         // request after an edit needs a full YAML parse — holding the db lock
         // across that would block the next `did_change` write, which would then
         // immediately render the parse result stale.
+        let docs = self.documents();
         let outcome = spawn_on_pool(&self.latency_pool, db, move |db| {
-            if !document::is_hydra_file(db, doc) {
-                return None;
+            let open = open_set(&docs, db);
+            let launches = DocumentCompositions::find(db, python_config, &open, doc);
+            let own = semantic_tokens(db, doc, python_config);
+            let parsed = document::parsed_yaml(db, doc);
+            match (launches, parsed.result()) {
+                (Some(launches), Ok(content)) => {
+                    let tokens = with_composed_calls(own, content, &launches.call_mappings());
+                    Some(HydraSemanticToken::to_lsp_tokens(&tokens))
+                }
+                _ => {
+                    document::is_hydra_file(db, doc).then(|| HydraSemanticToken::to_lsp_tokens(own))
+                }
             }
-            let tokens = semantic_tokens(db, doc, python_config);
-            Some(HydraSemanticToken::to_lsp_tokens(tokens))
         })
         .await;
 

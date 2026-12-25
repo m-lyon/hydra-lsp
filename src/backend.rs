@@ -136,8 +136,8 @@ impl HydraLspBackend {
     ///   `workspace/diagnostic/refresh` instead of re-publishing each open
     ///   document ourselves. Off when the user switched off diagnostics.
     /// - `semantic_tokens_refresh`: ask the client to re-request tokens with
-    ///   `workspace/semanticTokens/refresh` after a watched Python file
-    ///   changes. Off when the user switched off semantic tokens.
+    ///   `workspace/semanticTokens/refresh` after a watched file, or an
+    ///   open config that another one depends on, changes. Off when the user switched off semantic tokens.
     fn negotiated(&self) -> NegotiatedFeatures {
         self.client_features().negotiated
     }

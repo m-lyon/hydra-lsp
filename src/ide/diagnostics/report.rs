@@ -4,7 +4,7 @@
 use tower_lsp::lsp_types::*;
 
 use super::{
-    DocumentContexts, EditorLaunches, create_diagnostic, document_file_contexts,
+    DocumentContexts, EditorLaunches, OpenLaunches, create_diagnostic, document_file_contexts,
     validate_document_in_contexts,
 };
 use crate::compose::OpenSet;
@@ -38,8 +38,10 @@ pub(crate) fn document_diagnostics(
         doc,
     );
     let editor = EditorLaunches {
-        open,
-        project: project.as_ref(),
+        known: OpenLaunches {
+            open,
+            project: project.as_ref(),
+        },
         defaults,
         rule_levels,
         related_information,
