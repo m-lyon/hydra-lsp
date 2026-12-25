@@ -180,7 +180,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_` and argument rules check the composed config. In the editor, signature help and semantic tokens also use it, so they work on an argument whose `_target_` is in another file.
+In a runtime context, the `_target_` and argument rules check the composed config.
 
 #### Fragments
 
