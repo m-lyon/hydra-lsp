@@ -18,7 +18,7 @@ pub struct EntryPoint {
     pub code: EntryCode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EntryCode {
     Main,
     /// The function that calls `compose`, such as `TestModel.test_fit`. `None` for a call at
