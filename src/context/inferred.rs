@@ -108,14 +108,19 @@ pub(crate) fn can_find_primary(
         .values()
         .flatten()
         .filter(|launch| launch.problem.is_none())
-        .any(|launch| {
-            let search_path = launch.context.resolve(db, python, open);
-            search_path.store().can_change()
-                && launch
-                    .context
-                    .primary_file(db, open, &search_path)
-                    .is_none()
-        })
+        .any(|launch| can_find_primary_of(db, python, open, &launch.context))
+}
+
+pub(super) fn can_find_primary_of(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    open: &dyn OpenDocuments,
+    context: &Context,
+) -> bool {
+    context.can_change(db, python) && {
+        let search_path = context.resolve(db, python, open);
+        context.primary_file(db, open, &search_path).is_none()
+    }
 }
 
 /// The launches of the Python files whose primary config is the config file `path`.
@@ -137,19 +142,8 @@ pub(super) fn python_launches(
             .primary_file(db, open, &search_path)
             .is_some_and(|file| same_path(&file.path, path))
     });
-    let is_stored = |context: &Context, primary: &str| {
-        let store = launch_store(db, python, &context.entry);
-        store.find(primary).is_some()
-    };
     let stored = by_file_name.values().flatten().filter(|launch| {
-        launch.problem.is_none()
-            && launch
-                .context
-                .primary_config
-                .as_deref()
-                .is_some_and(|primary| is_stored(&launch.context, primary))
-            && has_stored_primary(db, python, open, &launch.context)
-            && reach(db, python, open, &launch.context, path) == Reach::Reached
+        launch.problem.is_none() && is_loaded_by_stored(db, python, open, &launch.context, path)
     });
     let mut found: Vec<PythonLaunch> = Vec::new();
     for launch in named.chain(stored) {
@@ -168,20 +162,26 @@ pub(super) fn python_launches(
     found
 }
 
-/// Whether only `ConfigStore` has the primary config of `context`. The files that the launch
-/// loads then show its diagnostics.
-fn has_stored_primary(
+/// Whether only `ConfigStore` has the primary config of `context`, and the launch loads the config
+/// file `path`. The file then shows the diagnostics of the launch.
+pub(super) fn is_loaded_by_stored(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     open: &dyn OpenDocuments,
     context: &Context,
+    path: &SystemPath,
 ) -> bool {
+    let Some(primary) = context.primary_config.as_deref() else {
+        return false;
+    };
+    let store = launch_store(db, python, &context.entry);
+    if store.find(primary).is_none() {
+        return false;
+    }
     let search_path = context.resolve(db, python, open);
-    let primary = context.primary_config.as_deref();
     context.primary_file(db, open, &search_path).is_none()
-        && primary.is_some_and(|primary| {
-            matches!(search_path.find_stored(primary), Some(Stored::Config(_)))
-        })
+        && matches!(search_path.find_stored(primary), Some(Stored::Config(_)))
+        && reach(db, python, open, context, path) == Reach::Reached
 }
 
 /// The launches of every Python file of the workspace, by the file name of the primary

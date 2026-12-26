@@ -221,6 +221,24 @@ def main(cfg): ...
             "app.py:18:1: error: [invalid-runtime-context] Hydra rejects the override `db.port=x`: `db.port` has the type `int`, which does not accept `x`"
         ]
     );
+    // A block of the project file applies to the files that its launch loads.
+    let block = |main: &str, overrides: &str| {
+        let project =
+            format!("[[context]]\nmain = \"app:main\"\n{main}overrides = [{overrides}]\n");
+        let unused = ("conf/db/unused.yaml", "x: 1\n");
+        let unnamed = app.replace("config_name=\"config\", ", "");
+        let app = if main.is_empty() { app } else { &unnamed };
+        check(&[("app.py", app), ("hydrust.toml", &project), mysql, unused])
+    };
+    let rejected = [
+        "conf/db/mysql.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `db.port=x`: `db.port` has the type `int`, which does not accept `x`",
+    ];
+    for name in ["", "config-name = \"config\"\n"] {
+        assert_eq!(block(name, "\"db.port=x\""), rejected);
+        assert_eq!(block(name, "\"db=mysql\", \"db.port=x\""), rejected);
+        assert_eq!(block(name, "[\"db=mysql\"], [\"db.port=x\"]"), rejected);
+        assert_eq!(block(name, "\"db.port=1\""), NONE);
+    }
     // The entry is in Python, and so is its error.
     let other = ("conf/db/other.yaml", "port: 1\n");
     assert_eq!(

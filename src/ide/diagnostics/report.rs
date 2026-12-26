@@ -254,9 +254,10 @@ mod tests {
         let early = found(true);
         let last = found(false);
         python.set_is_searching_packages(&mut db).to(true);
+        let project = load_project_file(&db, python.workspace_root(&db)).unwrap();
         let known = OpenLaunches {
             open: &open,
-            project: None,
+            project: project.as_ref(),
         };
         assert!(known.can_change(&db, python) || early == last);
         let paths = documents.iter().map(|(path, _)| path.clone());
@@ -320,21 +321,34 @@ mod tests {
 
     #[test]
     fn a_launch_that_a_package_can_give_waits_for_the_search() {
-        let main = APP.replace("'config'", "'app_config'");
+        let named = APP.replace("'config'", "'app_config'");
+        let unnamed = APP.replace("config_name='config', ", "");
+        let block = "[[context]]\nmain = 'app:main'\nconfig-name = 'app_config'\n";
         let stored = "from hydra.core.config_store import ConfigStore\nConfigStore.instance().store('app_config', {'defaults': [{'db': 'mysql'}], 'db': {'a': 1, 'b': 2}})\n";
-        let files = |library| {
-            [
-                ("app.py", main.as_str()),
-                ("site-packages/lib.py", library),
-                ("conf/db/mysql.yaml", "_target_: app.f\n"),
-            ]
-        };
-        let found = |library| early_and_final(&files(library), &["conf/db/mysql.yaml"]).remove(0);
-        let (_, early, last) = found("");
-        assert_eq!(early, [""; 0]);
-        assert_eq!(last, ["0 missing-argument", "0 missing-argument"]);
-        let (_, early, last) = found(stored);
-        assert_eq!((early, last), (Vec::new(), Vec::new()));
+        // With no launch, a file of the project file is a fragment, which can be incomplete.
+        let missing = "0 missing-argument";
+        for (main, project, alone) in [
+            (&named, "", &[missing, missing][..]),
+            (&unnamed, block, &[]),
+        ] {
+            let found = |library| {
+                let files = [
+                    ("app.py", main.as_str()),
+                    ("hydrust.toml", project),
+                    ("site-packages/lib.py", library),
+                    ("conf/db/mysql.yaml", "_target_: app.f\n"),
+                ];
+                early_and_final(&files, &["conf/db/mysql.yaml"]).remove(0)
+            };
+            let (_, early, last) = found("");
+            assert_eq!(early, [""; 0]);
+            assert_eq!(last, alone);
+            let (_, early, last) = found(stored);
+            assert_eq!((early, last), (Vec::new(), Vec::new()));
+            let (_, early, last) = found(&stored.replace(", 'b': 2", ""));
+            assert_eq!(early, [""; 0]);
+            assert_eq!(last, [missing]);
+        }
     }
 
     /// The schema of the primary config, which is merged last, can replace the call.

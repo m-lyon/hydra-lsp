@@ -278,7 +278,7 @@ pub fn file_contexts(
         && !run_is_first(fragment)
     {
         let named = project
-            .filter(|project| project.names(db, python, path))
+            .filter(|project| project.names(db, python, open, path))
             .map(|project| DirectiveError {
                 rule: DiagnosticRule::ConflictingFragment,
                 range: fragment,

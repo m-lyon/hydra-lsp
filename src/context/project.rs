@@ -14,6 +14,7 @@ use super::expand::expand_wildcards;
 use super::glob::{
     has_wildcard, matches_absolute, matches_path, matching_ancestors, normalize, relative_from,
 };
+use super::inferred::{can_find_primary_of, is_loaded_by_stored};
 use super::launch::{root_directory, search_path_root, strip_extension};
 use super::overrides::{Override, expand_sweeps, is_group_key};
 use super::{CONFIG_EXTENSION, Context, ContextOrigin, FileContexts, FileStatus, WildcardOptions};
@@ -259,6 +260,8 @@ struct BlockMatch {
     inside: bool,
     /// Whether a `config-name` of the block with no wildcard names the file.
     named: bool,
+    /// Whether the search of the installed packages can find a launch that loads the file.
+    can_change: bool,
 }
 
 impl ProjectFile {
@@ -278,12 +281,14 @@ impl ProjectFile {
         path: &SystemPath,
     ) -> FileContexts {
         let mut inside = false;
+        let mut can_change = false;
         let mut contexts: Vec<Context> = Vec::new();
         let mut origins: Vec<ContextOrigin> = Vec::new();
         let mut seen: HashSet<Context> = HashSet::new();
         for block in &self.blocks {
-            let found = block.match_file(db, python, self.directory(), path);
+            let found = block.match_file(db, python, open, self.directory(), path);
             inside |= found.inside;
+            can_change |= found.can_change;
             for context in found.contexts {
                 let written = context.overrides.clone();
                 let launches = match wildcards {
@@ -313,6 +318,7 @@ impl ProjectFile {
             status,
             origins,
             contexts,
+            can_change,
             ..FileContexts::unknown()
         }
     }
@@ -324,11 +330,14 @@ impl ProjectFile {
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
+        open: &dyn OpenDocuments,
         path: &SystemPath,
     ) -> bool {
-        self.blocks
-            .iter()
-            .any(|block| block.match_file(db, python, self.directory(), path).named)
+        self.blocks.iter().any(|block| {
+            block
+                .match_file(db, python, open, self.directory(), path)
+                .named
+        })
     }
 }
 
@@ -359,6 +368,7 @@ impl ContextBlock {
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
+        open: &dyn OpenDocuments,
         directory: &SystemPath,
         path: &SystemPath,
     ) -> BlockMatch {
@@ -423,7 +433,6 @@ impl ContextBlock {
                 primary_directory: primary_directory.as_deref(),
                 extra_directory: extra_directory.as_deref(),
                 config_names: &config_names,
-                launches: &launches,
                 version_base: code.version_base,
                 entry: &code.entry,
             };
@@ -431,9 +440,19 @@ impl ContextBlock {
             found.named |= launch.is_primary(path, |name| {
                 !has_wildcard(name) && self.config_names.iter().any(|written| written == name)
             });
-            for context in launch.contexts(path) {
-                if !found.contexts.contains(&context) {
-                    found.contexts.push(context);
+            for overrides in &launches {
+                let mut contexts = launch.contexts(path, overrides);
+                if contexts.is_empty() {
+                    contexts = launch.named_contexts(overrides);
+                    found.can_change |= contexts
+                        .iter()
+                        .any(|context| can_find_primary_of(db, python, open, context));
+                    contexts.retain(|context| is_loaded_by_stored(db, python, open, context, path));
+                }
+                for context in contexts {
+                    if !found.contexts.contains(&context) {
+                        found.contexts.push(context);
+                    }
                 }
             }
         }
@@ -479,7 +498,6 @@ struct BlockLaunch<'a> {
     primary_directory: Option<&'a SystemPath>,
     extra_directory: Option<&'a SystemPath>,
     config_names: &'a [&'a str],
-    launches: &'a [Vec<Override>],
     version_base: VersionBase,
     entry: &'a EntryPoint,
 }
@@ -535,9 +553,18 @@ impl BlockLaunch<'_> {
             })
     }
 
-    /// The contexts that make the config file `path` runnable: as a primary config, else
-    /// as the config that an override selects.
-    fn contexts(&self, path: &SystemPath) -> Vec<Context> {
+    /// The contexts with `launch` as the overrides, one for each config name with no wildcard.
+    fn named_contexts(&self, launch: &[Override]) -> Vec<Context> {
+        self.config_names
+            .iter()
+            .filter(|name| !has_wildcard(name))
+            .map(|name| self.context(Some(strip_extension(name).to_string()), launch.to_vec()))
+            .collect()
+    }
+
+    /// The contexts with `launch` as the overrides that make the config file `path` runnable: as
+    /// a primary config, else as the config that an override selects.
+    fn contexts(&self, path: &SystemPath, launch: &[Override]) -> Vec<Context> {
         let Some(stem) = self.stem(path) else {
             return Vec::new();
         };
@@ -546,62 +573,49 @@ impl BlockLaunch<'_> {
             && self.is_primary(path, |_| true)
         {
             let primary = relative_from(stem, primary_directory);
-            return self
-                .launches
-                .iter()
-                .map(|overrides| self.context(Some(primary.clone()), overrides.clone()))
-                .collect();
+            return vec![self.context(Some(primary), launch.to_vec())];
         }
 
-        let primaries: Vec<Option<String>> = {
-            let named: Vec<Option<String>> = self
-                .config_names
-                .iter()
-                .filter(|name| !has_wildcard(name))
-                .map(|name| Some(strip_extension(name).to_string()))
-                .collect();
-            if named.is_empty() { vec![None] } else { named }
-        };
         let mut contexts = Vec::new();
         for root in self.directories() {
             let Ok(relative) = stem.strip_prefix(root) else {
                 continue;
             };
             let config_path = relative.as_str().replace('\\', "/");
-            for launch in self.launches {
-                for (index, item) in launch.iter().enumerate() {
-                    let Some(pattern) = item.config_path() else {
-                        continue;
-                    };
-                    if !matches_path(&pattern, &config_path) {
-                        continue;
-                    }
-                    let group = item.key.trim_matches('/');
-                    let mut overrides = launch.clone();
-                    overrides[index] = if has_wildcard(group) {
-                        // The pattern does not say where the group ends, so the option
-                        // is the file name.
-                        let Some((group, option)) = config_path.rsplit_once('/') else {
-                            continue;
-                        };
-                        Override {
-                            key: group.to_string(),
-                            value: Some(option.to_string()),
-                            ..item.clone()
-                        }
-                    } else {
-                        let Some(option) = config_path
-                            .get(group.len() + 1..)
-                            .filter(|option| !option.is_empty())
-                        else {
-                            continue;
-                        };
-                        item.with_value(option)
-                    };
-                    for primary in &primaries {
-                        contexts.push(self.context(primary.clone(), overrides.clone()));
-                    }
+            for (index, item) in launch.iter().enumerate() {
+                let Some(pattern) = item.config_path() else {
+                    continue;
+                };
+                if !matches_path(&pattern, &config_path) {
+                    continue;
                 }
+                let group = item.key.trim_matches('/');
+                let mut overrides = launch.to_vec();
+                overrides[index] = if has_wildcard(group) {
+                    // The pattern does not say where the group ends, so the option
+                    // is the file name.
+                    let Some((group, option)) = config_path.rsplit_once('/') else {
+                        continue;
+                    };
+                    Override {
+                        key: group.to_string(),
+                        value: Some(option.to_string()),
+                        ..item.clone()
+                    }
+                } else {
+                    let Some(option) = config_path
+                        .get(group.len() + 1..)
+                        .filter(|option| !option.is_empty())
+                    else {
+                        continue;
+                    };
+                    item.with_value(option)
+                };
+                let named = self.named_contexts(&overrides);
+                if named.is_empty() {
+                    contexts.push(self.context(None, overrides));
+                }
+                contexts.extend(named);
             }
         }
         contexts
