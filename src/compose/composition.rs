@@ -8,7 +8,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::merge::{Classes, HYDRA_KEY, Merged, select_mut};
-use super::order::merge_order;
+use super::order::{can_select_config, merge_order};
 use super::search_path::ResolvedSearchPath;
 use super::source::{ConfigDocument, EditorOpen, OpenDocuments, path_key, same_path};
 use super::tree::{ComposedEntry, ComposedKind, ComposedNode, ConfigId, Source};
@@ -683,12 +683,22 @@ fn compose_on(
         let kind = merged.apply_override(item, index);
         let rejected = merged.take_errors();
         let path: Vec<&str> = item.key.split('.').collect();
+        let can_have_group = search_path.store().can_have_group(&item.key);
+        if !rejected.is_empty() && can_have_group && can_select_config(item) {
+            merged.unknown.push(Unknown {
+                cause: Cause::Override(index),
+                kind: UnknownKind::ValueOrGroup {
+                    path: path.iter().map(ToString::to_string).collect(),
+                },
+            });
+            continue;
+        }
         let can_be_valid = merged
             .unknown
             .iter()
             .any(|unknown| unknown.path().is_none())
             || merged.is_hidden(&path)
-            || search_path.store().can_have_group(&item.key);
+            || can_have_group;
         match kind {
             Some(kind) if !can_be_valid => errors.push(ComposeError {
                 cause: Cause::Override(index),

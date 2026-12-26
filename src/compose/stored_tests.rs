@@ -13,6 +13,8 @@ from omegaconf import MISSING
 
 class Color(Enum):
     RED = 1
+    GREEN: int = 2
+    PINK: int
 
 
 @dataclass
@@ -101,6 +103,13 @@ fn a_yaml_value_is_converted_to_the_type_of_the_field() {
             "Hydra rejects this runtime context: `name` has the type `str`, which does not accept a list",
         ),
         ("color: 1", "color", "\"<other>\""),
+        ("color: GREEN", "color", "\"<other>\""),
+        ("color: 2", "color", "\"<other>\""),
+        (
+            "color: PINK",
+            "color",
+            "Hydra rejects this runtime context: `color` has the type `Color`, which does not accept `PINK`",
+        ),
         (
             "color: BLUE",
             "color",

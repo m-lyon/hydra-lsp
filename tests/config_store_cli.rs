@@ -290,6 +290,53 @@ fn test_a_name_that_is_not_a_literal() {
 }
 
 #[test]
+fn test_an_override_can_select_a_config_that_a_loop_stores() {
+    let app = app(r#"
+@dataclass
+class DB:
+    port: int = 1
+
+
+@dataclass
+class Main:
+    db: DB = MISSING
+    epochs: int = 1
+
+
+cs.store(name="base_schema", node=Main)
+for name, node in {"mysql": DB}.items():
+    cs.store(group="db", name=name, node=node)
+"#)
+    .replace(
+        "import hydra\n",
+        "import hydra\nfrom omegaconf import MISSING\n",
+    );
+    let files = [("app.py", app.as_str()), ("conf/config.yaml", PRIMARY)];
+    let hint = |item: &str| {
+        format!(
+            "conf/config.yaml:1:1: hint: [incomplete-runtime-context] 'db' is not checked in the composed config: hydrust does not know if the override '{item}' selects a config from `ConfigStore`"
+        )
+    };
+    let not_converted = |item: &str, key: &str| {
+        format!(
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `{item}`: `{key}` has the type `int`, which does not accept `many`"
+        )
+    };
+    assert_eq!(call(&files, &["+db=mysql"]), [hint("+db=mysql")]);
+
+    let mut found = call(&files, &["+db=mysql", "epochs=many"]);
+    found.sort();
+    assert_eq!(
+        found,
+        [not_converted("epochs=many", "epochs"), hint("+db=mysql")]
+    );
+    assert_eq!(
+        call(&files, &["+db={port: many}"]),
+        [not_converted("+db={port: many}", "db.port")]
+    );
+}
+
+#[test]
 fn test_a_content_that_cannot_be_read_gives_a_hint() {
     let app = app("cs.store(name=\"base_schema\", node=make())\n");
     let config = format!("{PRIMARY}epoch: 20\n");

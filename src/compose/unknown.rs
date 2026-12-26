@@ -71,13 +71,19 @@ pub enum UnknownKind {
         path: Vec<String>,
         interpolation: String,
     },
+    /// The override sets the value at `path`, or selects a stored config that hydrust did not
+    /// read.
+    ValueOrGroup {
+        path: Vec<String>,
+    },
 }
 
 impl Unknown {
     /// The only part of the config that this makes unknown. `None` if any part can be.
     pub fn path(&self) -> Option<&[String]> {
         match &self.kind {
-            UnknownKind::MergeOntoInterpolation { path, .. } => Some(path),
+            UnknownKind::MergeOntoInterpolation { path, .. }
+            | UnknownKind::ValueOrGroup { path } => Some(path),
             _ => None,
         }
     }
@@ -164,6 +170,12 @@ impl Unknown {
             } => {
                 return Some(format!(
                     "'{}' is not checked in the composed config: it merges onto '{interpolation}', which hydrust does not resolve",
+                    path.join(".")
+                ));
+            }
+            ValueOrGroup { path } => {
+                return Some(format!(
+                    "'{}' is not checked in the composed config: hydrust does not know if the override '{written}' selects a config from `ConfigStore`",
                     path.join(".")
                 ));
             }

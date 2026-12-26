@@ -349,6 +349,16 @@ fn can_add_group(item: &Override) -> bool {
             .is_some_and(|value| !value.trim_start().starts_with(['{', '[']))
 }
 
+fn is_dict(item: &Override) -> bool {
+    let value = item.value.as_deref();
+    value.is_some_and(|value| value.trim_start().starts_with('{'))
+}
+
+/// Whether `item` can select a config of a group, by its form.
+pub(super) fn can_select_config(item: &Override) -> bool {
+    is_group_key(&item.key) && !is_dict(item)
+}
+
 /// Whether `item` names a key below `key`: `db.port` for `db`.
 fn is_below(item: &Override, key: &str) -> bool {
     item.key
@@ -400,8 +410,7 @@ pub(super) fn merge_order(
             builder.unknown(Cause::Override(index), UnknownKind::Pattern);
             continue;
         }
-        let is_dict = value.is_some_and(|value| value.trim_start().starts_with('{'));
-        if is_dict || !search_path.has_group(db, group) {
+        if is_dict(item) || !search_path.has_group(db, group) {
             // With a package or a `/`, Hydra reads a group that only `ConfigStore` can have.
             if item.package.is_none() && !item.key.contains('/') {
                 config_overrides.push(index);

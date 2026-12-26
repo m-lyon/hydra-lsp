@@ -219,6 +219,11 @@ fn enum_members(class: &ast::StmtClassDef) -> Vec<(String, Option<i64>)> {
                 [Expr::Name(name)] => Some((name.id.to_string(), integer_value(&assign.value))),
                 _ => None,
             },
+            Stmt::AnnAssign(assign) => {
+                let name = assign.target.as_name_expr()?;
+                let value = assign.value.as_deref()?;
+                Some((name.id.to_string(), integer_value(value)))
+            }
             _ => None,
         })
         .collect()
