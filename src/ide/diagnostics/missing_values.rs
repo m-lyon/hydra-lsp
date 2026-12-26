@@ -46,13 +46,19 @@ pub(super) fn missing_value_diagnostics(
             if missing.suppressed || skipped_by_partial {
                 continue;
             }
+            let (through, supplied) = match &missing.named_by {
+                Some((interpolation, key)) => {
+                    (format!(" through '{interpolation}'"), format!("'{key}'"))
+                }
+                None => (String::new(), "it".to_string()),
+            };
             diagnostics.push(diagnostic_in(
                 missing.range,
                 rule.default_severity(),
                 Some(rule),
                 format!(
-                    "'{argument}{}' is MISSING ('{MISSING}'); an override must supply it \
-                     before 'instantiate'",
+                    "'{argument}{}' is MISSING ('{MISSING}'){through}; an override must supply \
+                     {supplied} before 'instantiate'",
                     missing.path
                 ),
             ));

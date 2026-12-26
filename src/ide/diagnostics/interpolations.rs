@@ -9,25 +9,12 @@ use super::diagnostic_in;
 use super::launch::{LaunchDiagnostic, rule_of};
 use crate::compose::{
     ComposedKind, ComposedNode, Composition, HYDRA_KEY, NamedKey, Source, UnknownKind,
+    resolver_type,
 };
 use crate::context::Override;
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{InterpolationKind, inline_suppressions, interpolations};
-
-/// The resolvers that OmegaConf and Hydra register.
-const BUILT_IN_RESOLVERS: [&str; 10] = [
-    "oc.create",
-    "oc.decode",
-    "oc.deprecated",
-    "oc.dict.keys",
-    "oc.dict.values",
-    "oc.env",
-    "oc.select",
-    "hydra",
-    "now",
-    "python_version",
-];
 
 pub(super) fn interpolation_diagnostics(
     db: &dyn ty_python_semantic::Db,
@@ -50,7 +37,7 @@ pub(super) fn interpolation_diagnostics(
     found
 }
 
-/// The interpolations of `doc` that call a custom resolver, for a document that no launch loads.
+/// The interpolations of `doc` whose type hydrust does not know, for a document that no launch loads.
 pub(super) fn unsupported_resolvers(
     db: &dyn ty_python_semantic::Db,
     doc: Document,
@@ -112,9 +99,14 @@ fn check_node(
         ComposedKind::Scalar(scalar) => scalar,
         ComposedKind::Other => return,
     };
-    // The end of the last call of a custom resolver. The calls in its arguments get no hint.
-    let mut custom_end = 0;
-    for (index, interpolation) in interpolations(&scalar.text).iter().enumerate() {
+    let interpolations = interpolations(&scalar.text);
+    // With text around it, the value is a string.
+    let is_whole = interpolations
+        .first()
+        .is_some_and(|first| first.span == (0..scalar.text.len()));
+    // The end of the last call of a resolver. The calls in its arguments get no hint.
+    let mut resolver_end = 0;
+    for (index, interpolation) in interpolations.iter().enumerate() {
         let written = &scalar.text[interpolation.span.clone()];
         let (rule, mut message) = match &interpolation.kind {
             InterpolationKind::Key(names) => {
@@ -127,21 +119,28 @@ fn check_node(
                     NamedKey::AboveRoot => format!(
                         "Could not resolve '{written}': it goes above the root of the config"
                     ),
-                    NamedKey::Found(_) | NamedKey::Unknown => continue,
+                    // `missing-value` reports a `???` where a call uses it.
+                    NamedKey::Found(_)
+                    | NamedKey::BelowMissing(_)
+                    | NamedKey::Behind(_)
+                    | NamedKey::Unknown => continue,
                 };
                 (DiagnosticRule::UnresolvedInterpolation, message)
             }
             InterpolationKind::Resolver { name } => {
+                if interpolation.span.start < resolver_end {
+                    continue;
+                }
+                resolver_end = interpolation.span.end;
+                if !is_whole
+                    || resolver_type(written).is_some()
+                    || has_merge_hint(composition, path, &scalar.text)
+                {
+                    continue;
+                }
                 let name = &scalar.text[name.clone()];
-                if interpolation.span.start < custom_end || BUILT_IN_RESOLVERS.contains(&name) {
-                    continue;
-                }
-                custom_end = interpolation.span.end;
-                if has_merge_hint(composition, path, &scalar.text) {
-                    continue;
-                }
                 let message = format!(
-                    "'{written}' is not checked: hydrust cannot follow the custom resolver '{name}'"
+                    "'{written}' is not checked: hydrust does not know the type that the resolver '{name}' returns"
                 );
                 (DiagnosticRule::UnsupportedResolver, message)
             }

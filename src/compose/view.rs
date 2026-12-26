@@ -1,9 +1,12 @@
 //! Finds values in a composed config, as OmegaConf does: through interpolations.
 
+use std::collections::HashSet;
+
 use super::interpolation::Interpolation;
 use super::merge::HYDRA_KEY;
 use super::tree::{ComposedKind, ComposedNode};
 use super::unknown::Unknown;
+use crate::yaml::{InterpolationPath, TARGET_KEY, interpolations};
 
 /// A lookup that follows more interpolations than this is read as a cycle.
 const MAX_INTERPOLATIONS: usize = 50;
@@ -27,7 +30,22 @@ pub(crate) enum NamedKey {
     Absent(Vec<String>),
     /// The interpolation has more dots than there are containers above it.
     AboveRoot,
+    /// The value at this path is `???`, so nothing below it is known.
+    BelowMissing(Vec<String>),
+    /// Hydra cannot resolve the interpolation at this path, or hydrust does not follow it.
+    Behind(Vec<String>),
     Unknown,
+}
+
+/// A `???` that an interpolation leads to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NamedMissing {
+    /// The interpolation as it is written.
+    pub(crate) interpolation: String,
+    /// Where the `???` is in the value that the interpolation gives, such as `.x` or `[1]`.
+    pub(crate) below: String,
+    /// The path of the `???` in the config.
+    pub(crate) key: Vec<String>,
 }
 
 /// A config, and what is not known about it.
@@ -160,8 +178,7 @@ impl<'a> ConfigView<'a> {
                 Lookup::Absent if select(self.root, &child).is_none() => {
                     return self.absent(&container, child);
                 }
-                // The interpolation at `child` has its own problem.
-                _ => return NamedKey::Unknown,
+                _ => return NamedKey::Behind(child),
             };
         }
         let child = self.child(&container, last.as_ref());
@@ -177,8 +194,92 @@ impl<'a> ConfigView<'a> {
     fn absent(self, container: &[String], path: Vec<String>) -> NamedKey {
         // An override can supply a container that is `???`.
         match select(self.root, container) {
-            Some(node) if node.is_missing() => NamedKey::Unknown,
+            Some(node) if node.is_missing() => NamedKey::BelowMissing(container.to_vec()),
             _ => NamedKey::Absent(path),
+        }
+    }
+
+    /// The `???` values that OmegaConf reads to resolve `text`, the value at `path`.
+    pub(crate) fn missing_values(self, path: &[String], text: &str) -> Vec<NamedMissing> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for interpolation in interpolations(text) {
+            let Some(names) = interpolation.key_path() else {
+                continue;
+            };
+            let is_whole = interpolation.span == (0..text.len());
+            let mut missing = Vec::new();
+            self.missing_from(path, names, "", is_whole, &mut seen, &mut missing);
+            let written = &text[interpolation.span.clone()];
+            found.extend(missing.into_iter().map(|(below, key)| NamedMissing {
+                interpolation: written.to_string(),
+                below,
+                key,
+            }));
+        }
+        found
+    }
+
+    /// Add the `???` values that the interpolation `names`, in the value at `path`, leads to. With
+    /// `is_whole`, it gives the whole value, so a mapping or a list is read too.
+    fn missing_from<S>(
+        self,
+        path: &[String],
+        names: &InterpolationPath<S>,
+        below: &str,
+        is_whole: bool,
+        seen: &mut HashSet<Vec<String>>,
+        found: &mut Vec<(String, Vec<String>)>,
+    ) {
+        match self.named_key(path, names.dots, &names.key_names()) {
+            NamedKey::Found(key) => {
+                self.missing_at(key, below, is_whole && !names.is_dynamic, seen, found);
+            }
+            NamedKey::Behind(key) => self.missing_at(key, below, false, seen, found),
+            NamedKey::BelowMissing(key) => found.push((below.to_string(), key)),
+            NamedKey::Absent(_) | NamedKey::AboveRoot | NamedKey::Unknown => {}
+        }
+    }
+
+    fn missing_at(
+        self,
+        key: Vec<String>,
+        below: &str,
+        is_whole: bool,
+        seen: &mut HashSet<Vec<String>>,
+        found: &mut Vec<(String, Vec<String>)>,
+    ) {
+        if self.is_hidden(&key) || !seen.insert(key.clone()) {
+            return;
+        }
+        let Some(node) = select(self.root, &key) else {
+            return;
+        };
+        let child = |name: String| [key.as_slice(), &[name]].concat();
+        match &node.kind {
+            _ if node.is_missing() => found.push((below.to_string(), key)),
+            ComposedKind::Scalar(scalar) => {
+                for interpolation in interpolations(&scalar.text) {
+                    if let Some(names) = interpolation.key_path() {
+                        let is_whole = is_whole && interpolation.span == (0..scalar.text.len());
+                        self.missing_from(&key, names, below, is_whole, seen, found);
+                    }
+                }
+            }
+            // The rules check a `_target_` node on its own.
+            ComposedKind::Mapping(mapping) if is_whole && mapping.entry(TARGET_KEY).is_none() => {
+                for entry in &mapping.entries {
+                    let below = format!("{below}.{}", entry.key);
+                    self.missing_at(child(entry.key.clone()), &below, true, seen, found);
+                }
+            }
+            ComposedKind::Sequence(items) if is_whole => {
+                for index in 0..items.len() {
+                    let below = format!("{below}[{index}]");
+                    self.missing_at(child(index.to_string()), &below, true, seen, found);
+                }
+            }
+            _ => {}
         }
     }
 

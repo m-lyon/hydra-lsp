@@ -577,6 +577,7 @@ fn collect_missing_values(
             if scalar_of(node, scalars).is_some_and(|scalar| scalar.is_missing()) {
                 found.push(MissingValue {
                     path,
+                    named_by: None,
                     range: node_lsp_range(node, lines, enclosing_line),
                     suppressed: false,
                 });

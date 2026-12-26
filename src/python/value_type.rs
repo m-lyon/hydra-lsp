@@ -3,13 +3,14 @@
 use ty_module_resolver::ModuleName;
 use ty_python_semantic::ProgramEnvironment;
 use ty_python_semantic::embed::{
-    ArgValue, float_instance, instance_of, int_literal, module_member, str_instance, str_literal,
+    ArgValue, dict_of_str_unknown, float_instance, instance_of, int_literal, list_of_unknown,
+    module_member, str_instance, str_literal,
 };
-use ty_python_semantic::types::Type;
+use ty_python_semantic::types::{Type, UnionType};
 
 use super::environment::{PythonConfig, resolver_environment};
 use super::modules::module_name;
-use crate::compose::ClassRef;
+use crate::compose::{ClassRef, ResolverType, resolver_type};
 use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, is_interpolation};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
@@ -120,8 +121,32 @@ pub(super) fn argument_value<'db>(
                 .collect(),
         ),
         ConfigValue::Sequence(items) => ArgValue::List(items.iter().map(nested).collect()),
-        ConfigValue::Scalar(scalar) => ArgValue::Type(scalar_type(db, env, scalar.config_value())),
+        ConfigValue::Scalar(scalar) => ArgValue::Type(match resolver_type(&scalar.text) {
+            Some(resolved) => type_of_resolved(db, env, containers, resolved, convert),
+            None => scalar_type(db, env, scalar.config_value()),
+        }),
         ConfigValue::Other => ArgValue::Type(Type::unknown()),
+    }
+}
+
+fn type_of_resolved<'db>(
+    db: &'db dyn ty_python_semantic::Db,
+    env: &ProgramEnvironment<'db>,
+    containers: &ContainerTypes<'db>,
+    resolved: ResolverType,
+    convert: Option<ConvertMode>,
+) -> Type<'db> {
+    let text = str_instance(db, env);
+    match (resolved, convert) {
+        (ResolverType::Str, _) => text,
+        (ResolverType::OptionalStr, _) => {
+            UnionType::from_two_elements(db, env, text, Type::none(db, env))
+        }
+        (_, None) => Type::unknown(),
+        (ResolverType::List, Some(ConvertMode::None)) => containers.list_config,
+        (ResolverType::List, _) => list_of_unknown(db, env),
+        (ResolverType::Mapping, Some(ConvertMode::None)) => containers.dict_config,
+        (ResolverType::Mapping, _) => dict_of_str_unknown(db, env),
     }
 }
 
@@ -242,7 +267,11 @@ mod tests {
             (scalar("yes", ScalarStyle::DoubleQuoted), "Literal[\"yes\"]"),
             (scalar("017", ScalarStyle::SingleQuoted), "Literal[\"017\"]"),
             (plain("${model.width}"), "Unknown"),
-            (plain("${oc.env:HOME,${x}}"), "Unknown"),
+            (plain("${oc.env:HOME,${x}}"), "str"),
+            (plain("${oc.env:HOME,null}"), "str | None"),
+            (plain("${oc.dict.keys:x}"), "ListConfig"),
+            (plain("${oc.create:{a: 1}}"), "DictConfig"),
+            (plain("${gpus:}"), "Unknown"),
             (scalar("${x}", ScalarStyle::DoubleQuoted), "Unknown"),
             (plain("run_${x}"), "str"),
             (plain("${x}_${y}"), "str"),

@@ -6,6 +6,7 @@ mod defaults;
 mod interpolation;
 mod merge;
 mod order;
+mod resolver;
 pub(crate) mod schema;
 mod search_path;
 mod source;
@@ -22,6 +23,7 @@ pub use composition::{
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub(crate) use merge::HYDRA_KEY;
 pub(crate) use order::option_list;
+pub(crate) use resolver::{ResolverType, resolver_type};
 pub(crate) use schema::{Assignment, EnumClass, StructuredClass, TypeHint, ValueType};
 pub use schema::{ClassRef, PythonLocation};
 pub(crate) use search_path::searchpath_override;

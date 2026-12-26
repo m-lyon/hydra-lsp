@@ -94,6 +94,9 @@ pub struct Parameter {
 pub struct MissingValue {
     /// Where it sits in the value, such as `[1]` or `.k`. Empty for the value itself.
     pub path: String,
+    /// The interpolation that leads to it, and the key of the `???` in the composed config. `None`
+    /// for a `???` in the value itself.
+    pub named_by: Option<(String, String)>,
     pub range: Range,
     pub suppressed: bool,
 }

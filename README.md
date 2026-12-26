@@ -20,7 +20,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Basic `_target_` format validation
   - OmegaConf missing values (`???`)
   - Interpolations that name a missing key, when [runtime context](#runtime-context) is provided
-  - Custom resolvers, which `hydrust` cannot follow
+  - Values from a resolver such as `${gpus:}`, whose type `hydrust` does not know
 - Selecting a missing or invalid [Defaults List](https://hydra.cc/docs/tutorials/structured_config/defaults/) entry or override, when [runtime context](#runtime-context) is provided
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)

@@ -26,7 +26,7 @@ pub use defaults::{
 };
 pub use detect::{is_hydra_text, is_yaml_path};
 pub(crate) use interpolation::is_key_character;
-pub use interpolation::{InterpolationKind, interpolations};
+pub use interpolation::{InterpolationKind, InterpolationPath, interpolations};
 pub use keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, RECURSIVE_KEY,
     TARGET_KEY,
