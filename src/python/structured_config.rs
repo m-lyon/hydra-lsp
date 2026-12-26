@@ -87,6 +87,7 @@ fn read_class<'db>(
         sources: vec![source],
         class: None,
     };
+    let mut attributes = fields.clone();
     let mut ancestors = vec![class.clone()];
     let mut is_frozen = is_frozen_dataclass(definition);
     // The first base class wins, so its fields are added last.
@@ -107,6 +108,9 @@ fn read_class<'db>(
         for entry in base.node.entries() {
             fields.put(entry.clone());
         }
+        for entry in &base.attributes.entries {
+            attributes.put(entry.clone());
+        }
         ancestors.extend(base.ancestors.iter().cloned());
         is_frozen |= base.is_frozen;
     }
@@ -115,7 +119,7 @@ fn read_class<'db>(
             let Stmt::AnnAssign(field) = statement else {
                 continue;
             };
-            module.read_field(field, &mut fields);
+            module.read_field(field, &mut fields, &mut attributes);
         }
     }
     fields.class = Some(Arc::new(class));
@@ -126,6 +130,7 @@ fn read_class<'db>(
             range: module.range(definition.name.range()),
         },
         node: ComposedNode::untyped(source, ComposedKind::Mapping(fields)),
+        attributes,
         ancestors,
         is_frozen,
     }))
@@ -344,8 +349,16 @@ impl<'db> PythonModule<'db> {
         class_kind(self.db, self.python, key)
     }
 
-    /// Add the field that `statement` declares to `fields`.
-    fn read_field(&self, statement: &ast::StmtAnnAssign, fields: &mut ComposedMapping) {
+    /// Add the field that `statement` declares to `fields`, and its default to `attributes`.
+    ///
+    /// `dataclass` reads a default as an attribute of the class, so a field with no value has the
+    /// default of a base class. It removes the attribute of a field with a `default_factory`.
+    fn read_field(
+        &self,
+        statement: &ast::StmtAnnAssign,
+        fields: &mut ComposedMapping,
+        attributes: &mut ComposedMapping,
+    ) {
         let Expr::Name(name) = &*statement.target else {
             return;
         };
@@ -357,8 +370,16 @@ impl<'db> PythonModule<'db> {
         }
         let key_source = self.source(name.range());
         let missing = || ComposedNode::untyped(key_source, schema::string(MISSING));
+        let mut is_attribute = true;
         let value = match statement.value.as_deref() {
-            None => missing(),
+            None => {
+                is_attribute = false;
+                let inherited = attributes
+                    .entries
+                    .iter()
+                    .find(|entry| entry.key == *name.id);
+                inherited.map_or_else(missing, |entry| entry.value.clone())
+            }
             Some(Expr::Call(call)) if last_name(&call.func) == Some("field") => {
                 let argument = |name| {
                     let keyword = call.arguments.find_keyword(name);
@@ -370,13 +391,22 @@ impl<'db> PythonModule<'db> {
                 if let Some(default) = argument("default") {
                     self.value(default)
                 } else if let Some(factory) = argument("default_factory") {
+                    is_attribute = false;
                     self.produced(factory)
                 } else {
+                    is_attribute = false;
                     missing()
                 }
             }
             Some(value) => self.value(value),
         };
+        if is_attribute {
+            attributes.put(ComposedEntry {
+                key: name.id.to_string(),
+                key_source,
+                value: value.clone(),
+            });
+        }
         let hint = self.hint(&statement.annotation);
         fields.put(ComposedEntry {
             key: name.id.to_string(),

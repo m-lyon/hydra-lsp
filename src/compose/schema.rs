@@ -34,6 +34,8 @@ pub struct StructuredClass {
     pub location: PythonLocation,
     /// A mapping with the default of each field. A field with no default is `???`.
     pub node: ComposedNode,
+    /// The defaults that a subclass gets for a field that it declares again with no value.
+    pub attributes: ComposedMapping,
     /// The class itself and its base classes.
     pub ancestors: Vec<ClassRef>,
     /// Whether it is a `@dataclass(frozen=True)`. OmegaConf makes its configs read-only.
@@ -737,6 +739,51 @@ cs.store(name="plain", node={"a": 1, "b": {"c": [1, None]}, "color": Color.RED})
         let plain = "defaults:\n  - plain\n  - _self_\nb: {d: 1}\na: x\n";
         assert_eq!(composed_value(plain, &[], "a"), "\"x\"");
         assert_eq!(composed_value(plain, &[], "b"), "{\"c\":[1,null],\"d\":1}");
+    }
+
+    #[test]
+    fn a_field_declared_again_with_no_value_keeps_the_default_of_the_base_class() {
+        const INHERITED: &str = r#"from dataclasses import dataclass, field
+from typing import List
+from hydra.core.config_store import ConfigStore
+
+
+@dataclass
+class Base:
+    a: int = 1
+    b: int = field(default=2)
+    c: int = 3
+    d: List[int] = field(default_factory=lambda: [4])
+    e: int = 5
+
+
+@dataclass
+class Middle(Base):
+    c: int = field(default_factory=lambda: 6)
+    e: int = 7
+
+
+@dataclass(kw_only=True)
+class Main(Middle):
+    a: float
+    b: int
+    c: int
+    d: List[int]
+    e: int
+    f: int
+
+
+ConfigStore.instance().store(name="base", node=Main)
+"#;
+        let fixture = Fixture::new();
+        fixture.write("app.py", INHERITED);
+        fixture.write("conf/config.yaml", SELECTED);
+        let composition = composed(&fixture, "config", &[]);
+        let value = |key: &str| composition.get_path(&[key]).map(json).unwrap();
+        assert_eq!(
+            ["a", "b", "c", "d", "e", "f"].map(value),
+            ["1.0", "2", "3", "\"???\"", "7", "\"???\""]
+        );
     }
 
     /// Hydra rejects each change to a frozen dataclass, also to the same value.
