@@ -14,7 +14,7 @@ use super::expand::expand_wildcards;
 use super::glob::{
     has_wildcard, matches_absolute, matches_path, matching_ancestors, normalize, relative_from,
 };
-use super::inferred::{can_find_primary_of, is_loaded_by_stored};
+use super::inferred::{can_find_primary_of, is_loaded_by_stored, leaves_out};
 use super::launch::{root_directory, search_path_root, strip_extension};
 use super::overrides::{Override, expand_sweeps, is_group_key};
 use super::{CONFIG_EXTENSION, Context, ContextOrigin, FileContexts, FileStatus, WildcardOptions};
@@ -297,6 +297,9 @@ impl ProjectFile {
                 };
                 let expanded = launches.len() != 1 || launches[0].overrides != written;
                 for launch in launches {
+                    if expanded && leaves_out(db, python, &launch, path) {
+                        continue;
+                    }
                     if seen.insert(launch.clone()) {
                         contexts.push(launch);
                         origins.push(ContextOrigin {

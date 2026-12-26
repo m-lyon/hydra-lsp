@@ -23,7 +23,9 @@ use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
 use super::overrides::Override;
 use super::python_names::{OVERRIDES, PythonNames, argument, has_unpacking};
 use super::reach::{Reach, reach};
-use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, same_path};
+use crate::compose::{
+    ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, compose, same_path,
+};
 use crate::python::environment::PythonConfig;
 use crate::python::reachable::parsed_file_for_config;
 use crate::rules::DiagnosticRule;
@@ -182,6 +184,19 @@ pub(super) fn is_loaded_by_stored(
     context.primary_file(db, open, &search_path).is_none()
         && matches!(search_path.find_stored(primary), Some(Stored::Config(_)))
         && reach(db, python, open, context, path) == Reach::Reached
+        && !leaves_out(db, python, context, path)
+}
+
+/// Whether `context` is a valid launch that does not load the config file `path`. [`reach`] also
+/// follows a default that an override replaces.
+pub(super) fn leaves_out(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    context: &Context,
+    path: &SystemPath,
+) -> bool {
+    let composition = compose(db, python, context);
+    composition.is_composed() && composition.errors.is_empty() && !composition.loads(path)
 }
 
 /// The launches of every Python file of the workspace, by the file name of the primary

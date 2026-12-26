@@ -250,6 +250,44 @@ def main(cfg): ...
 }
 
 #[test]
+fn test_a_launch_does_not_apply_to_a_file_that_its_overrides_replace() {
+    let stored = "from hydra.core.config_store import ConfigStore\nConfigStore.instance().store('config', {'defaults': [{'db': 'mysql'}], 'db': {'a': 1, 'b': 2}})\n\ndef f(a, b): ...\ndef g(a, b, c): ...\n";
+    let main = format!(
+        "import hydra\n{stored}\n@hydra.main(config_path='conf', config_name='config', version_base=None)\ndef main(cfg): ...\n"
+    );
+    let found = |app: &str, project: &str| {
+        check(&[
+            ("app.py", app),
+            ("hydrust.toml", project),
+            ("conf/db/mysql.yaml", "_target_: app.f\n"),
+            ("conf/db/postgres.yaml", "_target_: app.g\n"),
+        ])
+    };
+    let has = |lines: &[String], file: &str, rule: &str| {
+        lines
+            .iter()
+            .any(|line| line.starts_with(file) && line.contains(rule))
+    };
+    for item in ["db=postgres", "db=mysql,postgres", "db=post*"] {
+        let project = format!("[[context]]\nmain = \"app:main\"\noverrides = [\"{item}\"]\n");
+        let lines = found(&main, &project);
+        assert_eq!(lines.len(), 1, "{item}: {lines:?}");
+        assert!(
+            has(&lines, "conf/db/postgres.yaml", "[missing-argument]"),
+            "{item}: {lines:?}"
+        );
+    }
+
+    // Hydra rejects the launch, so the file still shows the message.
+    let typo = "[[context]]\nmain = \"app:main\"\noverrides = [\"db=typo\"]\n";
+    let lines = found(&main, typo);
+    assert!(
+        has(&lines, "conf/db/mysql.yaml", "[invalid-runtime-context]"),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn test_a_dict_node_supplies_values() {
     let app = app(
         "cs.store(name=\"base_schema\", node={\"db\": {\"port\": 1, \"_target_\": \"app.Missing\"}})\n",
