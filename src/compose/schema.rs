@@ -63,7 +63,6 @@ pub enum ValueType {
     Dict(Arc<TypeHint>),
     Class(Arc<ClassRef>),
     Union(Arc<[ValueType]>),
-    /// An annotation that hydrust does not read.
     Unknown,
 }
 

@@ -24,8 +24,6 @@ use crate::yaml::{DEFAULTS_KEY, DefaultsList, HYDRA_KEYWORDS, TARGET_KEY};
 pub struct ComposedConfig {
     pub path: SystemPathBuf,
     pub document: ConfigDocument,
-    /// The config of `ConfigStore` with this path. If there is a file too, Hydra merges it onto
-    /// the stored config.
     pub stored: Option<Arc<StoredConfig>>,
     pub config_path: String,
     pub package: String,

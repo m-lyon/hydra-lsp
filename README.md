@@ -140,7 +140,7 @@ Either `--main` or `--compose` is required.
 # hydrust: run[--main my_app.cli:main -cp ../../benchmark -cn ../full/benchmark/sbc predictor=baseline]
 ```
 
-Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context. Each one must name the code that launches it, with `--main` or `--compose`. A relative `-cp` or `-cd` is resolved from the directory of the `yaml` file.
+Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context. A relative `-cp` or `-cd` is resolved from the directory of the `yaml` file.
 
 Hydra resolves a relative `hydra.searchpath` root, such as `file://extra`, from the current directory of the process. For a `run` directive, `hydrust` resolves it from the workspace root: `--workspace`, else the current directory, for `hydrust check`, and the workspace folder in the editor.
 
@@ -186,7 +186,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. `hydrust` also reads the configs that the launching code and its imports store in `ConfigStore`, and checks values against their dataclasses. Imports are followed through your own code and into the installed packages it imports, but not from one installed package into another. It does not read `hydra-zen` stores, or `store` calls on an object that a function returns (`get_store().store(...)`).
+In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. Imports are followed through your own code and into the installed packages it imports, **but not from one installed package into another**. It does not read `hydra-zen` stores, or `store` calls on an object that a function returns (`get_store().store(...)`).
 
 #### Fragments
 
