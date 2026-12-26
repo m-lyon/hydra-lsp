@@ -7,6 +7,7 @@ use tower_lsp::lsp_types::{
 use super::lookup::{definition, module_file};
 use crate::backend::HydraLspBackend;
 use crate::database::HydraDatabase;
+use crate::ide::composed_calls::default_files_without_launch;
 use crate::ide::goto_definition::{definition_location, definition_response};
 use crate::python::environment::PythonConfig;
 use crate::python::model::SourceRange;
@@ -16,21 +17,33 @@ impl HydraLspBackend {
         &self,
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
+        let uri = &params.text_document_position_params.text_document.uri;
+        let Some(doc) = self.document(uri) else {
+            return Ok(None);
+        };
         let places = self
             .composed_lookup(
                 &params.text_document_position_params,
                 |f| f.goto_definition,
                 "goto_definition",
                 None,
-                |db, python_config, content, position, launches| {
-                    if let Some(launches) = launches
-                        && let Some(defaults) = &content.defaults
-                    {
-                        let stored =
-                            launches.stored_definitions(db, python_config, defaults, position);
-                        if !stored.is_empty() {
-                            let places = stored.into_iter();
-                            let places = places.map(|place| (place.path, vec![place.range]));
+                move |db, python_config, content, position, launches| {
+                    if let Some(defaults) = &content.defaults {
+                        let places = match launches {
+                            Some(launches) => {
+                                launches.default_locations(db, python_config, defaults, position)
+                            }
+                            None => default_files_without_launch(
+                                db,
+                                python_config,
+                                doc,
+                                defaults,
+                                position,
+                            ),
+                        };
+                        if !places.is_empty() {
+                            let places = places.into_iter();
+                            let places = places.map(|(path, range)| (path, vec![range]));
                             return Ok(Some(places.collect()));
                         }
                     }
