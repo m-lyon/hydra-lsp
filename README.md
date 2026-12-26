@@ -11,7 +11,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Function signatures with parameter details
   - Class information and docstrings
   - Type annotations
-- ✅ **Go to Definition**: Jump from YAML `_target_` to Python source file
+- ✅ **Go to Definition**: Jump from YAML `_target_`, or a defaults-list entry that selects a `ConfigStore` config, to Python source file
 - ✅ **Diagnostics**: Parameter validation including:
   - Unknown parameters (unless `**kwargs` present)
   - Missing required parameters
@@ -91,6 +91,7 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 | `--hint <RULE>` | Report a rule as a hint; may be repeated or comma-separated |
 | `--ignore <RULE>` | Turn a rule off; may be repeated or comma-separated. `--disable-rule` is an alias |
 | `--no-expand` | Check a file such as the primary config once, without the wildcard overrides of the project file, instead of once for each config that they match. |
+| `--no-config-store` | Do not read the configs that Python code stores in `ConfigStore`. This makes the check faster for a project that does not use it, most of all on a slow file system. |
 | `--default-convert <MODE>` | `_convert_` for nodes that set none: none (default), partial, all, object |
 | `--default-recursive <BOOL>` | `_recursive_` for nodes that set none (default: true) |
 
@@ -113,13 +114,13 @@ There are four ways to provide runtime contexts to `hydrust`:
 
 ```bash
 # Check the primary config of a launch
-hydrust check call -cp conf -cn config
+hydrust check call --main my_app.cli:main
 
 # The same launch, with an extra config directory and overrides
-hydrust check call -cp pkg://my_app.conf -cn config -cd configs +experiment=baseline
+hydrust check call --main my_app.cli:main -cd configs +experiment=baseline
 
-# Read the config path and name from @hydra.main
-hydrust check call --main my_app.cli:main
+# A launch with another config path and name
+hydrust check call --main my_app.cli:main -cp pkg://my_app.conf -cn train
 ```
 
 | Option | Description |
@@ -128,12 +129,15 @@ hydrust check call --main my_app.cli:main
 | `-cn, --config-name <NAME>` | Overrides the `config_name` of `@hydra.main`: the primary config |
 | `-cd, --config-dir <DIR>` | Adds an additional config directory to the config search path. A relative directory is resolved from the current directory |
 | `--main <MODULE:FUNCTION>` | Read the config path and name from the `@hydra.main` decorator of this function. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra |
+| `--compose <MODULE[:FUNCTION]>` | Read the config path and name from the `compose` call in this function, or from the one outside a function |
+
+Either `--main` or `--compose` is required.
 
 **A `run` directive** in the header comments of a `yaml` file.
 
 ```yaml
-# hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc]
-# hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc predictor=baseline]
+# hydrust: run[--main my_app.cli:main -cp ../../benchmark -cn ../full/benchmark/sbc]
+# hydrust: run[--main my_app.cli:main -cp ../../benchmark -cn ../full/benchmark/sbc predictor=baseline]
 ```
 
 Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context. A relative `-cp` or `-cd` is resolved from the directory of the `yaml` file.
@@ -155,6 +159,7 @@ overrides = ["+experiment=*"]
 
 # You can provide multiple primary configs in one project.
 [[tool.hydrust.context]]
+main = "my_app.cli:benchmark"
 config-path = "pkg://my_app.conf.benchmark"
 config-name = ["*", "../full/benchmark/*"]
 overrides = [[], ["predictor=baseline"]]
@@ -163,13 +168,14 @@ overrides = [[], ["predictor=baseline"]]
 | Key | Meaning |
 | --- | ------- |
 | `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals, or module-level constants that hold one. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra. |
+| `compose` | `module:function`, or `module` for a call outside a function. The `compose` call there gives `config-path` and `config-name`. |
 | `config-path` | Overrides the `config_path` of `main` (`-cp`): the directory or `pkg://` package of the primary config. A relative directory is resolved from the directory of the project file. |
 | `config-name` | Overrides the `config_name` of `main` (`-cn`): the primary config. Can be one name or a list. A name can be a glob and can contain `..`. |
 | `config-dir` | Adds an additional config directory to the config search path (`-cd`). A relative directory is resolved from the directory of the project file. It can be a glob; `**` matches any number of directories. |
 | `overrides` | The overrides of the launch. A comma separated list, such as `db=mysql,postgres`, provides one runtime context per element. A wildcard option, such as `+experiment=*`, gives each config file of the group its own runtime context. |
 | `exclude` | Files and directories the block does not apply to. One glob or a list, resolved from the directory of the project file; `**` matches any number of directories. A glob that matches a directory excludes every file under it. |
 
-Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
+Each block defines its own runtime contexts, and must have either `main` or `compose`. A file that several blocks match is checked in the contexts of all of them.
 
 **Python code** that launches Hydra. `hydrust` finds the `@hydra.main`, `initialize`, `initialize_config_module`, `initialize_config_dir` and `compose` calls in the Python files of the workspace, so no declaration is needed.
 
@@ -180,7 +186,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. `hydrust` does not read `ConfigStore`: a defaults-list entry that selects a config from it is an `unresolved-default` error.
+In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. Imports are followed through your own code and into the installed packages it imports, **but not from one installed package into another**. It does not read `hydra-zen` stores, or `store` calls on an object that a function returns (`get_store().store(...)`).
 
 #### Fragments
 

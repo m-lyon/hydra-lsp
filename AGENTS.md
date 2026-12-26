@@ -17,6 +17,7 @@ Use comments sparingly. Add one only when the code cannot explain itself, such a
 - Do not add a doc comment that only repeats the name of a function, field or enum variant.
 - Keep a module doc comment to one line.
 - Do not describe cost, caching or other internals in a comment unless the code depends on them.
+- Put a unit test in the file that it tests. Do not add a file to `src/` that holds only tests.
 - Let a test name say the behaviour under test. Add a comment to a test only for a non-obvious setup.
 
 ## Adding a feature

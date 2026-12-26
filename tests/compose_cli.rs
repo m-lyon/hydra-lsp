@@ -45,15 +45,19 @@ fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
     run_in(dir, &["check"], args)
 }
 
-/// `hydrust check call -cp conf -cn config`, with `overrides`.
+/// `hydrust check call --main launch:main -cp conf -cn config`, with `overrides`.
 fn call_in(dir: &Path, overrides: &[&str]) -> CheckOutput {
-    let args: Vec<&str> = ["-cp", "conf", "-cn", "config"]
+    let args: Vec<&str> = ["--main", "launch:main", "-cp", "conf", "-cn", "config"]
         .iter()
         .chain(overrides)
         .copied()
         .collect();
     run_in(dir, &["check", "call"], &args)
 }
+
+/// Code that launches a config. hydrust does not read its `version_base`.
+const LAUNCHER: &str =
+    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
 
 fn write(dir: &Path, path: &str, contents: &str) {
     let path = dir.join(path);
@@ -73,6 +77,7 @@ const PRIMARY: &str = "defaults:\n  - db: mysql\nname: app\n";
 /// A config root `conf` with a primary config, the group `db` and the group `experiment`.
 fn workspace() -> TempDir {
     let dir = TempDir::new().unwrap();
+    write(dir.path(), "launch.py", LAUNCHER);
     write(dir.path(), "conf/config.yaml", PRIMARY);
     write(dir.path(), "conf/db/mysql.yaml", "port: 3306\n");
     write(dir.path(), "conf/db/postgres.yaml", "port: 5432\n");
@@ -261,7 +266,7 @@ fn test_check_call_gives_no_override_error_where_config_store_can_make_the_launc
     assert_eq!(
         result.lines(),
         [
-            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         ]
     );
 }
@@ -350,7 +355,7 @@ fn test_a_sweep_function_is_reported_once_and_the_file_is_still_checked() {
         result.lines(),
         [
             "conf/config.yaml:1:1: info: [unsupported-override] The override `db.port=range(1,5)` calls the sweep function `range()`, which hydrust does not read: this runtime context is not composed",
-            "conf/config.yaml:2:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
+            "conf/config.yaml:2:9: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error",
             "conf/config.yaml:4:13: error: [unresolved-import] Could not resolve module: 'missing_package'",
         ]
     );
@@ -374,7 +379,7 @@ fn test_a_run_directive_gets_the_errors_of_its_launch() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config experiment=baseline]\n# hydrust: run[-cp . -cn config +db=postgres]\n# hydrust: run[-cp . -cn config db=oracle]\n# hydrust: run[-cp . -cn config +experiment=baseline]\n# hydrust: run[-cp . -cn config db=glob(*)]\ndefaults:\n  - db: mysql\nname: app\n",
+        "# hydrust: run[--main launch:main -cp . -cn config experiment=baseline]\n# hydrust: run[--main launch:main -cp . -cn config +db=postgres]\n# hydrust: run[--main launch:main -cp . -cn config db=oracle]\n# hydrust: run[--main launch:main -cp . -cn config +experiment=baseline]\n# hydrust: run[--main launch:main -cp . -cn config db=glob(*)]\ndefaults:\n  - db: mysql\nname: app\n",
     );
 
     let result = check_in(dir.path(), &["conf/config.yaml"]);
@@ -398,7 +403,7 @@ fn test_a_defaults_list_entry_gets_the_error_it_causes() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\n# hydrust: run[-cp . -cn config name=other]\ndefaults:\n  - db: mysql\n  - db: postgres\n  - cache: ???\n  - override experiment: baseline\nname: app\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\n# hydrust: run[--main launch:main -cp . -cn config name=other]\ndefaults:\n  - db: mysql\n  - db: postgres\n  - cache: ???\n  - override experiment: baseline\nname: app\n",
     );
     write(dir.path(), "conf/cache/redis.yaml", "ttl: 60\n");
 
@@ -417,7 +422,7 @@ fn test_a_defaults_list_entry_gets_the_error_it_causes() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - db: postgres  # hydrust: ignore[invalid-runtime-context]\n  - cache: ???\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - db: postgres  # hydrust: ignore[invalid-runtime-context]\n  - cache: ???\n",
     );
     let inline = check_in(dir.path(), &["conf/config.yaml"]);
     assert_eq!(
@@ -430,7 +435,7 @@ fn test_a_defaults_list_entry_gets_the_error_it_causes() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config], ignore[invalid-runtime-context]\ndefaults:\n  - db: mysql\n  - db: postgres\n",
+        "# hydrust: run[--main launch:main -cp . -cn config], ignore[invalid-runtime-context]\ndefaults:\n  - db: mysql\n  - db: postgres\n",
     );
     let header = check_in(dir.path(), &["conf/config.yaml"]);
     assert_eq!(header.code, 0, "got: {}", header.stderr);
@@ -445,13 +450,13 @@ fn test_an_entry_of_a_fragment_is_reported_in_the_fragment() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - experiment: nested\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - experiment: nested\n",
     );
     // With no `# @package _global_`, the entry overrides `db` at the package of this file.
     write(
         dir.path(),
         "conf/experiment/nested.yaml",
-        "# hydrust: run[-cp .. -cn config]\ndefaults:\n  - override /db: postgres\n",
+        "# hydrust: run[--main launch:main -cp .. -cn config]\ndefaults:\n  - override /db: postgres\n",
     );
 
     let result = check_in(dir.path(), &["conf"]);
@@ -474,7 +479,7 @@ fn test_a_project_context_reports_at_the_start_of_the_file() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[\"+experiment=*\"], [\"db=oracle\"]]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[\"+experiment=*\"], [\"db=oracle\"]]\n",
     );
 
     let result = check_in(dir.path(), &["conf/config.yaml"]);
@@ -509,7 +514,7 @@ fn test_a_file_with_no_context_gets_no_launch_diagnostics() {
     );
 }
 
-const EXPERIMENTS: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n";
+const EXPERIMENTS: &str = "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n";
 
 /// The primary config is checked once for each file of `experiment/`. A diagnostic that
 /// every launch has is reported once.
@@ -535,7 +540,7 @@ fn test_a_wildcard_option_checks_the_primary_config_for_each_file_of_the_group()
         result.lines(),
         [
             "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `+experiment=*`: The defaults list selects the config group `experiment` more than once. To change its option, use `experiment=*`",
-            "conf/config.yaml:3:16: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
+            "conf/config.yaml:3:16: error: [unresolved-default] Could not find the config `db/oracle`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error",
         ]
     );
 }
@@ -546,7 +551,7 @@ fn test_no_expand_checks_the_primary_config_without_the_override() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
     );
     let no_seed = |path: &str| {
         format!(
@@ -599,7 +604,7 @@ fn test_a_sweep_function_beside_a_wildcard_option_is_reported_once() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"db.port=range(1,3)\"]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"db.port=range(1,3)\"]\n",
     );
     write(
         dir.path(),
@@ -642,12 +647,13 @@ const MODEL_SOURCE: &str =
 /// primary config and `name` from the option of `db`.
 fn model_workspace() -> TempDir {
     let dir = TempDir::new().unwrap();
+    write(dir.path(), "launch.py", LAUNCHER);
     write(dir.path(), "my_app/__init__.py", "");
     write(dir.path(), "my_app/models.py", MODEL_SOURCE);
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
     );
     write(
         dir.path(),
@@ -709,7 +715,7 @@ fn test_a_missing_value_in_a_fragment_is_reported_only_in_a_launch_that_loads_it
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
     );
     assert_eq!(check_in(dir.path(), &[path]).lines(), Vec::<&str>::new());
     assert_eq!(check_in(dir.path(), &["conf"]).lines(), [missing(5)]);
@@ -725,7 +731,7 @@ fn test_a_file_that_no_block_makes_runnable_is_a_fragment() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
     );
     write(dir.path(), "conf/optim/adam.yaml", FRAGMENT_MODEL);
 
@@ -741,7 +747,7 @@ fn test_a_marked_fragment_is_checked_in_the_launch_that_loads_it() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  name: main\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  name: main\n",
     );
     let fragment = "# @package _global_\n# hydrust: fragment\ndefaults:\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n";
     write(dir.path(), "conf/db/mysql.yaml", fragment);
@@ -750,7 +756,7 @@ fn test_a_marked_fragment_is_checked_in_the_launch_that_loads_it() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\n",
     );
     let incomplete = check_in(dir.path(), &["conf"]);
     let alone = check_in(dir.path(), &["conf/db/mysql.yaml"]);
@@ -779,37 +785,37 @@ fn test_a_fragment_that_the_project_file_names_gets_a_warning() {
     );
     for (keys, content, expected) in [
         (
-            "config-path = \"conf/db\"\nconfig-name = \"base\"",
+            "main = \"launch:main\"\nconfig-path = \"conf/db\"\nconfig-name = \"base\"",
             mark,
             vec![warning],
         ),
         (
-            "config-path = \"conf\"\nconfig-name = [\"*\", \"db/base\"]",
+            "main = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = [\"*\", \"db/base\"]",
             mark,
             vec![warning],
         ),
         (
-            "config-path = \"conf/db\"\nconfig-name = \"base\"",
+            "main = \"launch:main\"\nconfig-path = \"conf/db\"\nconfig-name = \"base\"",
             ignored,
             vec![],
         ),
         (
-            "config-path = \"conf/db\"\nconfig-name = \"*\"",
+            "main = \"launch:main\"\nconfig-path = \"conf/db\"\nconfig-name = \"*\"",
             mark,
             vec![],
         ),
         (
-            "config-path = \"conf/db\"\nconfig-name = \"b*\"",
+            "main = \"launch:main\"\nconfig-path = \"conf/db\"\nconfig-name = \"b*\"",
             mark,
             vec![],
         ),
         (
-            "config-path = \"conf/db\"\nconfig-name = \"mysql\"",
+            "main = \"launch:main\"\nconfig-path = \"conf/db\"\nconfig-name = \"mysql\"",
             mark,
             vec![],
         ),
         (
-            "config-path = \"conf/db\"\nconfig-name = \"base\"\nexclude = \"conf/db/base.yaml\"",
+            "main = \"launch:main\"\nconfig-path = \"conf/db\"\nconfig-name = \"base\"\nexclude = \"conf/db/base.yaml\"",
             mark,
             vec![],
         ),
@@ -835,7 +841,7 @@ fn test_run_and_fragment_in_one_file_conflict() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\n# hydrust: fragment\na: 1\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\n# hydrust: fragment\na: 1\n",
     );
 
     let result = check_in(dir.path(), &["conf/config.yaml"]);
@@ -903,7 +909,7 @@ fn test_a_problem_of_one_launch_names_the_launch() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config], run[-cp . -cn config db=postgres]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
+        "# hydrust: run[--main launch:main -cp . -cn config], run[--main launch:main -cp . -cn config db=postgres]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
     );
 
     let result = check_in(dir.path(), &["conf/config.yaml"]);
@@ -925,7 +931,7 @@ fn test_a_problem_that_one_launch_gives_twice_names_the_launch() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config], run[-cp . -cn config +gen.name=a +disc.name=b]\ndefaults:\n  - optim@gen: adam\n  - optim@disc: adam\n",
+        "# hydrust: run[--main launch:main -cp . -cn config], run[--main launch:main -cp . -cn config +gen.name=a +disc.name=b]\ndefaults:\n  - optim@gen: adam\n  - optim@disc: adam\n",
     );
     write(
         dir.path(),
@@ -996,7 +1002,7 @@ fn test_a_replaced_target_is_not_checked_alone() {
             dir.path(),
             "conf/config.yaml",
             &format!(
-                "# hydrust: run[-cp . -cn config{run}]\ndefaults:\n  - model: base\n  - _self_\n{rest}"
+                "# hydrust: run[--main launch:main -cp . -cn config{run}]\ndefaults:\n  - model: base\n  - _self_\n{rest}"
             ),
         );
     };
@@ -1042,7 +1048,7 @@ fn test_an_unresolved_target_is_reported_where_it_is_written() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config], run[-cp . -cn config +seed=1]\ndefaults:\n  - model: resnet\n",
+        "# hydrust: run[--main launch:main -cp . -cn config], run[--main launch:main -cp . -cn config +seed=1]\ndefaults:\n  - model: resnet\n",
     );
     let resnet = |target: &str| {
         write(
@@ -1122,6 +1128,7 @@ fn test_a_loaded_config_that_does_not_parse_is_reported() {
 /// A primary config whose `val` is `value`, with a mapping that merges onto it.
 fn data_workspace(value: &str) -> TempDir {
     let dir = TempDir::new().unwrap();
+    write(dir.path(), "launch.py", LAUNCHER);
     write(
         dir.path(),
         "app/__init__.py",
@@ -1131,7 +1138,7 @@ fn data_workspace(value: &str) -> TempDir {
         dir.path(),
         "conf/config.yaml",
         &format!(
-            "# hydrust: run[-cp . -cn config]\ndefaults:\n  - _self_\n  - model: base\n  - exp: fast\ntrain:\n  _target_: app.Data\n  root: /d\n  batch: 8\nval: {value}\nmodel:\n  batch: 8\n"
+            "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - _self_\n  - model: base\n  - exp: fast\ntrain:\n  _target_: app.Data\n  root: /d\n  batch: 8\nval: {value}\nmodel:\n  batch: 8\n"
         ),
     );
     write(
@@ -1209,7 +1216,7 @@ fn test_a_node_above_an_unknown_value_is_still_checked() {
             dir.path(),
             "conf/config.yaml",
             &format!(
-                "# hydrust: run[-cp . -cn config]\ndefaults: [_self_, {{exp: fast}}]\ntrain:\n  _target_: app.Data\n  root: /d\n{batch}"
+                "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults: [_self_, {{exp: fast}}]\ntrain:\n  _target_: app.Data\n  root: /d\n{batch}"
             ),
         );
     };
@@ -1242,12 +1249,13 @@ fn test_a_node_above_an_unknown_value_is_still_checked() {
 #[test]
 fn test_hydra_keys_can_be_interpolations() {
     let dir = TempDir::new().unwrap();
+    write(dir.path(), "launch.py", LAUNCHER);
     write(
         dir.path(),
         "app/__init__.py",
         "class Data:\n    def __init__(self, root, batch: int, *, seed: int): ...\n",
     );
-    for header in ["", "# hydrust: run[-cp . -cn config]\n"] {
+    for header in ["", "# hydrust: run[--main launch:main -cp . -cn config]\n"] {
         let check = |node: &str| {
             let config = format!("{header}a: [/d, 8]\nm:\n  _target_: app.Data\n{node}");
             write(dir.path(), "conf/config.yaml", &config);
@@ -1325,7 +1333,7 @@ fn test_a_hint_of_several_launches_is_reported_once() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[], [\"train.batch=9\"]]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[], [\"train.batch=9\"]]\n",
     );
     assert_eq!(check_in(dir.path(), &["conf"]).lines(), [VAL_NOT_CHECKED]);
 }
@@ -1336,12 +1344,12 @@ fn test_a_launch_that_config_store_can_change_keeps_the_check_of_each_file() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - base_schema\n  - model: base\n",
+        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - base_schema\n  - model: base\n",
     );
     assert_eq!(
         check_in(dir.path(), &["conf"]).lines(),
         [
-            "conf/config.yaml:3:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
+            "conf/config.yaml:3:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error",
             "conf/model/base.yaml:1:11: error: [missing-argument] Missing required parameter 'batch' for 'Data.__init__'",
         ]
     );

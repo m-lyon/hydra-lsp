@@ -98,6 +98,7 @@ mod tests {
             &db,
             system_path(&examples_dir),
             interpreter.map(SystemPathBuf::from),
+            true,
         );
         resolve_module_by_name(&db, module, resolver_environment(&db, config))
     }

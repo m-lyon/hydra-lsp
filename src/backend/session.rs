@@ -96,14 +96,31 @@ impl HydraLspBackend {
         };
         let workspace_root = SystemPathBuf::from(workspace_root);
         let mut db = HydraDatabase::new(&workspace_root);
-        let python_config =
-            PythonConfig::frozen(&db, workspace_root, interpreter.map(SystemPathBuf::from));
+        let python_config = PythonConfig::with_config_store(
+            &db,
+            workspace_root,
+            interpreter.map(SystemPathBuf::from),
+            self.settings.read().features.config_store,
+        );
         db.set_python_config(python_config);
+        if self.shows_diagnostics_twice() {
+            python_config.set_is_searching_packages(&mut db).to(true);
+        }
         *self.session.write() = Some(Session {
             db: parking_lot::Mutex::new(db),
             python_config,
         });
         Ok(())
+    }
+
+    /// Whether diagnostics are shown before the search of the installed packages ends, and again
+    /// after it. A pull client that cannot be told to pull again gets them once, after it.
+    fn shows_diagnostics_twice(&self) -> bool {
+        let features = self.settings.read().features;
+        let negotiated = self.negotiated();
+        features.diagnostics
+            && features.config_store
+            && (!negotiated.pull_diagnostics || negotiated.diagnostic_refresh)
     }
 
     /// Take a cheap snapshot of the analysis state for use on a worker thread.

@@ -1,9 +1,12 @@
 //! Resolving the entries of a defaults list to config files on a search path.
 
+use std::sync::Arc;
+
 use tower_lsp::lsp_types::Range;
 
 use super::search_path::{ConfigFile, ResolvedSearchPath};
 use super::source::OpenDocuments;
+use crate::context::config_store::{Stored, StoredConfig};
 use crate::yaml::{DefaultKind, DefaultsEntry, MISSING, RangedText, normalize_config_path};
 
 /// The group of Hydra's own configs. It comes from `pkg://hydra.conf`, plugins and
@@ -26,6 +29,10 @@ pub struct ResolvedDefault {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
     Found(ConfigFile),
+    /// No root has the file, and `ConfigStore` has the config.
+    Stored(Arc<StoredConfig>),
+    /// `ConfigStore` can have the config. The configs are those that hydrust can read.
+    MaybeStored(Vec<Arc<StoredConfig>>),
     /// A root has a directory for the group, and no root has the file.
     MissingOption,
     /// No root has a directory for the group, or the config is at the root.
@@ -84,6 +91,11 @@ pub fn resolve_default(
                 Resolution::Opaque
             } else if let Some(file) = search_path.find_config(db, open, &config_path) {
                 Resolution::Found(file)
+            } else if let Some(stored) = search_path.find_stored(&config_path) {
+                match stored {
+                    Stored::Config(config) => Resolution::Stored(config),
+                    stored => Resolution::MaybeStored(stored.into_configs()),
+                }
             } else if !group_path.is_empty() && search_path.has_group(db, &group_path) {
                 Resolution::MissingOption
             } else {

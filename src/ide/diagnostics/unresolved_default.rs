@@ -19,6 +19,8 @@ pub struct UnresolvedDefault {
     pub group_exists: bool,
     /// Why the config is not found.
     pub hint: Option<&'static str>,
+    /// Whether `ConfigStore` support is off.
+    pub is_store_off: bool,
 }
 
 impl UnresolvedDefault {
@@ -32,6 +34,7 @@ impl UnresolvedDefault {
             group_path,
             group_exists,
             hint,
+            is_store_off,
             ..
         } = self;
         let reason = if *group_exists {
@@ -39,9 +42,11 @@ impl UnresolvedDefault {
         } else {
             "it is not in the config search path".to_string()
         };
-        let hint = hint.unwrap_or(
-            "If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
-        );
+        let hint = hint.unwrap_or(if *is_store_off {
+            "`ConfigStore` support is off, so hydrust does not look for it in Python code"
+        } else {
+            "If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
+        });
         format!("Could not find the config `{config_path}`: {reason}. {hint}")
     }
 }
@@ -75,6 +80,7 @@ pub fn unresolved_defaults(
             )
         })
         .map(|resolved| UnresolvedDefault {
+            is_store_off: search_path.store().is_off(),
             group_exists: resolved.resolution == Resolution::MissingOption,
             hint: search_path.version_base().yml_hint(&resolved.config_path),
             range: resolved.range,
@@ -158,11 +164,11 @@ mod tests {
             unresolved_defaults(&db, &search_path, &NoOpenDocuments, "", &defaults(content));
         assert_eq!(
             found[0].message(),
-            "Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+            "Could not find the config `db/oracle`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
         assert_eq!(
             found[3].message(),
-            "Could not find the config `missing_base`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+            "Could not find the config `missing_base`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
         let rule = crate::rules::DiagnosticRule::UnresolvedDefault;
         assert_eq!(UnresolvedDefault::CODE, rule.as_code());
@@ -205,7 +211,7 @@ mod tests {
         );
         assert_eq!(
             found[1].message(),
-            "Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+            "Could not find the config `db/sqlite`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
     }
 

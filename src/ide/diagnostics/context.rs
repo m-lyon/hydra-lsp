@@ -12,7 +12,8 @@ use super::launch::{LaunchCheck, check_launch, label_disagreements, rule_of};
 use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::{Composition, OpenDocuments, OpenSet, compose, path_key, same_path};
 use crate::context::{
-    Context, ContextOrigin, FileContexts, ProjectFile, WildcardOptions, file_contexts,
+    Context, ContextOrigin, FileContexts, ProjectFile, WildcardOptions, can_find_primary,
+    file_contexts,
 };
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
@@ -137,6 +138,9 @@ pub struct DocumentLaunches {
     pub loaded: bool,
     /// Whether Hydra rejects a known launch that loads the document.
     pub rejected: bool,
+    /// Whether the search of the installed packages can find a launch that loads the document, or
+    /// a config that replaces its values.
+    pub can_change: bool,
 }
 
 /// The launches that the open documents and the project file give.
@@ -279,6 +283,31 @@ impl OpenLaunches<'_> {
         dependents
     }
 
+    /// Whether the search of the installed packages can find a launch: one whose primary config is
+    /// stored, or one of a `run` directive that hydrust cannot check before.
+    fn can_find_launch(&self, db: &dyn ty_python_semantic::Db, python: PythonConfig) -> bool {
+        python.is_searching_packages(db)
+            && (can_find_primary(db, python, self.open)
+                || self.open.documents().any(|doc| {
+                    self.contexts(db, python, doc)
+                        .is_some_and(|contexts| contexts.can_change)
+                }))
+    }
+
+    /// Whether the search of the installed packages can change the diagnostics of an open document.
+    pub fn can_change(&self, db: &dyn ty_python_semantic::Db, python: PythonConfig) -> bool {
+        python.is_searching_packages(db)
+            && (self.can_find_launch(db, python)
+                || self.open.documents().any(|doc| {
+                    self.contexts(db, python, doc).is_some_and(|found| {
+                        found
+                            .contexts
+                            .iter()
+                            .any(|context| context.can_change(db, python))
+                    })
+                }))
+    }
+
     fn runnable_contexts(
         &self,
         db: &dyn ty_python_semantic::Db,
@@ -358,6 +387,10 @@ impl EditorLaunches<'_> {
         };
         let own = contexts.filter(|contexts| contexts.is_runnable());
         let launches = self.known.launches(db, python, doc, own);
+        found.can_change = self.known.can_find_launch(db, python)
+            || launches
+                .iter()
+                .any(|(context, _)| compose(db, python, context).waits_for_packages());
         let (mut checks, declared): (Vec<LaunchCheck>, Vec<Range>) = launches
             .iter()
             .filter(|(context, _)| own.is_some() || compose(db, python, context).loads(path))

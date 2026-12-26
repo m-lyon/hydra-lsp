@@ -16,6 +16,8 @@ use crate::yaml::document::{Document, ParsedYaml, parsed_yaml, parsed_yaml_file}
 pub enum ConfigDocument {
     Open(Document),
     Disk(File),
+    /// The Python file of a config that only `ConfigStore` holds.
+    Python(File),
 }
 
 impl ConfigDocument {
@@ -23,6 +25,7 @@ impl ConfigDocument {
         match self {
             Self::Open(doc) => parsed_yaml(db, doc),
             Self::Disk(file) => parsed_yaml_file(db, file),
+            Self::Python(_) => ParsedYaml::empty(),
         }
     }
 
@@ -31,7 +34,7 @@ impl ConfigDocument {
         let nth = |text: &str| text.lines().nth(line as usize).map(str::to_string);
         match self {
             Self::Open(doc) => nth(doc.text(db)),
-            Self::Disk(file) => nth(source_text(db, file).as_str()),
+            Self::Disk(file) | Self::Python(file) => nth(source_text(db, file).as_str()),
         }
     }
 }

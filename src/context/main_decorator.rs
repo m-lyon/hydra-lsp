@@ -14,14 +14,15 @@ use crate::python::modules::module_file_for_config;
 use crate::python::reachable::parsed_file_for_config;
 
 const MAIN: &str = "main";
-const CONFIG_PATH: &str = "config_path";
-const CONFIG_NAME: &str = "config_name";
+pub(super) const CONFIG_PATH: &str = "config_path";
+pub(super) const CONFIG_NAME: &str = "config_name";
 
 /// What the `@hydra.main` decorator of a function declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HydraMain {
     /// The Python file that holds the function.
     pub file: SystemPathBuf,
+    pub function: String,
     /// As written: a directory relative to `file`, or a `pkg://` package. `None` when the
     /// decorator gives none.
     pub config_path: Option<String>,
@@ -30,6 +31,8 @@ pub struct HydraMain {
     pub config_name: Option<String>,
     /// Unknown when the argument is not a literal.
     pub version_base: VersionBase,
+    /// The arguments that are not a string literal, a constant or `None`.
+    pub unread: Vec<&'static str>,
 }
 
 impl HydraMain {
@@ -94,38 +97,6 @@ impl fmt::Display for HydraMainError {
     }
 }
 
-/// The `main` key of a project-file block.
-#[salsa::interned]
-struct MainKey {
-    text: String,
-}
-
-/// [`hydra_main`] for the `main` key of a project-file block. A failure is logged here,
-/// in a salsa query, so it is logged once and not on each diagnostics run. It is logged
-/// again after the Python file changes.
-pub(super) fn project_main(
-    db: &dyn ty_python_semantic::Db,
-    python: PythonConfig,
-    main: &str,
-) -> Option<HydraMain> {
-    project_main_query(db, python, MainKey::new(db, main.to_string()))
-}
-
-#[salsa::tracked(returns(clone))]
-fn project_main_query<'db>(
-    db: &'db dyn ty_python_semantic::Db,
-    python: PythonConfig,
-    main: MainKey<'db>,
-) -> Option<HydraMain> {
-    match hydra_main(db, python, main.text(db)) {
-        Ok(main) => Some(main),
-        Err(error) => {
-            tracing::warn!("Ignoring a context of the project file: main: {error}");
-            None
-        }
-    }
-}
-
 /// Read the `@hydra.main` decorator of `main`, written as `module:function`.
 pub fn hydra_main(
     db: &dyn ty_python_semantic::Db,
@@ -164,10 +135,7 @@ pub fn hydra_main(
             module: module.to_string(),
             function: function.to_string(),
         })?;
-    read_decorator(&names, &path, decorator).map_err(|argument| HydraMainError::NotLiteral {
-        function: function.to_string(),
-        argument,
-    })
+    Ok(read_decorator(&names, &path, function, decorator))
 }
 
 pub(super) fn is_hydra_main<'a>(names: &PythonNames<'a>, decorator: &'a Decorator) -> bool {
@@ -178,40 +146,43 @@ pub(super) fn is_hydra_main<'a>(names: &PythonNames<'a>, decorator: &'a Decorato
     names.hydra_attribute(callee) == Some(MAIN)
 }
 
-/// Read `decorator`, a `@hydra.main` in the Python file `path`. `Err` is the name of an
-/// argument that is not a literal.
+/// Read `decorator`, the `@hydra.main` of `function` in the Python file `path`.
 pub(super) fn read_decorator<'a>(
     names: &PythonNames<'a>,
     path: &SystemPath,
+    function: &str,
     decorator: &'a Decorator,
-) -> Result<HydraMain, &'static str> {
+) -> HydraMain {
+    let mut main = HydraMain {
+        file: path.to_path_buf(),
+        function: function.to_string(),
+        config_path: None,
+        config_path_given: false,
+        config_name: None,
+        version_base: VersionBase::from_argument(None),
+        unread: Vec::new(),
+    };
     let Expr::Call(call) = &decorator.expression else {
         // `@hydra.main` with no call is not valid Hydra, and gives no argument.
-        return Ok(HydraMain {
-            file: path.to_path_buf(),
-            config_path: None,
-            config_path_given: false,
-            config_name: None,
-            version_base: VersionBase::from_argument(None),
-        });
+        return main;
     };
     if has_unpacking(call) {
-        return Err(CONFIG_PATH);
+        main.unread = vec![CONFIG_PATH, CONFIG_NAME];
+        main.version_base = VersionBase::Unknown;
+        return main;
     }
-    let text = |name: &'static str, position: usize| match argument(call, name, position) {
-        None => Ok(None),
-        Some(value) => names
-            .literal(value)
-            .map(|literal| literal.text().map(str::to_string))
-            .ok_or(name),
+    let mut text = |name: &'static str, position: usize| {
+        let literal = names.literal(argument(call, name, position)?);
+        if literal.is_none() {
+            main.unread.push(name);
+        }
+        literal?.text().map(str::to_string)
     };
-    Ok(HydraMain {
-        file: path.to_path_buf(),
-        config_path: text(CONFIG_PATH, 0)?,
-        config_path_given: argument(call, CONFIG_PATH, 0).is_some(),
-        config_name: text(CONFIG_NAME, 1)?,
-        version_base: names.version_base(call, 2),
-    })
+    main.config_path = text(CONFIG_PATH, 0);
+    main.config_name = text(CONFIG_NAME, 1);
+    main.config_path_given = argument(call, CONFIG_PATH, 0).is_some();
+    main.version_base = names.version_base(call, 2);
+    main
 }
 
 #[cfg(test)]
@@ -317,13 +288,8 @@ mod tests {
             "from settings import CONF",
         ] {
             let source = format!("import hydra\n\nCONF = 'conf'\n{other}\n\n{main}");
-            assert!(
-                matches!(
-                    read(&source, "app.cli:main"),
-                    Err(HydraMainError::NotLiteral { .. })
-                ),
-                "{other}"
-            );
+            let main = read(&source, "app.cli:main").unwrap();
+            assert_eq!(main.unread, ["config_path"], "{other}");
         }
     }
 
@@ -397,14 +363,13 @@ mod tests {
             error("app.cli:plain"),
             "`app.cli:plain` has no `@hydra.main` decorator"
         );
+        // The context can give what the decorator does not.
         assert_eq!(
-            error("app.cli:main"),
-            "`config_name` of the `@hydra.main` decorator of `main` is not a string literal"
+            read(source, "app.cli:main").unwrap().unread,
+            ["config_name"]
         );
-        assert_eq!(
-            error("app.cli:splat"),
-            "`config_path` of the `@hydra.main` decorator of `splat` is not a string literal"
-        );
+        let splat = read(source, "app.cli:splat").unwrap();
+        assert_eq!(splat.unread, ["config_path", "config_name"]);
     }
 
     #[test]

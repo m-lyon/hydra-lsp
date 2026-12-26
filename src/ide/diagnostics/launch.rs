@@ -17,7 +17,7 @@ use crate::compose::{
 use crate::context::{Context, ContextOrigin, PythonCall, parent_group};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
-use crate::yaml::{InstantiateDefaults, inline_suppressions};
+use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchDiagnostic {
@@ -150,33 +150,31 @@ pub fn check_launch(
     }
     for unknown in &composition.unknown {
         if let Some(message) = unknown.message(overrides) {
-            report(
-                place_of(&unknown.cause),
-                DiagnosticRule::IncompleteRuntimeContext,
-                message,
-            );
+            report(place_of(&unknown.cause), unknown.rule(), message);
         }
     }
 
     if composition.is_composed() {
         let open = EditorOpen::new(db);
         let search_path = context.resolve(db, python, &open);
-        let mut checked: Vec<&SystemPathBuf> = Vec::new();
+        let mut checked: Vec<(&SystemPathBuf, &str, DefaultsList)> = Vec::new();
         for config in &composition.configs {
-            if checked.iter().any(|path| same_path(path, &config.path)) {
-                continue;
-            }
-            checked.push(&config.path);
-            let parsed = config.document.parsed(db);
-            let Some(defaults) = parsed
-                .result()
-                .ok()
-                .and_then(|parsed| parsed.defaults.as_ref())
-            else {
+            let Some(defaults) = config.defaults(db) else {
                 continue;
             };
             let group = parent_group(&config.config_path);
-            for unresolved in unresolved_defaults(db, &search_path, &open, group, defaults)
+            // One Python file can store several configs.
+            if checked
+                .iter()
+                .any(|(path, checked_group, checked_defaults)| {
+                    same_path(path, &config.path)
+                        && *checked_group == group
+                        && *checked_defaults == defaults
+                })
+            {
+                continue;
+            }
+            for unresolved in unresolved_defaults(db, &search_path, &open, group, &defaults)
                 .into_iter()
                 .filter(|unresolved| is_selected(&composition, &config.path, unresolved))
             {
@@ -189,6 +187,7 @@ pub fn check_launch(
                     unresolved.message(),
                 );
             }
+            checked.push((&config.path, group, defaults));
         }
     }
 
@@ -237,10 +236,9 @@ fn ignored_where_caused(
     let Some(rule) = rule_of(&found.diagnostic) else {
         return false;
     };
-    let Some(config) = composition.configs_at(path).next() else {
+    let Some(document) = composition.document_at(path) else {
         return false;
     };
-    let document = composition.config(config).document;
     let parsed = document.parsed(db);
     let in_header = parsed
         .result()

@@ -1,6 +1,8 @@
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::Result;
-use tower_lsp::lsp_types::{GotoDefinitionParams, GotoDefinitionResponse, MessageType, Url};
+use tower_lsp::lsp_types::{
+    GotoDefinitionParams, GotoDefinitionResponse, Location, MessageType, Range, Url,
+};
 
 use super::lookup::{definition, module_file};
 use crate::backend::HydraLspBackend;
@@ -14,13 +16,24 @@ impl HydraLspBackend {
         &self,
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
-        let location = self
-            .cursor_lookup(
+        let places = self
+            .composed_lookup(
                 &params.text_document_position_params,
                 |f| f.goto_definition,
                 "goto_definition",
                 None,
-                |db, python_config, content, position| {
+                |db, python_config, content, position, launches| {
+                    if let Some(launches) = launches
+                        && let Some(defaults) = &content.defaults
+                    {
+                        let stored =
+                            launches.stored_definitions(db, python_config, defaults, position);
+                        if !stored.is_empty() {
+                            let places = stored.into_iter();
+                            let places = places.map(|place| (place.path, vec![place.range]));
+                            return Ok(Some(places.collect()));
+                        }
+                    }
                     let Some(object) = content
                         .target_at_position(position)
                         .filter(|object| !object.has_missing_target())
@@ -30,7 +43,7 @@ impl HydraLspBackend {
                     if let Some(prefix) = object.target_prefix_at(position.character)
                         && let Some(location) = segment_location(db, python_config, prefix)
                     {
-                        return Ok(Some(location));
+                        return Ok(Some(vec![in_file(location)]));
                     }
                     let (file_path, ranges) =
                         definition(db, python_config, &object.target.value, |def| {
@@ -39,23 +52,34 @@ impl HydraLspBackend {
                     if file_path.is_none() {
                         tracing::debug!("goto_definition: the definition has no file to open");
                     }
-                    Ok(file_path.map(|path| (path, ranges)))
+                    Ok(file_path.map(|path| vec![in_file((path, ranges))]))
                 },
             )
             .await?;
-        let Some((file_path, ranges)) = location else {
+        let Some(places) = places else {
             return Ok(None);
         };
 
-        let Ok(target_uri) = Url::from_file_path(file_path.as_std_path()) else {
-            self.outbox.log(
-                MessageType::ERROR,
-                format!("Could not convert path to URI: {file_path}"),
-            );
-            return Ok(None);
-        };
-        Ok(Some(definition_response(&target_uri, ranges)))
+        let mut locations = Vec::new();
+        for (file_path, ranges) in places {
+            let Ok(uri) = Url::from_file_path(file_path.as_std_path()) else {
+                self.outbox.log(
+                    MessageType::ERROR,
+                    format!("Could not convert path to URI: {file_path}"),
+                );
+                return Ok(None);
+            };
+            locations.extend(ranges.into_iter().map(|range| Location {
+                uri: uri.clone(),
+                range,
+            }));
+        }
+        Ok(Some(definition_response(locations)))
     }
+}
+
+fn in_file((path, ranges): (SystemPathBuf, Vec<SourceRange>)) -> (SystemPathBuf, Vec<Range>) {
+    (path, ranges.into_iter().map(Range::from).collect())
 }
 
 /// The module, or else the definition, that `prefix` (a `_target_` cut before

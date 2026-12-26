@@ -17,6 +17,7 @@ use super::package::PackageHeader;
 use super::position::{EntrySpan, target_segments, utf16_len};
 use super::scalar::{MISSING, Scalar};
 use super::tree::ConfigNode;
+use crate::compose::ClassRef;
 use crate::rules::DiagnosticRule;
 
 /// A YAML value paired with its source position, used for sequence elements.
@@ -149,6 +150,8 @@ pub enum ConfigValue {
         /// For a mapping with a string `_target_`, the index of its node in
         /// `ParsedContent::hydra_objects`.
         node: Option<usize>,
+        /// The dataclass of a structured config.
+        dataclass: Option<Arc<ClassRef>>,
     },
     /// A tagged value, or one saphyr could not read.
     Other,
@@ -180,6 +183,7 @@ impl ConfigValue {
                     })
                     .collect(),
                 node: None,
+                dataclass: None,
             },
             _ => Self::Other,
         }

@@ -7,6 +7,7 @@ use super::composition::Cause;
 use super::order::MAX_CONFIGS;
 use super::same_path;
 use crate::context::Override;
+use crate::rules::DiagnosticRule;
 
 /// A part of a launch that hydrust does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,11 +44,39 @@ pub enum UnknownKind {
     NotAMapping {
         config_path: String,
     },
+    /// The content of a stored config.
+    StoredNotRead {
+        config_path: String,
+        call: String,
+    },
+    /// Several calls store the config.
+    StoredTwice {
+        config_path: String,
+        calls: Vec<String>,
+    },
+    /// hydrust does not know if the launch runs one of the calls that store the config.
+    StoredNotImported {
+        config_path: String,
+        calls: Vec<String>,
+        entry: String,
+    },
+    /// The call can store the config that the launch needs.
+    StoredNameNotRead {
+        config_path: String,
+        call: String,
+    },
+    /// The search of the installed packages, which can store the config, still runs.
+    NotSearched,
     DeleteThroughInterpolation,
     /// Only the value at `path` is not known, and what is below it.
     MergeOntoInterpolation {
         path: Vec<String>,
         interpolation: String,
+    },
+    /// The override sets the value at `path`, or selects a stored config that hydrust did not
+    /// read.
+    ValueOrGroup {
+        path: Vec<String>,
     },
 }
 
@@ -55,7 +84,8 @@ impl Unknown {
     /// The only part of the config that this makes unknown. `None` if any part can be.
     pub fn path(&self) -> Option<&[String]> {
         match &self.kind {
-            UnknownKind::MergeOntoInterpolation { path, .. } => Some(path),
+            UnknownKind::MergeOntoInterpolation { path, .. }
+            | UnknownKind::ValueOrGroup { path } => Some(path),
             _ => None,
         }
     }
@@ -71,6 +101,15 @@ impl Unknown {
             )
     }
 
+    pub fn rule(&self) -> DiagnosticRule {
+        match self.kind {
+            UnknownKind::StoredTwice { .. } | UnknownKind::StoredNotImported { .. } => {
+                DiagnosticRule::UnclearImport
+            }
+            _ => DiagnosticRule::IncompleteRuntimeContext,
+        }
+    }
+
     /// The message for a launch with `overrides`. `None` if another diagnostic gives the reason.
     pub fn message(&self, overrides: &[Override]) -> Option<String> {
         use UnknownKind::*;
@@ -80,7 +119,7 @@ impl Unknown {
         }
         .unwrap_or_default();
         let reason = match &self.kind {
-            Reported | DefaultNotFound => return None,
+            Reported | DefaultNotFound | NotSearched => return None,
             UnreadableRoot { root } if root.is_empty() => {
                 "hydrust cannot read a root of 'hydra.searchpath'".to_string()
             }
@@ -102,6 +141,28 @@ impl Unknown {
             IncludeCycle { config_path } => format!("the config '{config_path}' includes itself"),
             TooManyConfigs => format!("it loads more than {MAX_CONFIGS} configs"),
             NotAMapping { config_path } => format!("the config '{config_path}' is not a mapping"),
+            StoredNotRead { config_path, call } => {
+                format!(
+                    "hydrust cannot read the content of the stored config '{config_path}' ({call})"
+                )
+            }
+            StoredTwice { config_path, calls } => format!(
+                "hydrust does not know which call stores the config '{config_path}' last ({})",
+                calls.join(", ")
+            ),
+            StoredNotImported {
+                config_path,
+                calls,
+                entry,
+            } => {
+                format!(
+                    "hydrust does not know if {entry} imports the code that stores the config '{config_path}' ({})",
+                    calls.join(", ")
+                )
+            }
+            StoredNameNotRead { config_path, call } => format!(
+                "hydrust does not find the config '{config_path}', and cannot read the name of the config that {call} stores"
+            ),
             DeleteThroughInterpolation => format!(
                 "the override '{written}' goes through an interpolation that hydrust does not resolve"
             ),
@@ -111,6 +172,12 @@ impl Unknown {
             } => {
                 return Some(format!(
                     "'{}' is not checked in the composed config: it merges onto '{interpolation}', which hydrust does not resolve",
+                    path.join(".")
+                ));
+            }
+            ValueOrGroup { path } => {
+                return Some(format!(
+                    "'{}' is not checked in the composed config: hydrust does not know if the override '{written}' selects a config from `ConfigStore`",
                     path.join(".")
                 ));
             }

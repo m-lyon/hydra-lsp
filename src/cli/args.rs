@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgMatches, Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, ArgMatches, Args, Parser, Subcommand, ValueEnum};
 use tracing::Level;
 
 use hydrust::{
@@ -81,6 +81,7 @@ pub(crate) enum CheckSubcommand {
 /// `hydrust check call`: the primary config of one Hydra launch, as Hydra's command line
 /// gives it.
 #[derive(Args, Debug)]
+#[command(group(ArgGroup::new("entry").required(true)))]
 pub(crate) struct CallCommand {
     /// Hydra overrides of the launch, such as `db=mysql` or `+experiment=baseline`
     #[arg(value_name = "OVERRIDE")]
@@ -105,8 +106,23 @@ pub(crate) struct CallCommand {
 
     /// Read the config path and name from the `@hydra.main` decorator of this
     /// function
-    #[arg(long, value_name = "MODULE:FUNCTION", help_heading = "Hydra launch")]
+    #[arg(
+        long,
+        value_name = "MODULE:FUNCTION",
+        help_heading = "Hydra launch",
+        group = "entry"
+    )]
     pub(crate) main: Option<String>,
+
+    /// Read the config path and name from the `compose` call of this function. For a
+    /// call outside a function, give only the module
+    #[arg(
+        long,
+        value_name = "MODULE[:FUNCTION]",
+        help_heading = "Hydra launch",
+        group = "entry"
+    )]
+    pub(crate) compose: Option<String>,
 
     #[command(flatten)]
     pub(crate) options: CheckOptions,
@@ -135,6 +151,11 @@ pub(crate) struct CheckOptions {
         default_value = "pretty"
     )]
     pub(crate) format: OutputFormat,
+
+    /// Do not read the configs that Python code stores in `ConfigStore`. This makes the
+    /// check faster for a project that does not use it.
+    #[arg(long)]
+    pub(crate) no_config_store: bool,
 
     /// Show detailed resolution steps for each target (written to stderr, so
     /// it does not corrupt machine-readable output on stdout)
@@ -232,6 +253,7 @@ pub(crate) fn launch(args: &CallCommand) -> anyhow::Result<Launch> {
         ("--config-name", &args.config_name),
         ("--config-dir", &args.config_dir),
         ("--main", &args.main),
+        ("--compose", &args.compose),
     ];
     for (flag, value) in flags {
         if let Some(value) = value {

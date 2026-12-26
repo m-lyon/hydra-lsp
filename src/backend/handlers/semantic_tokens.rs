@@ -6,8 +6,9 @@ use tower_lsp::lsp_types::{
 use super::content_modified_error;
 use super::diagnostic::document_launch_files;
 use crate::backend::HydraLspBackend;
-use crate::backend::pools::{PoolOutcome, spawn_on_pool};
-use crate::backend::session::{SessionSnapshot, open_set};
+use crate::backend::pools::PoolOutcome;
+use crate::backend::session::open_set;
+use crate::database::HydraDatabase;
 use crate::ide::composed_calls::DocumentCompositions;
 use crate::ide::semantic_tokens::{HydraSemanticToken, semantic_tokens, with_composed_calls};
 use crate::yaml::document;
@@ -29,7 +30,7 @@ impl HydraLspBackend {
         self.outbox
             .log(MessageType::INFO, "Generating semantic tokens".to_string());
 
-        let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
+        let Some(snapshot) = self.snapshot() else {
             return Ok(None);
         };
 
@@ -42,7 +43,7 @@ impl HydraLspBackend {
         // With diagnostics on, only a diagnostics job writes the entry. A token request between
         // an edit and its search would replace the files that the shown diagnostics depend on.
         let launch_files = (!features.diagnostics).then(|| self.launch_files.clone());
-        let outcome = spawn_on_pool(&self.latency_pool, db, move |db| {
+        let job = move |db: &HydraDatabase, python_config| {
             let open = open_set(&docs, db);
             if let Some(launch_files) = launch_files {
                 let files = document_launch_files(db, python_config, &open, doc);
@@ -60,10 +61,12 @@ impl HydraLspBackend {
                     document::is_hydra_file(db, doc).then(|| HydraSemanticToken::to_lsp_tokens(own))
                 }
             }
-        })
-        .await;
+        };
 
-        let data = match PoolOutcome::from_received(outcome) {
+        let data = match self
+            .run_document_job(&self.latency_pool, snapshot, doc, job)
+            .await
+        {
             PoolOutcome::Completed(Some(data)) => data,
             // Not a Hydra file.
             PoolOutcome::Completed(None) => return Ok(None),

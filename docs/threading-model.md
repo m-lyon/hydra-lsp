@@ -42,6 +42,8 @@ Total OS threads at rest: 1 runtime + up to 5 rayon + however many tokio's block
 
 `numThreads` is that whole count, runtime thread included, so the pools get `numThreads - 1`. See *`numThreads` counts the runtime thread* below.
 
+Two kinds of short-lived threads are not in this count, because they mostly wait for the file system: `hydra-search`, which runs the Python search after `initialized`, and up to 16 threads that read the files of an installed package (`read_ahead` in `src/context/installed.rs`).
+
 ## Why there is only one runtime thread
 
 `tower_lsp::Server::serve` never calls `tokio::spawn`. The crate aims to be executor agnostic, so instead of spawning it builds three futures — read stdin, write stdout, and a `buffer_unordered` over in-flight handlers — and finishes with `join!(print_output, read_input, process_server_tasks)`. That is a single task. `Runtime::block_on` drives it on the calling thread.
@@ -76,18 +78,18 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | --- | --- |
 | `hover` | `composed_lookup` → snapshot → **latency pool** |
 | `signature_help` | `composed_lookup` → snapshot → **latency pool** |
-| `goto_definition` | `cursor_lookup` → snapshot → **latency pool** |
+| `goto_definition` | `composed_lookup` → snapshot → **latency pool** |
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
-| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **worker pool** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read |
-| `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the Python search. If the search still runs, salsa blocks the job until it ends |
+| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
+| `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the search of the workspace files. If that still runs, salsa blocks the job until it ends. See *Diagnostics do not wait for the installed packages* below |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
 | `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics, or tokens if diagnostics are off (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`run_cursor_job` (which `cursor_job` and `composed_lookup` wrap) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents` and `start_python_search` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`run_cursor_job` (which `cursor_job` and `composed_lookup` wrap) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document` and `refresh_dependents` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
@@ -97,7 +99,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 
 **The pools isolate threads, not work.** Both pools reach `python::definition::resolved_definition`. When two requests want the same key, salsa blocks one until the other finishes, regardless of which pool they came from. Separating the pools stops a diagnostics burst from occupying every thread and leaving a hover waiting; it does not stop them contending on shared queries.
 
-**Salsa cancellation is coarse.** A write bumps the revision and in-flight queries unwind with `salsa::Cancelled`. `spawn_on_pool` catches that and reports `PoolOutcome::Cancelled`; handlers turn it into `ContentModified` (or `ServerCancelled` with `retrigger_request` for pull diagnostics) so the client re-asks. During fast typing the pools are therefore bursty — a lot of started-and-abandoned work.
+**Salsa cancellation is coarse.** A write bumps the revision and in-flight queries unwind with `salsa::Cancelled`. `spawn_on_pool` catches that and reports `PoolOutcome::Cancelled`; handlers turn it into `ContentModified` (or `ServerCancelled` with `retrigger_request` for pull diagnostics) so the client re-asks. `run_document_job` first runs the job once more if the document did not change, because the write was for something else. During fast typing the pools are therefore bursty — a lot of started-and-abandoned work.
 
 **A dropped request cancels its own job.** On `$/cancelRequest` tower-lsp drops the handler future, and with it the `PoolJob` that `spawn_on_pool` returned. Dropping the job cancels the salsa `CancellationToken` of the snapshot the job queries through, so the job unwinds at its next cancellation check instead of holding a pool thread to the end. The job runs inside a single `attach`, because salsa clears the token each time the outermost attached scope exits, and a cancel that lands inside one top-level query call would otherwise be cleared before the next call checks. That reaches only the one snapshot, and needs no revision bump. It adds to revision cancellation rather than replacing it: a write still has to unwind every handle before it can take the database.
 
@@ -171,7 +173,7 @@ Two things stay on the runtime thread, because both are cheap: the feature toggl
 
 The handlers used to parse and find the object under `db.lock()` on the runtime thread, and only send the Python lookup to the pool. The parse is cached, but signature help and completion fire on the same keystroke as the edit, so they were often the first caller after it. Once a cursor request needs the composed config, finding the object reads and parses other files from disk, which must not block the runtime thread. One snapshot for the whole request also means the cursor position and the Python lookup always see the same text.
 
-An edit that cancels the job gives `ContentModified`, so the client asks again, as semantic tokens does.
+An edit of the document that cancels the job gives `ContentModified`, so the client asks again, as semantic tokens does.
 
 Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it will resolve Python once it completes targets and parameters. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
 
@@ -183,7 +185,7 @@ Running it inline under `s.db.lock()` is the obvious alternative and was how it 
 
 The query also reads `target_shape` for each `_target_`, so a target that is not yet resolved makes the request read and parse Python, as signature help does. In practice the diagnostics pass has usually resolved the same targets first, so this cold case is rare. If measurements show token requests waiting on cold resolution, the next step is to return fallback tokens at once and send `workspace/semanticTokens/refresh` when resolution finishes.
 
-The job also composes the launches that load the document (`DocumentCompositions` in `src/ide/composed_calls.rs`), as hover and signature help do. The compositions are the salsa queries that the diagnostics job uses. Finding them needs the result of the Python search, so a request that arrives while the server still searches waits for it, as a diagnostics job does.
+The job also composes the launches that load the document (`DocumentCompositions` in `src/ide/composed_calls.rs`), as hover and signature help do. The compositions are the salsa queries that the diagnostics job uses. Finding them needs the result of the search of the workspace files, so a request that arrives while the server still searches them waits for it, as a diagnostics job does.
 
 A request superseded mid-flight returns `ContentModified` rather than `Ok(None)`, because `Ok(None)` would blank the client's highlighting until some later edit happened to produce a clean round.
 
@@ -199,6 +201,17 @@ Moving the run to a pool makes it cancellable, and unlike pull, push has no clie
 - **A cancelled round that is still the latest retries.** A write cancels every snapshot, not just those for the document it touched, so an edit to one document cancels the push for another. If the round is still the latest, nothing else will publish for that document, so it takes a fresh snapshot and runs again. If a newer round has started, it is dropped, because that round will publish.
 
 A retry normally needs a write first, so it cannot spin. The exception is a panic in a query another thread was computing, which salsa reports to the waiting job as a cancellation. That retry computes the query itself and gets the panic, so it ends after a round or two.
+
+### Diagnostics do not wait for the installed packages
+
+The search of the installed packages for `ConfigStore` calls can take many seconds on a slow file system. While it runs, `PythonConfig::is_searching_packages` is true, and a query does not start that search. It records that its result can change (`can_change`), and the diagnostics job leaves out each diagnostic that a stored config could change. Hydra merges a config file onto a stored config with the same path, so these are:
+
+- `unresolved-default`, and everything in a launch that needs a config that no file has.
+- `missing-argument`, `missing-value` and `invalid-argument-type` in a composed config.
+- All argument rules for a call in a config that is not merged last.
+- An error for an override whose key a stored config can add, and for a `run` directive that hydrust cannot confirm yet.
+
+The end of the search sets the field to false, which cancels every running job, and refreshes the open documents. The field is false from the start for a pull client that does not support a refresh, and for `hydrust check`. A later change, such as a new import of a package that is not read yet, does not set the field again: the job then waits for the search.
 
 ### The diagnostics job decides whether a document is a Hydra file
 
@@ -272,7 +285,7 @@ In `hydra-lsp`:
 - `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
 - `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_document`, `open_set`; the `documents` lock rule is documented on the field in `src/backend.rs`.
-- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `cursor_lookup` in `lookup.rs`.
+- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `composed_lookup` in `lookup.rs`.
 - `src/backend/handlers/diagnostic.rs` — the pull handler, and the push path: `publish_diagnostics_for_document` and its rounds. The report building is in `src/ide/diagnostics/report.rs`.
 - `src/backend/outbox.rs` — the outbound queue and its drain task.
 - `tests/server_cli.rs` — `EXIT_TIMEOUT`, the guard against the outbox hang coming back.

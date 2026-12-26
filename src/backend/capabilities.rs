@@ -19,7 +19,7 @@ use crate::yaml::InstantiateDefaults;
 /// edit here, so none of those can drift apart.
 macro_rules! feature_toggles {
     ($($field:ident => $key:literal, $name:literal),+ $(,)?) => {
-        /// Feature toggle settings for individual LSP capabilities.
+        /// Feature toggle settings for individual LSP capabilities, and for `ConfigStore` support.
         #[derive(Debug, Clone, Copy)]
         pub struct FeatureToggles {
             $(pub $field: bool,)+
@@ -63,6 +63,7 @@ feature_toggles! {
     goto_definition => "enableGotoDefinition", "gotoDefinition",
     semantic_tokens => "enableSemanticTokens", "semanticTokens",
     diagnostics => "enableDiagnostics", "diagnostics",
+    config_store => "enableConfigStore", "configStore",
 }
 
 /// Server-wide settings for Hydrust Server.

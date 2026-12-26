@@ -6,6 +6,7 @@ mod defaults;
 mod interpolation;
 mod merge;
 mod order;
+pub(crate) mod schema;
 mod search_path;
 mod source;
 mod tree;
@@ -19,12 +20,15 @@ pub use composition::{
 };
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
 pub(crate) use order::option_list;
+pub(crate) use schema::{Assignment, EnumClass, StructuredClass, TypeHint, ValueType};
+pub use schema::{ClassRef, PythonLocation};
 pub(crate) use search_path::searchpath_override;
 pub use search_path::{
     ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
 };
 pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet, add_editor_document};
 pub(crate) use source::{EditorOpen, create_editor_documents, path_key, same_path};
+pub(crate) use tree::config_node;
 pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
 pub use unknown::{Unknown, UnknownKind};
 pub(crate) use value::split_top_level;
@@ -55,6 +59,16 @@ pub(crate) mod test_support {
             let tmp = tempfile::TempDir::new().expect("tempdir");
             let root = canonicalize(tmp.path());
             Self { _tmp: tmp, root }
+        }
+
+        /// A fixture with `launch:main`, a `@hydra.main` whose arguments hydrust does not know.
+        pub(crate) fn with_launcher() -> Self {
+            let fixture = Self::new();
+            fixture.write(
+                "launch.py",
+                "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n",
+            );
+            fixture
         }
 
         /// Write `contents` at `path`, relative to the fixture.
@@ -205,7 +219,7 @@ mod tests {
             }
             None => match source {
                 Source::Override(index) => (format!("override {index}"), None),
-                Source::File { .. } => unreachable!(),
+                Source::File { .. } | Source::Python { .. } => unreachable!(),
             },
         }
     }

@@ -2,6 +2,7 @@
 //! and completion. Each runs as one job on the latency pool, against one
 //! session snapshot, from the YAML parse to the Python lookup.
 
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use ruff_db::system::SystemPathBuf;
@@ -24,41 +25,9 @@ use crate::yaml::ParsedContent;
 use crate::yaml::document::{self, Document};
 
 impl HydraLspBackend {
-    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
-    pub(super) async fn cursor_lookup<T: Send + 'static>(
-        &self,
-        params: &TextDocumentPositionParams,
-        feature: fn(&FeatureToggles) -> bool,
-        request: &'static str,
-        failure_context: Option<&'static str>,
-        job: impl FnOnce(
-            &HydraDatabase,
-            PythonConfig,
-            &ParsedContent,
-            Position,
-        ) -> std::result::Result<Option<T>, ResolveError>
-        + Send
-        + 'static,
-    ) -> Result<Option<T>> {
-        let outcome = self
-            .cursor_job(
-                params,
-                feature,
-                request,
-                move |db, python_config, cursor| {
-                    let parsed = document::parsed_yaml(db, cursor.doc);
-                    let Ok(content) = parsed.result() else {
-                        return Ok(None);
-                    };
-                    job(db, python_config, content, cursor.position)
-                },
-            )
-            .await?;
-        Ok(self.resolved_answer(outcome, failure_context))
-    }
-
-    /// Like [`Self::cursor_lookup`], with the launches that load the document. The document
-    /// must be a Hydra file, or a file that a launch loads.
+    /// Run `job` on the latency pool for the cursor in `params`, on a snapshot, with the
+    /// launches that load the document. The document must be a Hydra file, or a file that a
+    /// launch loads.
     pub(super) async fn composed_lookup<T: Send + 'static>(
         &self,
         params: &TextDocumentPositionParams,
@@ -72,6 +41,7 @@ impl HydraLspBackend {
             Position,
             Option<&DocumentCompositions>,
         ) -> std::result::Result<Option<T>, ResolveError>
+        + Clone
         + Send
         + 'static,
     ) -> Result<Option<T>> {
@@ -120,13 +90,14 @@ impl HydraLspBackend {
 
     /// Run `job` on the latency pool for the cursor in `params`, on a snapshot.
     ///
-    /// An edit that cancels the job gives `ContentModified`, so the client asks again.
+    /// An edit of the document that cancels the job gives `ContentModified`, so the client asks
+    /// again.
     pub(super) async fn cursor_job<T: Send + 'static>(
         &self,
         params: &TextDocumentPositionParams,
         feature: fn(&FeatureToggles) -> bool,
         request: &'static str,
-        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Send + 'static,
+        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Clone + Send + 'static,
     ) -> Result<Option<T>> {
         if !feature(&self.settings.read().features) {
             return Ok(None);
@@ -146,18 +117,16 @@ impl HydraLspBackend {
 
     async fn run_cursor_job<T: Send + 'static>(
         &self,
-        SessionSnapshot { db, python_config }: SessionSnapshot,
+        snapshot: SessionSnapshot,
         cursor: Cursor,
         request: &'static str,
-        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Send + 'static,
+        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Clone + Send + 'static,
     ) -> Result<Option<T>> {
-        let received = spawn_on_pool(&self.latency_pool, db, move |db| {
-            job(db, python_config, cursor)
-        })
-        .await;
-        // A dropped sender (the pool is not built, or has shut down) counts as
-        // cancellation: the request is stale.
-        match PoolOutcome::from_received(received) {
+        let job = move |db: &HydraDatabase, python_config| job(db, python_config, cursor);
+        match self
+            .run_document_job(&self.latency_pool, snapshot, cursor.doc, job)
+            .await
+        {
             PoolOutcome::Completed(answer) => Ok(Some(answer)),
             PoolOutcome::Cancelled => Err(content_modified_error()),
             PoolOutcome::Panicked(msg) => {
@@ -166,6 +135,32 @@ impl HydraLspBackend {
                     .log(MessageType::WARNING, format!("{request} panicked: {msg}"));
                 Ok(None)
             }
+        }
+    }
+
+    /// Run `job` for `doc` on `pool`. A write that is not an edit of `doc`, such as the
+    /// one at the end of the Python search, can cancel the job: it then runs once more.
+    pub(super) async fn run_document_job<T: Send + 'static>(
+        &self,
+        pool: &OnceLock<rayon::ThreadPool>,
+        snapshot: SessionSnapshot,
+        doc: Document,
+        job: impl FnOnce(&HydraDatabase, PythonConfig) -> T + Clone + Send + 'static,
+    ) -> PoolOutcome<T> {
+        let run = async |SessionSnapshot { db, python_config }| {
+            let job = job.clone();
+            let job = spawn_on_pool(pool, db, move |db| job(db, python_config));
+            // A dropped sender (the pool is not built, or has shut down) counts as
+            // cancellation: the request is stale.
+            PoolOutcome::from_received(job.await)
+        };
+        let version = doc.version(&snapshot.db);
+        let outcome = run(snapshot).await;
+        match (outcome, self.snapshot()) {
+            (PoolOutcome::Cancelled, Some(snapshot)) if doc.version(&snapshot.db) == version => {
+                run(snapshot).await
+            }
+            (outcome, _) => outcome,
         }
     }
 
