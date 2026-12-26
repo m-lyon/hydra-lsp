@@ -76,6 +76,7 @@ diagnostic_rules! {
     IncompleteRuntimeContext => "incomplete-runtime-context", HINT,
     UnclearImport => "unclear-import", INFORMATION,
     UnresolvedInterpolation => "unresolved-interpolation", ERROR,
+    UnsupportedResolver => "unsupported-resolver", HINT,
 }
 
 impl fmt::Display for DiagnosticRule {

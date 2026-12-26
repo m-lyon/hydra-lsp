@@ -136,6 +136,8 @@ pub struct DocumentLaunches {
     pub composed: HashSet<(u32, u32)>,
     /// Whether a known launch loads the document.
     pub loaded: bool,
+    /// Whether hydrust composes a known launch that loads the document.
+    pub is_composed: bool,
     /// Whether Hydra rejects a known launch that loads the document.
     pub rejected: bool,
     /// Whether the search of the installed packages can find a launch that loads the document, or
@@ -407,6 +409,7 @@ impl EditorLaunches<'_> {
             })
             .unzip();
         found.loaded = own.is_some() || !checks.is_empty();
+        found.is_composed = checks.iter().any(|check| check.composition.is_composed());
         found.rejected = checks
             .iter()
             .any(|check| !check.composition.errors.is_empty());

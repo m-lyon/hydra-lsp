@@ -17,7 +17,7 @@ use crate::yaml::{ConfigScalar, MISSING};
 
 /// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
 /// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
-pub(super) const HYDRA_KEY: &str = "hydra";
+pub(crate) const HYDRA_KEY: &str = "hydra";
 
 /// Reads the dataclasses that a merge needs.
 #[derive(Clone, Copy)]

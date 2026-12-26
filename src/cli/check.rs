@@ -447,6 +447,7 @@ fn launch_diagnostics(
         for config in &check.composition.configs {
             let launches = by_path.entry(config.path.as_str().to_string()).or_default();
             launches.loaded = true;
+            launches.is_composed |= check.composition.is_composed();
             launches.rejected |= !check.composition.errors.is_empty();
             launches
                 .composed

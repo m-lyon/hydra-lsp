@@ -9,7 +9,7 @@ use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Diagnostic, Position, Range};
 
 use super::argument_diagnostics;
-use super::interpolations::unresolved_interpolations;
+use super::interpolations::interpolation_diagnostics;
 use super::launch::{LaunchDiagnostic, rule_of};
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
@@ -89,8 +89,12 @@ fn launch_argument_diagnostics<'db>(
     key: LaunchKey<'db>,
 ) -> Arc<Vec<LaunchDiagnostic>> {
     let composition = compose(db, python, key.context(db));
+    let overrides = &key.context(db).overrides;
+    let interpolations = interpolation_diagnostics(db, &composition, overrides).into_iter();
     if !is_checked(&composition) {
-        return Arc::default();
+        // A resolver hint does not depend on the rest of the config.
+        let hints = interpolations.filter(|found| !found.argument);
+        return Arc::new(hints.collect());
     }
     let objects = ComposedObjects::of(db, &composition, &composition.known_root());
     let checks = key
@@ -132,8 +136,7 @@ fn launch_argument_diagnostics<'db>(
                 }),
         );
     }
-    let overrides = &key.context(db).overrides;
-    found.extend(unresolved_interpolations(db, &composition, overrides));
+    found.extend(interpolations);
     Arc::new(found)
 }
 

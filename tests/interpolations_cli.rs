@@ -101,7 +101,7 @@ fn only_the_interpolation_that_names_the_absent_key_is_reported() {
 fn what_is_not_known_is_not_reported() {
     let dir = workspace(&[(
         "conf/config.yaml",
-        "m: ???\nn: null\nr: ${custom:1}\nl: [1]\na: ${m} ${m.x} ${n} ${r.x} ${l.${n}} \\${gone} ${hydra.job.name} ${l.x}\nhydra:\n  run:\n    dir: ${gone}\n",
+        "m: ???\nn: null\nr: ${oc.env:R}\nl: [1]\na: ${m} ${m.x} ${n} ${r.x} ${l.${n}} \\${gone} ${hydra.job.name} ${l.x}\nhydra:\n  run:\n    dir: ${gone}\n",
     )]);
 
     assert_eq!(call(&dir, &[]), [""; 0]);
@@ -154,4 +154,57 @@ fn a_default_of_a_dataclass_is_checked_too() {
 
     let found = call(&dir, &[]);
     assert_eq!(found, [unresolved("launch.py:9:14", "${height}", "height")]);
+}
+
+fn unsupported(place: &str, written: &str, name: &str) -> String {
+    format!(
+        "{place}: hint: [unsupported-resolver] '{written}' is not checked: hydrust cannot follow the custom resolver '{name}'"
+    )
+}
+
+#[test]
+fn a_custom_resolver_gets_a_hint() {
+    let dir = workspace(&[(
+        "conf/config.yaml",
+        "_target_: builtins.dict\ndevices: ${gpus:}\nb: x-${my.add:1,${gpus:}}/${gone}\nc: ${devices}\nd: ${oc.env:HOME,${gpus:}}\ne: ${now:%Y} ${hydra:job.name} ${python_version:}\nf: \\${gpus:}\nhydra:\n  run:\n    dir: ${gpus:}\n",
+    )]);
+    let hints = [
+        unsupported("conf/config.yaml:2:10", "${gpus:}", "gpus"),
+        unsupported("conf/config.yaml:3:6", "${my.add:1,${gpus:}}", "my.add"),
+        unsupported("conf/config.yaml:5:18", "${gpus:}", "gpus"),
+    ];
+
+    let mut launched = hints.to_vec();
+    launched.insert(2, unresolved("conf/config.yaml:3:27", "${gone}", "gone"));
+    assert_eq!(check(&dir, &["conf"]), launched);
+
+    fs::remove_file(dir.path().join("launch.py")).unwrap();
+    assert_eq!(check(&dir, &["conf"]), hints);
+    let off = ["conf", "--ignore", "unsupported-resolver"];
+    assert_eq!(check(&dir, &off), [""; 0]);
+}
+
+#[test]
+fn a_custom_resolver_gets_a_hint_only_where_a_launch_uses_it() {
+    let dir = workspace(&[("conf/config.yaml", "a: ${my:1}\nb: 1\n")]);
+
+    assert_eq!(call(&dir, &["a=1"]), [""; 0]);
+    let hint = unsupported("conf/config.yaml:1:4", "${my:1}", "my");
+    let rejected = call(&dir, &["nope=1"]);
+    assert_eq!(rejected.len(), 2, "{rejected:?}");
+    assert!(rejected.contains(&hint), "{rejected:?}");
+    let found = call(&dir, &["a=1", "b='${my:2}'"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].ends_with("custom resolver 'my' (in the override 'b='${my:2}'')"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_ignore_comment_turns_the_resolver_hint_off() {
+    let text = "_target_: builtins.dict\na: ${my:1}  # hydrust: ignore[unsupported-resolver]\n";
+    let dir = workspace(&[("conf/config.yaml", text), ("other/model.yaml", text)]);
+
+    assert_eq!(check(&dir, &["conf", "other"]), [""; 0]);
 }

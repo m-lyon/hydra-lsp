@@ -208,7 +208,7 @@ The search of the installed packages for `ConfigStore` calls can take many secon
 
 - `unresolved-default`, and everything in a launch that needs a config that no file has.
 - `missing-argument`, `missing-value` and `invalid-argument-type` in a composed config.
-- `unresolved-interpolation`.
+- `unresolved-interpolation` and `unsupported-resolver`.
 - All argument rules for a call in a config that is not merged last.
 - An error for an override whose key a stored config can add, and for a `run` directive that hydrust cannot confirm yet.
 

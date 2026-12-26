@@ -33,6 +33,7 @@ use context::context_diagnostics;
 pub use context::{DocumentContexts, DocumentLaunches, document_file_contexts};
 pub(crate) use context::{EditorLaunches, OpenLaunches, document_key, shown_path};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
+use interpolations::unsupported_resolvers;
 pub(crate) use launch::launch_label;
 use launch::rule_of;
 pub use launch::{LaunchCheck, LaunchDiagnostic, check_launch, label_disagreements};
@@ -140,6 +141,12 @@ pub fn validate_document_in_contexts(
         });
     }
     let suppressions = suppressed_rules(parsed_content, rule_levels);
+    if !launches.is_composed
+        && !launches.can_change
+        && !suppressions.contains(&DiagnosticRule::UnsupportedResolver)
+    {
+        diagnostics.extend(unsupported_resolvers(db, doc));
+    }
     if let Some(document) = document {
         diagnostics.extend(context_diagnostics(
             db,

@@ -20,6 +20,7 @@ pub use composition::{
     NotComposed, OverrideFix, compose,
 };
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
+pub(crate) use merge::HYDRA_KEY;
 pub(crate) use order::option_list;
 pub(crate) use schema::{Assignment, EnumClass, StructuredClass, TypeHint, ValueType};
 pub use schema::{ClassRef, PythonLocation};
