@@ -1045,6 +1045,14 @@ mod tests {
                 "from .made import cs as registry\n",
                 "import p\np.registry.store('x', {})\n",
             ),
+            (
+                "from . import made\n",
+                "from . import made\nmade.cs.store('x', {})\n",
+            ),
+            (
+                "from p import made\n",
+                "import p.made\np.made.cs.store('x', {})\n",
+            ),
         ] {
             let files = [
                 ("p/__init__.py", init),

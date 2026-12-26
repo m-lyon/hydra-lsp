@@ -76,10 +76,10 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | --- | --- |
 | `hover` | `composed_lookup` → snapshot → **latency pool** |
 | `signature_help` | `composed_lookup` → snapshot → **latency pool** |
-| `goto_definition` | `cursor_lookup` → snapshot → **latency pool** |
+| `goto_definition` | `composed_lookup` → snapshot → **latency pool** |
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
-| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **worker pool** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read |
+| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **worker pool** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches` and then `workspace_store` through `search_python_files` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read |
 | `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the Python search. If the search still runs, salsa blocks the job until it ends |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
@@ -272,7 +272,7 @@ In `hydra-lsp`:
 - `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
 - `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_document`, `open_set`; the `documents` lock rule is documented on the field in `src/backend.rs`.
-- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `cursor_lookup` in `lookup.rs`.
+- `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `composed_lookup` in `lookup.rs`.
 - `src/backend/handlers/diagnostic.rs` — the pull handler, and the push path: `publish_diagnostics_for_document` and its rounds. The report building is in `src/ide/diagnostics/report.rs`.
 - `src/backend/outbox.rs` — the outbound queue and its drain task.
 - `tests/server_cli.rs` — `EXIT_TIMEOUT`, the guard against the outbox hang coming back.

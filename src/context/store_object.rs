@@ -544,8 +544,13 @@ impl Search<'_> {
                 module,
                 member,
             } => {
-                let module = module_of(self.db, place.file, *level, module)?;
+                let mut module = module_of(self.db, place.file, *level, module)?;
                 match member {
+                    // A package that imports from itself gets its submodule.
+                    Some(member) if self.file_of(&module) == Some(place.file) => {
+                        module.names.push(member.clone());
+                        Some(Value::Module(module))
+                    }
                     Some(member) => self.member(module, member),
                     None => Some(Value::Module(module)),
                 }
