@@ -2,7 +2,7 @@
 
 use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use std::collections::HashMap;
-use tower_lsp::lsp_types::Range;
+use tower_lsp::lsp_types::{Position, Range};
 
 use super::load::scalar_of;
 use super::position::node_lsp_range;
@@ -114,8 +114,38 @@ impl ConfigNode {
             .filter(|item| self.encloses(item))
     }
 
-    fn encloses(&self, node: &ConfigNode) -> bool {
+    pub(super) fn encloses(&self, node: &ConfigNode) -> bool {
         self.range.start <= node.range.start && node.range.end <= self.range.end
+    }
+
+    /// The mapping that is written at `range`.
+    pub(crate) fn mapping_at(&self, range: Range) -> Option<&ConfigNode> {
+        if self.range == range && self.entries().is_some() {
+            return Some(self);
+        }
+        let values = self.entries_written_here().map(|entry| &entry.value);
+        let mut children = values.chain(self.items_written_here());
+        children.find_map(|child| child.mapping_at(range))
+    }
+
+    /// The keys and list indexes from this node to the scalar at `position`.
+    pub(crate) fn scalar_path_at(&self, position: Position) -> Option<Vec<String>> {
+        if self.range.start > position || position > self.range.end {
+            return None;
+        }
+        if self.scalar().is_some() {
+            return Some(Vec::new());
+        }
+        let entries = self.entries_written_here();
+        let entries =
+            entries.filter_map(|entry| Some((entry.key_text()?.to_string(), &entry.value)));
+        let items = self.items().unwrap_or_default().iter().enumerate();
+        let mut children = entries.chain(items.map(|(index, item)| (index.to_string(), item)));
+        children.find_map(|(key, child)| {
+            let mut path = child.scalar_path_at(position)?;
+            path.insert(0, key);
+            Some(path)
+        })
     }
 
     /// The entry of this mapping whose key is written as `key`.
@@ -142,7 +172,6 @@ mod tests {
     use crate::yaml::parse;
     use crate::yaml::scalar::ConfigScalar;
     use saphyr::ScalarStyle;
-    use tower_lsp::lsp_types::Position;
 
     fn tree(content: &str) -> ConfigNode {
         parse(content).unwrap().tree.expect("a tree")

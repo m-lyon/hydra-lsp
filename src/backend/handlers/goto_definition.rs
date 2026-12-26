@@ -9,6 +9,7 @@ use crate::backend::HydraLspBackend;
 use crate::database::HydraDatabase;
 use crate::ide::composed_calls::default_files_without_launch;
 use crate::ide::goto_definition::{definition_location, definition_response};
+use crate::ide::interpolations::definition_places;
 use crate::python::environment::PythonConfig;
 use crate::python::model::SourceRange;
 
@@ -28,24 +29,22 @@ impl HydraLspBackend {
                 "goto_definition",
                 None,
                 move |db, python_config, content, position, launches| {
-                    if let Some(defaults) = &content.defaults {
-                        let places = match launches {
-                            Some(launches) => {
-                                launches.default_locations(db, python_config, defaults, position)
-                            }
-                            None => default_files_without_launch(
-                                db,
-                                python_config,
-                                doc,
-                                defaults,
-                                position,
-                            ),
-                        };
-                        if !places.is_empty() {
-                            let places = places.into_iter();
-                            let places = places.map(|(path, range)| (path, vec![range]));
-                            return Ok(Some(places.collect()));
+                    let mut places = match (&content.defaults, launches) {
+                        (Some(defaults), Some(launches)) => {
+                            launches.default_locations(db, python_config, defaults, position)
                         }
+                        (Some(defaults), None) => {
+                            default_files_without_launch(db, python_config, doc, defaults, position)
+                        }
+                        (None, _) => Vec::new(),
+                    };
+                    if places.is_empty() {
+                        places = definition_places(db, doc, content, position, launches);
+                    }
+                    if !places.is_empty() {
+                        let places = places.into_iter();
+                        let places = places.map(|(path, range)| (path, vec![range]));
+                        return Ok(Some(places.collect()));
                     }
                     let Some(object) = content
                         .target_at_position(position)

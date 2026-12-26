@@ -9,6 +9,7 @@ use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Diagnostic, Position, Range};
 
 use super::argument_diagnostics;
+use super::interpolations::unresolved_interpolations;
 use super::launch::{LaunchDiagnostic, rule_of};
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
@@ -68,7 +69,7 @@ struct LaunchKey<'db> {
     check_types: bool,
 }
 
-/// The `_target_` and argument diagnostics of the composed config of `context`, each in the
+/// The `_target_`, argument and interpolation diagnostics of the composed config of `context`, each in the
 /// file that supplied what it reports. Inline `ignore` comments are applied, the file headers not.
 pub(crate) fn composed_diagnostics(
     db: &dyn ty_python_semantic::Db,
@@ -131,6 +132,8 @@ fn launch_argument_diagnostics<'db>(
                 }),
         );
     }
+    let overrides = &key.context(db).overrides;
+    found.extend(unresolved_interpolations(db, &composition, overrides));
     Arc::new(found)
 }
 

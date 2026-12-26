@@ -105,7 +105,7 @@ impl HydraLspBackend {
         let Some(doc) = self.document(&params.text_document.uri) else {
             return Ok(None);
         };
-        let Some(snapshot) = self.hydra_snapshot(doc, request) else {
+        let Some(snapshot) = self.snapshot() else {
             return Ok(None);
         };
         let cursor = Cursor {

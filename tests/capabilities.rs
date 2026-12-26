@@ -74,7 +74,8 @@ fn test_capability_block_shape_with_all_features() {
                 "conflicting-fragment",
                 "missing-default",
                 "incomplete-runtime-context",
-                "unclear-import"
+                "unclear-import",
+                "unresolved-interpolation"
             ],
             "features": [
                 "pullDiagnostics",

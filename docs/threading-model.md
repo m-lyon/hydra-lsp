@@ -169,7 +169,7 @@ Worth stating explicitly because getting it wrong is silent and affects everybod
 
 Hover, signature help, go to definition and completion each run as one job: `run_cursor_job` in `src/backend/handlers/lookup.rs` takes a snapshot and hands the job the document input and the position. The job runs `parsed_yaml`, finds the object under the cursor, and resolves the Python, all on that one snapshot. Go to definition also tries its module and definition prefixes in the same job.
 
-Two things stay on the runtime thread, because both are cheap: the feature toggle, and `is_hydra_file`, which is one scan of the text that salsa then caches. `hydra_snapshot` checks it under the same lock that takes the snapshot, so a request on a YAML file that is not a Hydra file costs no pool job. Hover and signature help check it in the job instead: see *The diagnostics job decides whether a document is a Hydra file* below.
+Only the feature toggle stays on the runtime thread. The job checks `is_hydra_file`: see *The diagnostics job decides whether a document is a Hydra file* below.
 
 The handlers used to parse and find the object under `db.lock()` on the runtime thread, and only send the Python lookup to the pool. The parse is cached, but signature help and completion fire on the same keystroke as the edit, so they were often the first caller after it. Once a cursor request needs the composed config, finding the object reads and parses other files from disk, which must not block the runtime thread. One snapshot for the whole request also means the cursor position and the Python lookup always see the same text.
 
@@ -208,6 +208,7 @@ The search of the installed packages for `ConfigStore` calls can take many secon
 
 - `unresolved-default`, and everything in a launch that needs a config that no file has.
 - `missing-argument`, `missing-value` and `invalid-argument-type` in a composed config.
+- `unresolved-interpolation`.
 - All argument rules for a call in a config that is not merged last.
 - An error for an override whose key a stored config can add, and for a `run` directive that hydrust cannot confirm yet.
 
@@ -223,7 +224,7 @@ When the project file or a config file changes on disk, the runtime thread only 
 
 The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context. It reads an open document through a salsa input, one path at a time; the runtime thread sets that input when it first creates a document. So an edit, or the opening or closing of a file that the launch does not read, leaves the cached result in place. Nothing of it runs on the runtime thread.
 
-Hover, signature help, go to definition and semantic tokens also decide in their job, because a fragment often has none of these marks. Completion still gates on `is_hydra_file` on the runtime thread.
+Hover, signature help, go to definition, completion and semantic tokens also decide in their job, because a fragment often has none of these marks. Completion looks for a launch only when the cursor is in a `${...}`.
 
 ### Diagnostics jobs read open documents without a lock
 

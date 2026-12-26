@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use tower_lsp::lsp_types::Range;
 
 use super::comments::{HeaderDirectives, header_directives, inline_suppressions};
-use super::defaults::defaults_list;
+use super::defaults::{DEFAULTS_KEY, defaults_list};
+use super::interpolation::config_interpolations;
 use super::keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, HYDRA_KEYWORDS, InstantiateFlag, InstantiateOptions,
     PARTIAL_KEY, RECURSIVE_KEY, TARGET_KEY,
@@ -118,6 +119,10 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
 
     let tree = ConfigNode::of(document, &lines, &scalars, Range::default());
     let defaults = defaults_list(&tree);
+    let mut interpolations = config_interpolations(&tree, &lines);
+    if defaults.is_some() {
+        interpolations.retain(|found| found.path.first().is_none_or(|key| key != DEFAULTS_KEY));
+    }
 
     Ok(ParsedContent {
         hydra_objects,
@@ -128,6 +133,7 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
         tree: Some(tree),
         defaults,
         package: package_header(content),
+        interpolations,
     })
 }
 
