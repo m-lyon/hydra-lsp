@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 
 use salsa::Setter;
 use tower_lsp::jsonrpc::Result;
@@ -150,7 +151,7 @@ impl HydraLspBackend {
     /// the installed packages that they import. Diagnostics that need the first result wait for
     /// it in salsa. Those that need the packages come with the refresh at the end.
     async fn start_python_search(&self) {
-        let needs_refresh = self.search_python_files().await;
+        let found_packages = self.search_python_files().await;
         self.with_session("start_python_search", |s| {
             let mut db = s.db.lock();
             if s.python_config.is_searching_packages(&*db) {
@@ -159,7 +160,7 @@ impl HydraLspBackend {
                     .to(false);
             }
         });
-        if needs_refresh {
+        if found_packages || self.has_partial_diagnostics.load(Ordering::Relaxed) {
             self.refresh_open_documents("start_python_search").await;
         }
     }
@@ -168,7 +169,7 @@ impl HydraLspBackend {
     /// have one thread. Retries a cancelled search, because opening any document cancels it. The
     /// files that it has read stay in the cache.
     ///
-    /// Returns whether diagnostics can be different after it.
+    /// Returns whether it searched installed packages.
     async fn search_python_files(&self) -> bool {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(1)

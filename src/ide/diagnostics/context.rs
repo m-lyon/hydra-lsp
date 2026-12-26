@@ -294,6 +294,20 @@ impl OpenLaunches<'_> {
                 }))
     }
 
+    /// Whether the search of the installed packages can change the diagnostics of an open document.
+    pub fn can_change(&self, db: &dyn ty_python_semantic::Db, python: PythonConfig) -> bool {
+        python.is_searching_packages(db)
+            && (self.can_find_launch(db, python)
+                || self.open.documents().any(|doc| {
+                    self.contexts(db, python, doc).is_some_and(|found| {
+                        found
+                            .contexts
+                            .iter()
+                            .any(|context| context.can_change(db, python))
+                    })
+                }))
+    }
+
     fn runnable_contexts(
         &self,
         db: &dyn ty_python_semantic::Db,

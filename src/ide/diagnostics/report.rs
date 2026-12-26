@@ -253,6 +253,12 @@ mod tests {
         };
         let early = found(true);
         let last = found(false);
+        python.set_is_searching_packages(&mut db).to(true);
+        let known = OpenLaunches {
+            open: &open,
+            project: None,
+        };
+        assert!(known.can_change(&db, python) || early == last);
         let paths = documents.iter().map(|(path, _)| path.clone());
         paths
             .zip(early.into_iter().zip(last))

@@ -2,6 +2,7 @@
 //! or published after each edit for a push client.
 
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::Result;
@@ -11,7 +12,7 @@ use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
 use crate::compose::OpenSet;
-use crate::context::load_project_file;
+use crate::context::{ProjectFile, load_project_file};
 use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
@@ -105,6 +106,7 @@ impl HydraLspBackend {
         let docs = self.documents();
         let related_information = self.client_features().related_information;
         let launch_files = self.launch_files.clone();
+        let has_partial_diagnostics = self.has_partial_diagnostics.clone();
         move |db, python_config| {
             let open = open_set(&docs, db);
             let diagnostics = document_diagnostics(
@@ -116,8 +118,15 @@ impl HydraLspBackend {
                 &open,
                 related_information,
             );
-            let files = document_launch_files(db, python_config, &open, doc);
-            launch_files.insert(doc, files);
+            let project = load_project(db, python_config);
+            let known = OpenLaunches {
+                open: &open,
+                project: project.as_ref(),
+            };
+            launch_files.insert(doc, known.launch_files(db, python_config, doc));
+            if known.can_change(db, python_config) {
+                has_partial_diagnostics.store(true, Ordering::Relaxed);
+            }
             diagnostics
         }
     }
@@ -246,7 +255,7 @@ impl HydraLspBackend {
         let launch_files = self.launch_files.clone();
         move |db| {
             let open = open_set(&docs, db);
-            let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
+            let project = load_project(db, python_config);
             let known = OpenLaunches {
                 open: &open,
                 project: project.as_ref(),
@@ -351,6 +360,10 @@ impl HydraLspBackend {
     }
 }
 
+fn load_project(db: &HydraDatabase, python_config: PythonConfig) -> Option<ProjectFile> {
+    load_project_file(db, python_config.workspace_root(db)).unwrap_or(None)
+}
+
 /// The files that `doc` depends on through a launch.
 pub(super) fn document_launch_files(
     db: &HydraDatabase,
@@ -358,7 +371,7 @@ pub(super) fn document_launch_files(
     open: &OpenSet,
     doc: Document,
 ) -> HashSet<String> {
-    let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
+    let project = load_project(db, python_config);
     let known = OpenLaunches {
         open,
         project: project.as_ref(),

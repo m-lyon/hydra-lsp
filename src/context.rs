@@ -60,6 +60,11 @@ pub struct Context {
 }
 
 impl Context {
+    /// Whether the search of the installed packages can find a config that this launch uses.
+    pub(crate) fn can_change(&self, db: &dyn ty_python_semantic::Db, python: PythonConfig) -> bool {
+        launch_store(db, python, &self.entry).can_change()
+    }
+
     /// Resolve the search path of this launch.
     pub fn resolve(
         &self,
