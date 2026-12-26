@@ -279,12 +279,18 @@ fn test_a_launch_does_not_apply_to_a_file_that_its_overrides_replace() {
     }
 
     // Hydra rejects the launch, so the file still shows the message.
-    let typo = "[[context]]\nmain = \"app:main\"\noverrides = [\"db=typo\"]\n";
-    let lines = found(&main, typo);
-    assert!(
-        has(&lines, "conf/db/mysql.yaml", "[invalid-runtime-context]"),
-        "{lines:?}"
-    );
+    for overrides in [r#"["db=typo"]"#, r#"["db=postgres", "db.prt=x"]"#] {
+        let project = format!("[[context]]\nmain = \"app:main\"\noverrides = {overrides}\n");
+        let lines = found(&main, &project);
+        assert!(
+            has(&lines, "conf/db/mysql.yaml", "[invalid-runtime-context]"),
+            "{overrides}: {lines:?}"
+        );
+        assert!(
+            !has(&lines, "conf/db/mysql.yaml", "[missing-argument]"),
+            "{overrides}: {lines:?}"
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The files of an installed package that lead to a `ConfigStore` call.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -154,8 +154,8 @@ fn package_mentions_store(db: &dyn ty_python_semantic::Db, file: File) -> bool {
         return mentions(db, file, "ConfigStore");
     };
     read_ahead(db, root);
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
+    let mut pending = VecDeque::from([root.to_path_buf()]);
+    while let Some(directory) = pending.pop_front() {
         if directory_mentions_store(db, DirectoryPath::new(db, directory.clone())) {
             return true;
         }

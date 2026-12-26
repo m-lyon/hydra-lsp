@@ -452,6 +452,10 @@ fn launch_diagnostics(
                 .composed
                 .extend(check.composed_targets(&config.path));
         }
+        for (_, path, _) in &declarations {
+            let launches = by_path.entry(path.as_str().to_string()).or_default();
+            launches.rejected |= !check.composition.errors.is_empty();
+        }
         for found in &check.diagnostics {
             if let Place::File { path, .. } = &found.place {
                 let launches = by_path.entry(path.as_str().to_string()).or_default();
