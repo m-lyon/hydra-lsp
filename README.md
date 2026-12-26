@@ -185,7 +185,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. `hydrust` also reads the configs that the launching code and its imports store in `ConfigStore`, and checks values against their dataclasses. It does not read `hydra-zen` stores, or stores in installed packages.
+In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. `hydrust` also reads the configs that the launching code and its imports store in `ConfigStore`, and checks values against their dataclasses. It does not read `hydra-zen` stores, or stores in installed packages. It reads a `store` call only if the same file gets the store from `ConfigStore`, not if the file imports the store object from another module.
 
 #### Fragments
 

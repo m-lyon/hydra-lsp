@@ -15,7 +15,7 @@ use super::tree::{ComposedEntry, ComposedKind, ComposedNode, ConfigId, Source};
 use super::unknown::{Unknown, UnknownKind};
 use super::value::sweep_function;
 use crate::context::config_store::StoredConfig;
-use crate::context::{Context, Override};
+use crate::context::{Context, Override, is_group_key};
 use crate::python::environment::PythonConfig;
 use crate::yaml::{DEFAULTS_KEY, DefaultsList, HYDRA_KEYWORDS, TARGET_KEY};
 
@@ -683,7 +683,8 @@ fn compose_on(
         let kind = merged.apply_override(item, index);
         let rejected = merged.take_errors();
         let path: Vec<&str> = item.key.split('.').collect();
-        let can_have_group = search_path.store().can_have_group(&item.key);
+        let can_have_group =
+            is_group_key(&item.key) && search_path.store().can_have_group(&item.key);
         if !rejected.is_empty() && can_have_group && can_select_config(item) {
             merged.unknown.push(Unknown {
                 cause: Cause::Override(index),

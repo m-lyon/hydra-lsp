@@ -40,7 +40,7 @@ impl UnresolvedDefault {
             "it is not in the config search path".to_string()
         };
         let hint = hint.unwrap_or(
-            "If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error",
+            "If code that hydrust does not read stores it in `ConfigStore`, this is a false error",
         );
         format!("Could not find the config `{config_path}`: {reason}. {hint}")
     }
@@ -158,11 +158,11 @@ mod tests {
             unresolved_defaults(&db, &search_path, &NoOpenDocuments, "", &defaults(content));
         assert_eq!(
             found[0].message(),
-            "Could not find the config `db/oracle`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "Could not find the config `db/oracle`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
         assert_eq!(
             found[3].message(),
-            "Could not find the config `missing_base`: it is not in the config search path. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "Could not find the config `missing_base`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
         let rule = crate::rules::DiagnosticRule::UnresolvedDefault;
         assert_eq!(UnresolvedDefault::CODE, rule.as_code());
@@ -205,7 +205,7 @@ mod tests {
         );
         assert_eq!(
             found[1].message(),
-            "Could not find the config `db/sqlite`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "Could not find the config `db/sqlite`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
     }
 

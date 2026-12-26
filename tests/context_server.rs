@@ -87,7 +87,7 @@ fn described(diagnostics: &[Diagnostic]) -> Vec<String> {
 const NO_CONTEXT: &str =
     "0: no-runtime-context: No runtime context: the defaults list is not checked";
 
-const ORACLE: &str = "2: unresolved-default: Could not find the config `db/oracle`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error";
+const ORACLE: &str = "2: unresolved-default: Could not find the config `db/oracle`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error";
 
 async fn notify_watched(ctx: &mut TestContext, path: &str, typ: FileChangeType) {
     ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
@@ -525,7 +525,7 @@ async fn test_a_group_created_on_disk_is_seen() {
     assert_eq!(
         described(&next_publish(&mut ctx).await.diagnostics),
         [
-            "1: unresolved-default: Could not find the config `model/resnet`: it is not in the config search path. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "1: unresolved-default: Could not find the config `model/resnet`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         ]
     );
 
@@ -534,7 +534,7 @@ async fn test_a_group_created_on_disk_is_seen() {
     assert_eq!(
         described(&next_publish(&mut ctx).await.diagnostics),
         [
-            "1: unresolved-default: Could not find the config `model/resnet`: the config group `model` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "1: unresolved-default: Could not find the config `model/resnet`: the config group `model` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         ]
     );
 }

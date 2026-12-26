@@ -149,7 +149,7 @@ fn test_a_stored_config_of_a_group_goes_to_its_package() {
     assert_eq!(
         check(&[("app.py", &app), ("conf/config.yaml", config)]),
         [
-            "conf/config.yaml:2:12: error: [unresolved-default] Could not find the config `train/bse`: the config group `train` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "conf/config.yaml:2:12: error: [unresolved-default] Could not find the config `train/bse`: the config group `train` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         ]
     );
     let files = [
@@ -209,7 +209,7 @@ def main(cfg): ...
     assert_eq!(
         call(&[("app.py", app), other], &[]),
         [
-            "app.py:14:71: error: [unresolved-default] Could not find the config `db/mysql`: the config group `db` has no such option. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "app.py:14:71: error: [unresolved-default] Could not find the config `db/mysql`: the config group `db` has no such option. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         ]
     );
 }
@@ -277,7 +277,7 @@ fn test_a_name_that_is_not_a_literal() {
     assert_eq!(
         check(&[("app.py", &grouped), ("conf/config.yaml", &config)]),
         [
-            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If `hydra-zen` or an installed package stores it in `ConfigStore`, this is a false error"
+            "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         ]
     );
     // The name of a file in the group is not affected.
@@ -333,6 +333,24 @@ for name, node in {"mysql": DB}.items():
     assert_eq!(
         call(&files, &["+db={port: many}"]),
         [not_converted("+db={port: many}", "db.port")]
+    );
+}
+
+#[test]
+fn test_a_store_call_with_an_unknown_group_does_not_hide_a_wrong_dotted_key() {
+    let app = app(r#"cs.store(name="base_schema", node={"db": {"port": 1}})
+
+
+def register(group, name, node):
+    ConfigStore.instance().store(group=group, name=name, node=node)
+"#);
+    let files = [("app.py", app.as_str()), ("conf/config.yaml", PRIMARY)];
+    assert_eq!(call(&files, &["db.port=2"]), NONE);
+    assert_eq!(
+        call(&files, &["db.prt=1"]),
+        [
+            "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `db.prt=1`: Could not override `db.prt`: the config has no such key. To add the key, use `+db.prt=1`"
+        ]
     );
 }
 
