@@ -1,5 +1,6 @@
 //! The configs that `ConfigStore` calls store: those that the code of a launch and its imports run, and those of the whole workspace.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -13,13 +14,14 @@ use tower_lsp::lsp_types::Range;
 
 use super::entry::{EntryCode, EntryPoint};
 use super::inferred::{Scope, compose_calls, function_name, is_within, mentions, python_files};
+use super::installed::{InstalledPackage, installed_package};
 use super::launch::strip_extension;
 use super::parent_group;
 use super::python_names::{Literal, PythonNames, argument, has_unpacking};
 use super::store_object::{is_store_call, module_at, packages};
 use crate::compose::{ComposedKind, ComposedNode, PythonLocation, config_node};
-use crate::python::environment::PythonConfig;
-use crate::python::modules::imported_file;
+use crate::python::environment::{PythonConfig, site_packages};
+use crate::python::modules::{ImportedModule, imported_module};
 use crate::python::reachable::parsed_file_for_config;
 use crate::python::structured_config::PythonModule;
 use crate::yaml::{
@@ -66,7 +68,7 @@ impl StoredConfig {
 
 /// A call whose group or name hydrust cannot read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct UnreadCall {
+pub(super) struct UnreadCall {
     call: StoreCall,
     group: Option<String>,
     name: Option<String>,
@@ -324,7 +326,10 @@ fn entry_store<'db>(
 }
 
 fn shown_path(db: &dyn ty_python_semantic::Db, python: PythonConfig, path: &SystemPath) -> String {
-    path.strip_prefix(python.workspace_root(db))
+    let packages = site_packages(db, python).iter();
+    packages
+        .chain([python.workspace_root(db)])
+        .find_map(|root| path.strip_prefix(root).ok())
         .unwrap_or(path)
         .as_str()
         .replace('\\', "/")
@@ -335,6 +340,8 @@ struct Frame {
     steps: Vec<(Step, Time)>,
     next: usize,
     path: SystemPathBuf,
+    /// The installed package of the file.
+    package: Option<Arc<InstalledPackage>>,
     time: Time,
     is_imported: bool,
 }
@@ -344,6 +351,7 @@ enum Task {
     Run(Frame),
     Enter {
         file: File,
+        package: Option<Arc<InstalledPackage>>,
         time: Time,
         is_imported: bool,
     },
@@ -398,6 +406,7 @@ impl<'db> Execution<'db> {
                 steps,
                 next: 0,
                 path: entry.path.clone(),
+                package: None,
                 time: Time::InOrder,
                 is_imported: true,
             })
@@ -407,6 +416,7 @@ impl<'db> Execution<'db> {
             if let Ok(file) = system_path_to_file(db, package.join("__init__.py")) {
                 execution.tasks.push(Task::Enter {
                     file,
+                    package: None,
                     time: Time::InOrder,
                     is_imported: true,
                 });
@@ -426,12 +436,14 @@ impl<'db> Execution<'db> {
                 }
                 Task::Enter {
                     file,
+                    package,
                     time,
                     is_imported,
                 } => {
                     let (file, time, is_imported) = (*file, *time, *is_imported);
+                    let package = package.take();
                     self.tasks.pop();
-                    self.enter(file, time, is_imported);
+                    self.enter(file, package, time, is_imported);
                     continue;
                 }
             };
@@ -445,10 +457,11 @@ impl<'db> Execution<'db> {
             let time = time.max(frame.time);
             match step.action {
                 Action::Import(import) => {
-                    let path = frame.path.clone();
-                    let files = self.files_of(&import, &path);
-                    let tasks = files.into_iter().map(|file| Task::Enter {
+                    let (path, package) = (frame.path.clone(), frame.package.clone());
+                    let files = self.files_of(&import, &path, package);
+                    let tasks = files.into_iter().map(|(file, package)| Task::Enter {
                         file,
+                        package,
                         time,
                         is_imported: is_run,
                     });
@@ -470,7 +483,13 @@ impl<'db> Execution<'db> {
     }
 
     /// Run `file` for an import at `time`. `is_imported` is whether the import always runs.
-    fn enter(&mut self, file: File, time: Time, is_imported: bool) {
+    fn enter(
+        &mut self,
+        file: File,
+        package: Option<Arc<InstalledPackage>>,
+        time: Time,
+        is_imported: bool,
+    ) {
         if self.imported.contains(&file) {
             return;
         }
@@ -497,37 +516,46 @@ impl<'db> Execution<'db> {
             steps: steps.map(|step| (step.clone(), step.time())).collect(),
             next: 0,
             path: path.to_path_buf(),
+            package,
             time,
             is_imported,
         }));
     }
 
-    /// The files that `import`, in the file `importer`, runs.
-    fn files_of(&self, import: &Import, importer: &SystemPath) -> Vec<File> {
-        let names: Vec<&str> = import.module.split('.').filter(|n| !n.is_empty()).collect();
-        if import.level > 0 {
-            let base = importer.ancestors().nth(import.level as usize);
-            return base.map_or(Vec::new(), |base| self.files_below(base, &names));
+    /// The files that `import` runs in the file `importer` of `package`, each with its
+    /// installed package.
+    fn files_of(
+        &self,
+        import: &Import,
+        importer: &SystemPath,
+        package: Option<Arc<InstalledPackage>>,
+    ) -> Vec<(File, Option<Arc<InstalledPackage>>)> {
+        if let Some(package) = package {
+            let files = package.files_of(self.db, import, importer).into_iter();
+            return files
+                .filter(|file| package.can_store(*file))
+                .map(|file| (file, Some(package.clone())))
+                .collect();
         }
-        let Some(top) = names.first() else {
-            return Vec::new();
-        };
-        let package = self.package.as_deref();
-        if imported_file(self.db, self.python, top, package).is_none() {
-            return self.files_below(&self.script_directory, &names);
+        let names = import.names();
+        let own = self.package.as_deref();
+        let find = |module: &str| imported_module(self.db, self.python, module, own);
+        if import.level > 0 || names.first().is_some_and(|top| find(top).is_none()) {
+            let files = import.files_from(self.db, importer, &self.script_directory);
+            return files.into_iter().map(|file| (file, None)).collect();
         }
+        let mut installed = None;
         (1..=names.len())
-            .filter_map(|count| {
-                let module = names[..count].join(".");
-                imported_file(self.db, self.python, &module, package).flatten()
+            .filter_map(|count| match find(&names[..count].join("."))? {
+                ImportedModule::Own(file) => Some((file, None)),
+                ImportedModule::Installed(file) => {
+                    let package = installed
+                        .get_or_insert_with(|| installed_package(self.db, self.python, &names));
+                    let is_read = package.can_store(file);
+                    is_read.then(|| (file, Some(package.clone())))
+                }
+                ImportedModule::NotRead => None,
             })
-            .collect()
-    }
-
-    /// The file of each module of the dotted name `names` in the directory `base`.
-    fn files_below(&self, base: &SystemPath, names: &[&str]) -> Vec<File> {
-        (1..=names.len())
-            .filter_map(|count| module_at(self.db, base, &names[..count]))
             .collect()
     }
 }
@@ -573,14 +601,43 @@ fn entry_steps(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Import {
+pub(super) struct Import {
     /// How many dots are before the name.
     level: u32,
     module: String,
 }
 
+impl Import {
+    fn names(&self) -> Vec<&str> {
+        self.module
+            .split('.')
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    /// The files that the import runs in the file `importer`, if absolute names start in the
+    /// directory `root`.
+    pub(super) fn files_from(
+        &self,
+        db: &dyn ruff_db::Db,
+        importer: &SystemPath,
+        root: &SystemPath,
+    ) -> Vec<File> {
+        let base = match self.level {
+            0 => Some(root),
+            level => importer.ancestors().nth(level as usize),
+        };
+        let names = self.names();
+        base.map_or(Vec::new(), |base| {
+            (1..=names.len())
+                .filter_map(|count| module_at(db, base, &names[..count]))
+                .collect()
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     Import(Import),
     Store {
         config: Arc<StoredConfig>,
@@ -591,14 +648,14 @@ enum Action {
 
 /// An import or a `store` call of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Step {
-    action: Action,
+pub(super) struct Step {
+    pub(super) action: Action,
     start: TextSize,
     function: Option<String>,
     /// Whether it is in a branch that does not always run.
     is_conditional: bool,
     /// Whether it is below `if __name__ == "__main__"`.
-    is_script_only: bool,
+    pub(super) is_script_only: bool,
 }
 
 impl Step {
@@ -615,21 +672,22 @@ impl Step {
 
 /// The imports and the `store` calls of `file`, in their order in the file.
 #[salsa::tracked(returns(clone))]
-fn file_steps(db: &dyn ty_python_semantic::Db, python: PythonConfig, file: File) -> Arc<Vec<Step>> {
+pub(super) fn file_steps(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
+) -> Arc<Vec<Step>> {
     let parsed = parsed_file_for_config(db, python, file);
     let Some(path) = file.path(db).as_system_path() else {
         return Arc::default();
     };
-    let module = mentions(db, file, ".store")
-        .then(|| PythonModule::new(db, python, file))
-        .flatten();
     let shown_path = shown_path(db, python, path);
     let mut finder = StepFinder {
         db,
         python,
         file,
         names: PythonNames::of(parsed.suite()),
-        module,
+        module: OnceCell::new(),
         call: |range| StoreCall {
             location: PythonLocation {
                 file,
@@ -653,8 +711,8 @@ struct StepFinder<'a, 'db, C> {
     python: PythonConfig,
     file: File,
     names: PythonNames<'a>,
-    /// `None` if the file stores no config.
-    module: Option<PythonModule<'db>>,
+    /// Read for the first `store` call.
+    module: OnceCell<Option<PythonModule<'db>>>,
     call: C,
     /// The start of the block of statements that is read.
     block: TextSize,
@@ -718,7 +776,8 @@ impl<'a, C: Fn(Range) -> StoreCall> StepFinder<'a, '_, C> {
     }
 
     fn store(&mut self, call: &'a ast::ExprCall) {
-        let Some(module) = &self.module else {
+        let read = || PythonModule::new(self.db, self.python, self.file);
+        let Some(module) = self.module.get_or_init(read) else {
             return;
         };
         let text = |name, position| {

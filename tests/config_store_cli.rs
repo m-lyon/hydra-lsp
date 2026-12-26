@@ -70,6 +70,23 @@ fn call(files: &[(&str, &str)], overrides: &[&str]) -> Vec<String> {
     run(workspace(files).path(), &args)
 }
 
+/// `files` with a virtual environment that has the installed files `packages`.
+fn with_packages(files: &[(&str, &str)], packages: &[(&str, &str)]) -> TempDir {
+    let dir = workspace(files);
+    let site_packages = match cfg!(windows) {
+        true => ".venv/Lib/site-packages",
+        false => ".venv/lib/python3.12/site-packages",
+    };
+    fs::create_dir_all(dir.path().join("base/bin")).unwrap();
+    let home = dir.path().join("base/bin");
+    let settings = format!("home = {}\nversion = 3.12.0\n", home.display());
+    write(dir.path(), ".venv/pyvenv.cfg", &settings);
+    for (path, contents) in packages {
+        write(dir.path(), &format!("{site_packages}/{path}"), contents);
+    }
+    dir
+}
+
 /// [`APP`] with `calls` in place of its `store` call.
 fn app(calls: &str) -> String {
     APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", calls)
@@ -457,6 +474,88 @@ fn test_files_can_share_one_store_object() {
         ("conf/config.yaml", &config),
     ];
     assert_eq!(check(&files), [NOT_IN_CLASS]);
+}
+
+/// Stores [`TrainConfig`](APP) as `base_schema`.
+const SCHEMAS: &str = "from dataclasses import dataclass\n\nfrom hydra.core.config_store import ConfigStore\n\n\n@dataclass\nclass TrainConfig:\n    epochs: int = 10\n\n\nConfigStore.instance().store(name=\"base_schema\", node=TrainConfig)\n";
+
+#[test]
+fn test_a_config_can_come_from_an_installed_package() {
+    let config = format!("{PRIMARY}epoch: 20\n");
+    let check = |import: &str, packages: &[(&str, &str)]| {
+        let app = format!(
+            "import hydra\n{import}\n\n@hydra.main(config_path=\"conf\", config_name=\"config\", version_base=None)\ndef main(cfg): ...\n"
+        );
+        let files = [("app.py", app.as_str()), ("conf/config.yaml", &config)];
+        let dir = with_packages(&files, packages);
+        run(dir.path(), &["check", "conf", "--python", ".venv"])
+    };
+    let init = ("lib/__init__.py", "from .configs import schemas\n");
+    let sub = ("lib/configs/__init__.py", "");
+    let schemas = ("lib/configs/schemas.py", SCHEMAS);
+    let unused = ("lib/other.py", "import numpy\n");
+    assert_eq!(
+        check("import lib", &[init, sub, schemas, unused]),
+        [NOT_IN_CLASS]
+    );
+    let empty = ("lib/__init__.py", "");
+    for import in [
+        "import lib.configs.schemas",
+        "from lib.configs import schemas",
+    ] {
+        assert_eq!(check(import, &[empty, sub, schemas]), [NOT_IN_CLASS]);
+    }
+    assert_eq!(
+        check("import schemas", &[("schemas.py", SCHEMAS)]),
+        [NOT_IN_CLASS]
+    );
+
+    let not_found = [
+        "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error",
+    ];
+    // No import of the package reaches the call.
+    assert_eq!(check("import lib", &[empty, sub, schemas]), not_found);
+    assert_eq!(check("import os", &[init, sub, schemas]), not_found);
+    // Another package imports the one that stores the config.
+    let other = ("other/__init__.py", "import lib\n# ConfigStore\n");
+    assert_eq!(
+        check("import other", &[other, init, sub, schemas]),
+        not_found
+    );
+}
+
+#[test]
+fn test_a_store_call_of_an_installed_package_can_give_the_primary_config() {
+    let app = "import hydra\nimport lib\n\n@hydra.main(config_path=\"conf\", config_name=\"base\", version_base=None)\ndef main(cfg): ...\n";
+    let lib = "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"base\", node={\"defaults\": [{\"db\": \"mysql\"}]})\n";
+    let files = [
+        ("app.py", app),
+        ("conf/db/mysql.yaml", "defaults:\n  - missing\n"),
+    ];
+    let dir = with_packages(&files, &[("lib/__init__.py", lib)]);
+    let found = run(dir.path(), &["check", "conf", "--python", ".venv"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("conf/db/mysql.yaml:2:5: error: [unresolved-default]"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn test_a_shared_store_object_can_come_from_an_installed_package() {
+    let app = APP.replace(
+        "from hydra.core.config_store import ConfigStore",
+        "from lib.store import cs",
+    );
+    let app = app.replace("cs = ConfigStore.instance()\n", "");
+    let config = format!("{PRIMARY}epoch: 20\n");
+    let files = [("app.py", app.as_str()), ("conf/config.yaml", &config)];
+    let store = "from hydra.core.config_store import ConfigStore\n\ncs = ConfigStore.instance()\n";
+    let dir = with_packages(&files, &[("lib/__init__.py", ""), ("lib/store.py", store)]);
+    assert_eq!(
+        run(dir.path(), &["check", "conf", "--python", ".venv"]),
+        [NOT_IN_CLASS]
+    );
 }
 
 #[test]

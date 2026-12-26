@@ -79,7 +79,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `goto_definition` | `composed_lookup` → snapshot → **latency pool** |
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
-| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **worker pool** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches` and then `workspace_store` through `search_python_files` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read |
+| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **worker pool** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches`, `workspace_store` and then `launch_store` for each launch, through `search_python_files` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read |
 | `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the Python search. If the search still runs, salsa blocks the job until it ends |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |

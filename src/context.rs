@@ -7,6 +7,7 @@ mod entry;
 mod expand;
 mod glob;
 mod inferred;
+mod installed;
 mod launch;
 mod main_decorator;
 mod overrides;

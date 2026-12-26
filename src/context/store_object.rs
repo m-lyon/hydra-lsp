@@ -11,7 +11,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::inferred::Scope;
 use crate::python::environment::PythonConfig;
-use crate::python::modules::imported_file;
+use crate::python::modules::{ImportedModule, imported_module};
 use crate::python::reachable::parsed_file_for_config;
 
 const STORE_MODULE: &str = "hydra.core.config_store";
@@ -670,9 +670,12 @@ impl Search<'_> {
         }
         let directory = module.importer.parent()?;
         let package = top_package(self.db, directory);
-        let find = |name: &str| imported_file(self.db, self.python, name, package);
+        let find = |name: &str| imported_module(self.db, self.python, name, package);
         if find(names.first()?).is_some() {
-            return find(&names.join(".")).flatten();
+            return match find(&names.join("."))? {
+                ImportedModule::Own(file) | ImportedModule::Installed(file) => Some(file),
+                ImportedModule::NotRead => None,
+            };
         }
         // Python also imports from the directory of a script, which can be above the importer.
         let root = self.python.workspace_root(self.db);

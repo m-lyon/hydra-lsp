@@ -116,6 +116,11 @@ pub(super) fn program_for_environment<'db>(
     Program::new(db, PythonPlatform::default(), environment)
 }
 
+/// The directories that have the installed packages.
+pub(crate) fn site_packages(db: &dyn ruff_db::Db, config: PythonConfig) -> &[SystemPathBuf] {
+    &discovered_environment(db, config).site_packages
+}
+
 pub(crate) fn python_version_with_source(
     db: &dyn ruff_db::Db,
     config: PythonConfig,

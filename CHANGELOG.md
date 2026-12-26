@@ -15,7 +15,7 @@
 - Added the `unclear-import` diagnostic, an information for a `ConfigStore` config when `hydrust` does not know if the launching code imports the call that stores it, or which call runs last.
 - A mapping that merges onto an interpolation, such as `${train}` or `${.x}`, now merges onto a copy of its target, as in Hydra. If `hydrust` cannot resolve the interpolation, only that value is not checked.
 - In a runtime context, signature help and semantic tokens use the composed config, so they work on an argument whose `_target_` is in another config.
-- In a runtime context, `hydrust` reads the configs that the launching code and its imports store in `ConfigStore`, and checks values against their dataclasses. A change to a frozen dataclass is an error, as in Hydra. Go to definition on a defaults-list entry opens the dataclass, or the `store` call.
+- In a runtime context, `hydrust` reads the configs that the launching code and its imports store in `ConfigStore`, also in installed packages, and checks values against their dataclasses. A change to a frozen dataclass is an error, as in Hydra. Go to definition on a defaults-list entry opens the dataclass, or the `store` call.
 - `_convert_: object` now passes a structured config as an instance of its dataclass.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument or a `???` value in a fragment is reported only in a runtime context that loads it.

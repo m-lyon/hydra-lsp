@@ -155,3 +155,45 @@ async fn a_change_to_the_dataclass_refreshes_the_open_config() {
     changed(&mut ctx, "app.py", FileChangeType::CHANGED).await;
     assert_eq!(next_messages(&mut ctx).await, [""; 0]);
 }
+
+#[tokio::test]
+async fn a_change_to_an_installed_package_refreshes_the_open_config() {
+    let mut ctx = context();
+    let site_packages = match cfg!(windows) {
+        true => ".venv/Lib/site-packages",
+        false => ".venv/lib/python3.12/site-packages",
+    };
+    let home = ctx.workspace.path().join("base/bin");
+    fs::create_dir_all(&home).unwrap();
+    let settings = format!("home = {}\nversion = 3.12.0\n", home.display());
+    write(&ctx, ".venv/pyvenv.cfg", &settings);
+    let library = format!("{site_packages}/lib.py");
+    write(&ctx, &library, "");
+    write(
+        &ctx,
+        "app.py",
+        &APP.replace("import hydra\n", "import hydra\nimport lib\n"),
+    );
+    let config = "defaults:\n  - extra\n  - _self_\n";
+    write(&ctx, "conf/config.yaml", config);
+    let interpreter = ctx.workspace.path().join(".venv");
+    ctx.initialize_with_settings(serde_json::json!({
+        "pythonInterpreter": interpreter.to_str().unwrap()
+    }))
+    .await;
+    ctx.open_document("conf/config.yaml", config.to_string())
+        .await;
+    let found = next_messages(&mut ctx).await;
+    assert!(
+        found[0].starts_with("Could not find the config `extra`"),
+        "{found:?}"
+    );
+
+    write(
+        &ctx,
+        &library,
+        "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"extra\", node={})\n",
+    );
+    changed(&mut ctx, &library, FileChangeType::CHANGED).await;
+    assert_eq!(next_messages(&mut ctx).await, [""; 0]);
+}

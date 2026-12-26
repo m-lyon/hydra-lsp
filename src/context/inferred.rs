@@ -15,7 +15,7 @@ use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::Context;
-use super::config_store::{Stored, workspace_store};
+use super::config_store::{Stored, launch_store, workspace_store};
 use super::entry::{EntryCode, EntryPoint};
 use super::launch::strip_extension;
 use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
@@ -71,8 +71,11 @@ pub(super) struct PythonLaunch {
 /// Search the Python files of the workspace for launches, so that the result is in the cache
 /// when a config needs it.
 pub(crate) fn search_python_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) {
-    workspace_launches(db, python);
+    let launches = workspace_launches(db, python);
     workspace_store(db, python);
+    for launch in launches.values().flatten() {
+        launch_store(db, python, &launch.context.entry);
+    }
 }
 
 /// The launches of the Python files whose primary config is the config file `path`.
@@ -94,14 +97,17 @@ pub(super) fn python_launches(
             .primary_file(db, open, &search_path)
             .is_some_and(|file| same_path(&file.path, path))
     });
-    let store = workspace_store(db, python);
+    let is_stored = |context: &Context, primary: &str| {
+        let store = launch_store(db, python, &context.entry);
+        store.find(primary).is_some()
+    };
     let stored = by_file_name.values().flatten().filter(|launch| {
         launch.problem.is_none()
             && launch
                 .context
                 .primary_config
                 .as_deref()
-                .is_some_and(|primary| store.find(primary).is_some())
+                .is_some_and(|primary| is_stored(&launch.context, primary))
             && has_stored_primary(db, python, open, &launch.context)
             && reach(db, python, open, &launch.context, path) == Reach::Reached
     });
