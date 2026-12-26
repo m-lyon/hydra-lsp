@@ -11,16 +11,18 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Function signatures with parameter details
   - Class information and docstrings
   - Type annotations
-  - Value of an interpolation such as `${db.port}`
-- ✅ **Go to Definition**: Jump from YAML `_target_` to Python source file, from a defaults-list entry to the config it selects, or from an interpolation to the key it names
+  - Values of interpolations
+- ✅ **Go to Definition**: Jump from `yaml`:
+  - `_target_` to Python source file
+  - a defaults-list entry to its config source
+  - an interpolation to its definition
 - ✅ **Diagnostics**: Parameter validation including:
   - Unknown parameters (unless `**kwargs` present)
   - Missing required parameters
   - Positional-only parameters passed by name instead of through `_args_`
   - Basic `_target_` format validation
   - OmegaConf missing values (`???`)
-  - Interpolations that name a missing key, when [runtime context](#runtime-context) is provided
-  - Values from a resolver such as `${gpus:}`, whose type `hydrust` does not know
+  - Unresolved interpolations, when [runtime context](#runtime-context) is provided
 - Selecting a missing or invalid [Defaults List](https://hydra.cc/docs/tutorials/structured_config/defaults/) entry or override, when [runtime context](#runtime-context) is provided
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
@@ -28,7 +30,8 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Parameter keys (parameter tokens)
   - Values (string, number, and property tokens)
   - Interpolations (variable and function tokens)
-- ✅ **Completion**: Completes the keys of an interpolation
+- ✅ **Completion**: Provides suggestions for:
+  - the keys of an interpolation
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features
