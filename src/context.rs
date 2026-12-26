@@ -13,6 +13,7 @@ mod overrides;
 mod project;
 mod python_names;
 mod reach;
+mod store_object;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;

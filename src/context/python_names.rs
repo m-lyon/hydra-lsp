@@ -8,7 +8,6 @@ use ruff_python_ast::{self as ast, Expr, Stmt};
 use crate::compose::VersionBase;
 
 const HYDRA_MODULE: &str = "hydra";
-const CONFIG_STORE: &str = "hydra.core.config_store.ConfigStore";
 const VERSION_BASE: &str = "version_base";
 pub(super) const OVERRIDES: &str = "overrides";
 
@@ -54,8 +53,6 @@ enum Imported<'a> {
 #[derive(Default)]
 pub(super) struct PythonNames<'a> {
     imports: Vec<(&'a str, Imported<'a>)>,
-    /// The names bound to `ConfigStore.instance()`, once for each time.
-    stores: Vec<&'a str>,
     constants: HashMap<&'a str, Literal<'a>>,
     /// The module-level names that hold a list or a tuple, with its items.
     sequences: HashMap<&'a str, &'a [Expr]>,
@@ -128,56 +125,6 @@ impl<'a> PythonNames<'a> {
             .iter()
             .filter(|(bound, _)| *bound == name.id.as_str())
             .map(|(_, imported)| *imported)
-    }
-
-    /// The absolute name of what `expr` names, such as `hydra.core.config_store.ConfigStore`.
-    fn qualified(&self, expr: &'a Expr) -> Option<String> {
-        match expr {
-            Expr::Name(name) => self.imported(name).next().map(|imported| match imported {
-                Imported::Module(module) => module.to_string(),
-                Imported::Member(module, member) => format!("{module}.{member}"),
-            }),
-            Expr::Attribute(attribute) => Some(format!(
-                "{}.{}",
-                self.qualified(&attribute.value)?,
-                attribute.attr
-            )),
-            _ => None,
-        }
-    }
-
-    fn is_config_store(&self, class: &'a Expr) -> bool {
-        self.qualified(class).as_deref() == Some(CONFIG_STORE)
-    }
-
-    /// Whether `expr` is `ConfigStore.instance()` or `ConfigStore()`, which are the same object.
-    fn is_store_instance(&self, expr: &'a Expr) -> bool {
-        let Expr::Call(call) = expr else {
-            return false;
-        };
-        self.is_config_store(&call.func)
-            || matches!(
-                &*call.func,
-                Expr::Attribute(callee)
-                    if callee.attr.as_str() == "instance" && self.is_config_store(&callee.value)
-            )
-    }
-
-    /// Whether `callee` is the `store` method of the `ConfigStore`, also through a name such as
-    /// `cs`.
-    pub(super) fn is_store_call(&self, callee: &'a Expr) -> bool {
-        let Expr::Attribute(callee) = callee else {
-            return false;
-        };
-        callee.attr.as_str() == "store"
-            && match &*callee.value {
-                Expr::Name(name) => {
-                    let name = name.id.as_str();
-                    let instances = self.stores.iter().filter(|store| **store == name).count();
-                    instances > 0 && self.bindings.get(name).map(Vec::len) == Some(instances)
-                }
-                instance => self.is_store_instance(instance),
-            }
     }
 
     /// The value of `expr`: a literal, or a name that the module binds once, to a literal.
@@ -322,21 +269,6 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
                     }
                 }
             }
-            Stmt::Assign(assign) => {
-                if let [Expr::Name(name)] = assign.targets.as_slice()
-                    && self.is_store_instance(&assign.value)
-                {
-                    self.stores.push(name.id.as_str());
-                }
-            }
-            Stmt::AnnAssign(assign) => {
-                if let Expr::Name(name) = &*assign.target
-                    && let Some(value) = &assign.value
-                    && self.is_store_instance(value)
-                {
-                    self.stores.push(name.id.as_str());
-                }
-            }
             Stmt::FunctionDef(function) => self.bind(function.name.as_str(), Binding::Other),
             Stmt::ClassDef(class) => self.bind(class.name.as_str(), Binding::Other),
             _ => {}
@@ -363,11 +295,6 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
 
     fn visit_parameter(&mut self, parameter: &'a ast::Parameter) {
         self.bind(parameter.name.as_str(), Binding::Parameter);
-        if let Some(annotation) = &parameter.annotation
-            && self.is_config_store(annotation)
-        {
-            self.stores.push(parameter.name.as_str());
-        }
         visitor::walk_parameter(self, parameter);
     }
 

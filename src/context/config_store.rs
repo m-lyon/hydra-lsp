@@ -16,6 +16,7 @@ use super::inferred::{Scope, compose_calls, function_name, is_within, mentions, 
 use super::launch::strip_extension;
 use super::parent_group;
 use super::python_names::{Literal, PythonNames, argument, has_unpacking};
+use super::store_object::{is_store_call, module_at, packages};
 use crate::compose::{ComposedKind, ComposedNode, PythonLocation, config_node};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::imported_file;
@@ -267,7 +268,7 @@ pub(crate) fn workspace_store(
 ) -> Arc<ConfigStore> {
     let mut store = ConfigStore::default();
     for file in python_files(db, python).iter() {
-        if !mentions(db, *file, "ConfigStore") {
+        if !mentions(db, *file, ".store") {
             continue;
         }
         for step in file_steps(db, python, *file).iter() {
@@ -376,10 +377,7 @@ impl<'db> Execution<'db> {
         file: File,
     ) -> Self {
         let directory = entry.path.parent().unwrap_or(&entry.path);
-        let packages: Vec<&SystemPath> = directory
-            .ancestors()
-            .take_while(|directory| system_path_to_file(db, directory.join("__init__.py")).is_ok())
-            .collect();
+        let packages: Vec<&SystemPath> = packages(db, directory).collect();
         let mut execution = Self {
             db,
             python,
@@ -528,18 +526,9 @@ impl<'db> Execution<'db> {
 
     /// The file of each module of the dotted name `names` in the directory `base`.
     fn files_below(&self, base: &SystemPath, names: &[&str]) -> Vec<File> {
-        let mut directory = base.to_path_buf();
-        let mut files = Vec::new();
-        for name in names {
-            directory.push(name);
-            let module = format!("{directory}.py");
-            files.extend(
-                system_path_to_file(self.db, directory.join("__init__.py"))
-                    .or_else(|_| system_path_to_file(self.db, module))
-                    .ok(),
-            );
-        }
-        files
+        (1..=names.len())
+            .filter_map(|count| module_at(self.db, base, &names[..count]))
+            .collect()
     }
 }
 
@@ -631,11 +620,14 @@ fn file_steps(db: &dyn ty_python_semantic::Db, python: PythonConfig, file: File)
     let Some(path) = file.path(db).as_system_path() else {
         return Arc::default();
     };
-    let module = mentions(db, file, "ConfigStore")
+    let module = mentions(db, file, ".store")
         .then(|| PythonModule::new(db, python, file))
         .flatten();
     let shown_path = shown_path(db, python, path);
     let mut finder = StepFinder {
+        db,
+        python,
+        file,
         names: PythonNames::of(parsed.suite()),
         module,
         call: |range| StoreCall {
@@ -657,6 +649,9 @@ fn file_steps(db: &dyn ty_python_semantic::Db, python: PythonConfig, file: File)
 }
 
 struct StepFinder<'a, 'db, C> {
+    db: &'db dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
     names: PythonNames<'a>,
     /// `None` if the file stores no config.
     module: Option<PythonModule<'db>>,
@@ -855,7 +850,7 @@ impl<'a, C: Fn(Range) -> StoreCall> Visitor<'a> for StepFinder<'a, '_, C> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         visitor::walk_expr(self, expr);
         if let Expr::Call(call) = expr
-            && self.names.is_store_call(&call.func)
+            && is_store_call(self.db, self.python, self.file, &self.scopes, &call.func)
         {
             self.store(call);
         }
@@ -917,6 +912,166 @@ mod tests {
         );
         // Another object with a method `store`.
         assert_eq!(from_source("db = connect()\ndb.store('x', {})\n"), [""; 0]);
+    }
+
+    #[test]
+    fn a_store_object_can_have_any_name() {
+        for source in [
+            "db = ConfigStore.instance()\ndb.store('x', {})\n",
+            "a = b = ConfigStore.instance()\nb.store('x', {})\n",
+            "cs = ConfigStore.instance(); registry = cs\nregistry.store('x', {})\n",
+            "cs: ConfigStore = make()\ncs.store('x', {})\n",
+            "def add(cs: 'ConfigStore'):\n    cs.store('x', {})\n",
+            "cs = ConfigStore.instance()\ndef add(): cs.store('x', {})\ndef other(cs): ...\n",
+            "cs = connect()\ndef add(cs: ConfigStore): cs.store('x', {})\n",
+        ] {
+            assert_eq!(from_source(source), ["x a.py:3"], "{source}");
+        }
+        // Another object with the name `cs`.
+        for source in [
+            "cs = ConfigStore.instance()\ncs = connect()\ncs.store('x', {})\n",
+            "cs = ConfigStore.instance()\ndef add(cs): cs.store('x', {})\n",
+            "a = b\nb = a\na.store('x', {})\n",
+        ] {
+            assert_eq!(from_source(source), [""; 0], "{source}");
+        }
+    }
+
+    #[test]
+    fn a_name_has_the_value_of_its_last_assignment() {
+        let own = "cs = ConfigStore.instance()\n";
+        for (source, line) in [
+            (format!("{own}cs.store('x', {{}})\ncs = 1\n"), 3),
+            (format!("cs = connect()\n{own}cs.store('x', {{}})\n"), 4),
+            (
+                format!("cs = connect()\ndef f():\n    {own}    cs.store('x', {{}})\n"),
+                5,
+            ),
+            (
+                format!("cs = None\nif FAST:\n    {own}cs.store('x', {{}})\n"),
+                5,
+            ),
+            (
+                format!("cs = connect()\nif FAST:\n    {own}    cs.store('x', {{}})\n"),
+                5,
+            ),
+            (
+                format!(
+                    "cs = None\ndef f():\n    global cs\n    {own}def g(): cs.store('x', {{}})\n"
+                ),
+                6,
+            ),
+            (format!("{own}def f(cs=cs):\n    cs.store('x', {{}})\n"), 4),
+            (
+                format!("{own}f(lambda cs: 1, [cs for cs in y])\ncs.store('x', {{}})\n"),
+                4,
+            ),
+        ] {
+            assert_eq!(from_source(&source), [format!("x a.py:{line}")], "{source}");
+        }
+        for source in [
+            format!("{own}cs = connect()\ncs.store('x', {{}})\n"),
+            format!("{own}def f(cs): cs.store('x', {{}})\n"),
+            format!("{own}if FAST:\n    cs = connect()\ncs.store('x', {{}})\n"),
+            format!("{own}for i in y:\n    cs.store('x', {{}})\n    cs = connect()\n"),
+            format!("{own}with connect() as cs:\n    cs.store('x', {{}})\n"),
+            "a = b\nb = a\na.store('x', {})\n".to_string(),
+        ] {
+            assert_eq!(from_source(&source), [""; 0], "{source}");
+        }
+    }
+
+    #[test]
+    fn a_store_object_can_be_an_attribute() {
+        let init = "    def __init__(self): self.db = ConfigStore.instance()\n";
+        let add = "    def add(self): self.db.store('x', {})\n";
+        for source in [
+            format!("class A:\n{init}{add}"),
+            format!("class A:\n    db = ConfigStore.instance()\n{add}"),
+            format!("class A:\n    db: ConfigStore\n{add}"),
+            format!("class A:\n    db: ConfigStore | None = None\n{add}"),
+            format!("class A:\n    def __init__(self, cs: ConfigStore): self.db = cs\n{add}"),
+            format!("class A:\n{init}A().db.store('x', {{}})\n"),
+        ] {
+            assert_eq!(from_source(&source), ["x a.py:4"], "{source}");
+        }
+        for source in [
+            format!("class A:\n{init}class B(A):\n{add}"),
+            format!("class A:\n{init}a = A()\na.db.store('x', {{}})\n"),
+            format!("class A:\n{init}def f(a: A):\n    a.db.store('x', {{}})\n"),
+        ] {
+            assert_eq!(from_source(&source), ["x a.py:5"], "{source}");
+        }
+        // In a base class of another file.
+        let base = format!("{IMPORT}class A:\n{init}");
+        let child = format!("from base import A\nclass B(A):\n{add}");
+        let files = [("base.py", base.as_str()), ("child.py", &child)];
+        assert_eq!(stored(&files), ["x child.py:3"]);
+
+        for source in [
+            format!("class A:\n    def __init__(self, db): self.db = db\n{add}"),
+            format!("class A:\n{init}    def reset(self): self.db = connect()\n{add}"),
+            format!("class A:\n{init}class B:\n{add}"),
+        ] {
+            assert_eq!(from_source(&source), [""; 0], "{source}");
+        }
+    }
+
+    #[test]
+    fn a_store_object_can_come_from_another_file() {
+        let made = format!("{IMPORT}cs = ConfigStore.instance()\n");
+        for (init, user) in [
+            ("", "from p.made import cs\ncs.store('x', {})\n"),
+            ("", "from p.made import cs as db\ndb.store('x', {})\n"),
+            ("", "from .made import cs\ncs.store('x', {})\n"),
+            ("", "from . import made\nmade.cs.store('x', {})\n"),
+            ("", "from p import made as m\nm.cs.store('x', {})\n"),
+            ("", "import p.made\np.made.cs.store('x', {})\n"),
+            ("", "import p.made as m\nm.cs.store('x', {})\n"),
+            ("", "from .made import *\ncs.store('x', {})\n"),
+            (
+                "",
+                "from .made import ConfigStore\nConfigStore.instance().store('x', {})\n",
+            ),
+            (
+                "from .made import cs\n",
+                "from p import cs\ncs.store('x', {})\n",
+            ),
+            (
+                "from .made import *\n",
+                "from . import cs\ncs.store('x', {})\n",
+            ),
+            (
+                "from .made import cs as registry\n",
+                "import p\np.registry.store('x', {})\n",
+            ),
+        ] {
+            let files = [
+                ("p/__init__.py", init),
+                ("p/made.py", &made),
+                ("p/user.py", user),
+            ];
+            assert_eq!(stored(&files), ["x p/user.py:2"], "{init}{user}");
+        }
+        // The files of a script directory below the workspace root.
+        let files = [
+            ("scripts/made.py", made.as_str()),
+            (
+                "scripts/p/user.py",
+                "from made import cs\ncs.store('x', {})\n",
+            ),
+        ];
+        assert_eq!(stored(&files), ["x scripts/p/user.py:2"]);
+
+        for made in [
+            "cs = connect()\n",
+            "def f():\n    from hydra.core.config_store import ConfigStore\n    cs = ConfigStore.instance()\n",
+            "from user import cs\n",
+        ] {
+            let user = "from made import cs\ncs.store('x', {})\n";
+            let files = [("made.py", made), ("user.py", user)];
+            assert_eq!(stored(&files), [""; 0], "{made}");
+        }
     }
 
     #[test]

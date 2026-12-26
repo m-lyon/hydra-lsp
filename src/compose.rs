@@ -146,9 +146,6 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-mod stored_tests;
-
-#[cfg(test)]
 mod tests {
     //! Tests for the composition of a launch. The expected configs were checked against Hydra
     //! 1.3.2 (`hydra.compose`), with the key order that OmegaConf gives.

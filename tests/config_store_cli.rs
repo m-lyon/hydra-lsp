@@ -443,6 +443,23 @@ cs.store(group="db", name="base", node={"defaults": ["missing"]})
 }
 
 #[test]
+fn test_files_can_share_one_store_object() {
+    let schemas = "from dataclasses import dataclass\n\nfrom my_app.store import registry as db\n\n\n@dataclass\nclass TrainConfig:\n    epochs: int = 10\n\n\ndb.store(name=\"base_schema\", node=TrainConfig)\n";
+    let store =
+        "from hydra.core.config_store import ConfigStore\n\nregistry = ConfigStore.instance()\n";
+    let app = "import hydra\n\nimport my_app.schemas\n\n\n@hydra.main(config_path=\"conf\", config_name=\"config\", version_base=None)\ndef main(cfg): ...\n";
+    let config = format!("{PRIMARY}epoch: 20\n");
+    let files = [
+        ("app.py", app),
+        ("my_app/__init__.py", ""),
+        ("my_app/store.py", store),
+        ("my_app/schemas.py", schemas),
+        ("conf/config.yaml", &config),
+    ];
+    assert_eq!(check(&files), [NOT_IN_CLASS]);
+}
+
+#[test]
 fn test_the_last_call_that_the_launch_imports_wins() {
     let twice = app(
         "cs.store(name=\"base_schema\", node={})\ncs.store(name=\"base_schema\", node=TrainConfig)\n",
