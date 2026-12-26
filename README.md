@@ -91,6 +91,7 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 | `--hint <RULE>` | Report a rule as a hint; may be repeated or comma-separated |
 | `--ignore <RULE>` | Turn a rule off; may be repeated or comma-separated. `--disable-rule` is an alias |
 | `--no-expand` | Check a file such as the primary config once, without the wildcard overrides of the project file, instead of once for each config that they match. |
+| `--no-config-store` | Do not read the configs that Python code stores in `ConfigStore`. This makes the check faster for a project that does not use it, most of all on a slow file system. |
 | `--default-convert <MODE>` | `_convert_` for nodes that set none: none (default), partial, all, object |
 | `--default-recursive <BOOL>` | `_recursive_` for nodes that set none (default: true) |
 

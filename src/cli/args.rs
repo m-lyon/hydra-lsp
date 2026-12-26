@@ -152,6 +152,11 @@ pub(crate) struct CheckOptions {
     )]
     pub(crate) format: OutputFormat,
 
+    /// Do not read the configs that Python code stores in `ConfigStore`. This makes the
+    /// check faster for a project that does not use it.
+    #[arg(long)]
+    pub(crate) no_config_store: bool,
+
     /// Show detailed resolution steps for each target (written to stderr, so
     /// it does not corrupt machine-readable output on stdout)
     #[arg(long)]

@@ -205,3 +205,20 @@ async fn a_change_to_an_installed_package_refreshes_the_open_config() {
     .await;
     assert_eq!(next_messages(&mut ctx).await, [""; 0]);
 }
+
+#[tokio::test]
+async fn a_setting_turns_the_support_off() {
+    let mut ctx = context();
+    ctx.initialize_with_settings(serde_json::json!({ "enableConfigStore": false }))
+        .await;
+    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
+        .await;
+    let found = next_messages(&mut ctx).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    for message in &found {
+        assert!(
+            message.contains("`ConfigStore` support is off"),
+            "{message}"
+        );
+    }
+}

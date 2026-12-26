@@ -96,8 +96,12 @@ impl HydraLspBackend {
         };
         let workspace_root = SystemPathBuf::from(workspace_root);
         let mut db = HydraDatabase::new(&workspace_root);
-        let python_config =
-            PythonConfig::frozen(&db, workspace_root, interpreter.map(SystemPathBuf::from));
+        let python_config = PythonConfig::with_config_store(
+            &db,
+            workspace_root,
+            interpreter.map(SystemPathBuf::from),
+            self.settings.read().features.config_store,
+        );
         db.set_python_config(python_config);
         *self.session.write() = Some(Session {
             db: parking_lot::Mutex::new(db),

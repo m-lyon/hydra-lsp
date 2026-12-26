@@ -117,6 +117,8 @@ pub struct ConfigStore {
     workspace: Option<Arc<ConfigStore>>,
     /// The file of the launch, from the workspace root. Empty for the store of the workspace.
     entry: String,
+    /// Whether `ConfigStore` support is off.
+    is_off: bool,
 }
 
 /// What a [`ConfigStore`] has for a config path.
@@ -136,6 +138,10 @@ pub enum Stored {
 }
 
 impl ConfigStore {
+    pub(crate) fn is_off(&self) -> bool {
+        self.is_off
+    }
+
     pub(crate) fn find(&self, config_path: &str) -> Option<Stored> {
         let config_path = strip_extension(config_path);
         let not_imported = |configs| Stored::NotImported {
@@ -305,6 +311,12 @@ pub(super) fn launch_store(
     python: PythonConfig,
     entry: &EntryPoint,
 ) -> Arc<ConfigStore> {
+    if !python.reads_config_store(db) {
+        return Arc::new(ConfigStore {
+            is_off: true,
+            ..ConfigStore::default()
+        });
+    }
     entry_store(db, python, EntryKey::new(db, entry.clone()))
 }
 

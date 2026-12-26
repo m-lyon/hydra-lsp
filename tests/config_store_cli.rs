@@ -559,6 +559,21 @@ fn test_a_shared_store_object_can_come_from_an_installed_package() {
 }
 
 #[test]
+fn test_config_store_support_can_be_turned_off() {
+    let config = format!("{PRIMARY}epoch: 20\n");
+    let dir = workspace(&[("app.py", APP), ("conf/config.yaml", &config)]);
+    let not_found = [
+        "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. `ConfigStore` support is off, so hydrust does not look for it in Python code",
+    ];
+    for args in [
+        &["check", "conf", "--no-config-store"][..],
+        &["check", "call", "--main", "app:main", "--no-config-store"],
+    ] {
+        assert_eq!(run(dir.path(), args), not_found, "{args:?}");
+    }
+}
+
+#[test]
 fn test_the_last_call_that_the_launch_imports_wins() {
     let twice = app(
         "cs.store(name=\"base_schema\", node={})\ncs.store(name=\"base_schema\", node=TrainConfig)\n",

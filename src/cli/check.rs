@@ -168,10 +168,11 @@ pub(crate) fn run(
     // can be `NEVER_CHANGE`.
     ruff_db::Db::files(&db).freeze();
     let workspace_path = SystemPathBuf::from(workspace_root.to_string_lossy().into_owned());
-    let python_config = PythonConfig::frozen(
+    let python_config = PythonConfig::with_config_store(
         &db,
         workspace_path.clone(),
         python_interpreter.clone().map(SystemPathBuf::from),
+        !args.no_config_store,
     );
     db.set_python_config(python_config);
 

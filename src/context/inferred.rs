@@ -72,6 +72,9 @@ pub(super) struct PythonLaunch {
 /// when a config needs it.
 pub(crate) fn search_python_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) {
     let launches = workspace_launches(db, python);
+    if !python.reads_config_store(db) {
+        return;
+    }
     workspace_store(db, python);
     for launch in launches.values().flatten() {
         launch_store(db, python, &launch.context.entry);
