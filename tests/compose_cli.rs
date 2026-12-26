@@ -45,9 +45,9 @@ fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
     run_in(dir, &["check"], args)
 }
 
-/// `hydrust check call -cp conf -cn config`, with `overrides`.
+/// `hydrust check call --main launch:main -cp conf -cn config`, with `overrides`.
 fn call_in(dir: &Path, overrides: &[&str]) -> CheckOutput {
-    let args: Vec<&str> = ["-cp", "conf", "-cn", "config"]
+    let args: Vec<&str> = ["--main", "launch:main", "-cp", "conf", "-cn", "config"]
         .iter()
         .chain(overrides)
         .copied()

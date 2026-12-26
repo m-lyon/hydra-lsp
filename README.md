@@ -113,13 +113,13 @@ There are four ways to provide runtime contexts to `hydrust`:
 
 ```bash
 # Check the primary config of a launch
-hydrust check call -cp conf -cn config
+hydrust check call --main my_app.cli:main
 
 # The same launch, with an extra config directory and overrides
-hydrust check call -cp pkg://my_app.conf -cn config -cd configs +experiment=baseline
+hydrust check call --main my_app.cli:main -cd configs +experiment=baseline
 
-# Read the config path and name from @hydra.main
-hydrust check call --main my_app.cli:main
+# A launch with another config path and name
+hydrust check call --main my_app.cli:main -cp pkg://my_app.conf -cn train
 ```
 
 | Option | Description |
@@ -129,6 +129,8 @@ hydrust check call --main my_app.cli:main
 | `-cd, --config-dir <DIR>` | Adds an additional config directory to the config search path. A relative directory is resolved from the current directory |
 | `--main <MODULE:FUNCTION>` | Read the config path and name from the `@hydra.main` decorator of this function. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra |
 | `--compose <MODULE[:FUNCTION]>` | Read the config path and name from the `compose` call in this function, or from the one outside a function |
+
+Either `--main` or `--compose` is required.
 
 **A `run` directive** in the header comments of a `yaml` file.
 
@@ -183,7 +185,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. `hydrust` also reads the configs that the launching code and its imports store in `ConfigStore`, and checks values against their dataclasses. It does not read `hydra-zen` stores, or stores in installed packages.
+In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. `hydrust` also reads the configs that the launching code and its imports store in `ConfigStore`, and checks values against their dataclasses. It does not read `hydra-zen` stores, or stores in installed packages.
 
 #### Fragments
 

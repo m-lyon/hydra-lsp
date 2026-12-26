@@ -144,7 +144,10 @@ mod tests {
             base_directory: fixture.path("."),
             version_base: crate::compose::VersionBase::Unknown,
             unexpanded_wildcards: false,
-            entry: None,
+            entry: crate::context::EntryPoint {
+                path: fixture.path("app.py"),
+                code: crate::context::EntryCode::Main,
+            },
         }
     }
 

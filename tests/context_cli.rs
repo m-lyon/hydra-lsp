@@ -41,6 +41,11 @@ fn call_in(dir: &Path, args: &[&str]) -> CheckOutput {
     run_in(dir, &["check", "call"], args)
 }
 
+/// `hydrust check call` for a launch by [`LAUNCHER`].
+fn launch_in(dir: &Path, args: &[&str]) -> CheckOutput {
+    run_in(dir, &["check", "call", "--main", "launch:main"], args)
+}
+
 fn run_in(dir: &Path, subcommand: &[&str], args: &[&str]) -> CheckOutput {
     let output = Command::new(HYDRUST)
         .args(subcommand)
@@ -116,7 +121,7 @@ fn test_flags_alone_check_the_primary_config() {
         ["--config-path", "conf", "--config-name", "config"],
         ["--config-path=conf", "--config-name=config.yaml", "-w", "."],
     ] {
-        let result = call_in(dir.path(), &args);
+        let result = launch_in(dir.path(), &args);
         assert_eq!(result.code, 1, "got: {}", result.stderr);
         assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{args:?}");
     }
@@ -135,7 +140,7 @@ fn test_a_symlinked_search_root_holds_the_target() {
 
     let absolute = format!("{}/conf", link.display());
     for root in [absolute.as_str(), "conf_link"] {
-        let result = call_in(dir.path(), &["-cp", root, "-cn", "config"]);
+        let result = launch_in(dir.path(), &["-cp", root, "-cn", "config"]);
         assert_eq!(result.code, 1, "got: {}", result.stderr);
         assert_eq!(result.lines(), [UNRESOLVED_ORACLE], "{root}");
     }
@@ -145,7 +150,7 @@ fn test_a_symlinked_search_root_holds_the_target() {
 fn test_cli_takes_overrides_and_no_paths() {
     let dir = workspace();
 
-    let result = call_in(
+    let result = launch_in(
         dir.path(),
         &[
             "-cp",
@@ -162,7 +167,7 @@ fn test_cli_takes_overrides_and_no_paths() {
     // The launch also checks the experiment file it loads. It does not load `db/oracle`.
     assert_eq!(result.lines(), [UNRESOLVED_SQLITE]);
 
-    let result = call_in(
+    let result = launch_in(
         dir.path(),
         &["-cp", "conf", "-cn", "config", "conf/config.yaml"],
     );
@@ -273,7 +278,7 @@ fn test_check_takes_only_paths() {
 fn test_a_bad_override_is_a_usage_error() {
     let dir = workspace();
 
-    let result = call_in(dir.path(), &["-cp", "conf", "-cn", "config", "+db"]);
+    let result = launch_in(dir.path(), &["-cp", "conf", "-cn", "config", "+db"]);
 
     assert_eq!(result.code, 2);
     assert!(
@@ -286,17 +291,42 @@ fn test_a_bad_override_is_a_usage_error() {
 }
 
 #[test]
+fn test_a_launch_must_name_the_code_that_launches_it() {
+    let dir = workspace();
+    let config = ["-cp", "conf", "-cn", "config"];
+
+    let result = call_in(dir.path(), &config);
+    assert_eq!(result.code, 2);
+    assert!(
+        result
+            .stderr
+            .contains("<--main <MODULE:FUNCTION>|--compose <MODULE[:FUNCTION]>>"),
+        "got: {}",
+        result.stderr
+    );
+
+    let both = ["--main", "launch:main", "--compose", "launch"];
+    let result = call_in(dir.path(), &both);
+    assert_eq!(result.code, 2);
+    assert!(
+        result.stderr.contains("cannot be used with"),
+        "got: {}",
+        result.stderr
+    );
+}
+
+#[test]
 fn test_no_path_and_no_primary_is_a_usage_error() {
     let dir = workspace();
 
     for args in [&["db=mysql"][..], &["-cd", "extra"], &[]] {
-        let result = call_in(dir.path(), args);
+        let result = launch_in(dir.path(), args);
         assert_eq!(result.code, 2, "{args:?}");
     }
     assert_eq!(check_in(dir.path(), &[]).code, 2);
 
     // With no config path, the search path is empty, as in Hydra.
-    let result = call_in(dir.path(), &["-cn", "config"]);
+    let result = launch_in(dir.path(), &["-cn", "config"]);
     assert_eq!(result.code, 2);
     assert!(
         result
@@ -306,7 +336,7 @@ fn test_no_path_and_no_primary_is_a_usage_error() {
         result.stderr
     );
 
-    let result = call_in(dir.path(), &["-cp", "conf", "-cn", "train"]);
+    let result = launch_in(dir.path(), &["-cp", "conf", "-cn", "train"]);
     assert_eq!(result.code, 2);
     assert!(
         result
@@ -322,7 +352,7 @@ fn test_short_flags_do_not_clash() {
     let dir = workspace();
 
     // `-p` and `-w` keep their meaning beside `-cp`.
-    let result = call_in(
+    let result = launch_in(
         dir.path(),
         &["-cp", "conf", "-cn", "config", "-w", ".", "-p", "python3"],
     );
@@ -663,13 +693,13 @@ fn test_unresolved_default_can_be_suppressed() {
     let flags = ["-cp", "conf", "-cn", "config"];
     let lines = |extra: &[&str]| {
         let args: Vec<&str> = flags.iter().chain(extra).copied().collect();
-        let result = call_in(dir.path(), &args);
+        let result = launch_in(dir.path(), &args);
         result.lines().len()
     };
     assert_eq!(lines(&[]), 1);
     assert_eq!(lines(&["--ignore", "unresolved-default"]), 0);
 
-    let escalated = call_in(
+    let escalated = launch_in(
         dir.path(),
         &[
             "-cp",
@@ -694,7 +724,7 @@ fn test_unresolved_default_can_be_suppressed() {
         "conf/config.yaml",
         "defaults:\n  - db: mysql\n  - db: oracle  # hydrust: ignore[unresolved-default]\n  - db: sqlite\n",
     );
-    let inline = call_in(dir.path(), &flags);
+    let inline = launch_in(dir.path(), &flags);
     assert_eq!(
         inline.lines(),
         [
@@ -721,8 +751,8 @@ fn yml_workspace() -> TempDir {
 fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
     let dir = yml_workspace();
 
-    // With no `@hydra.main`, a `.yml` name is accepted.
-    let result = call_in(dir.path(), &["-cp", "conf", "-cn", "yml"]);
+    // With an unknown `version_base`, a `.yml` name is accepted.
+    let result = launch_in(dir.path(), &["-cp", "conf", "-cn", "yml"]);
     assert_eq!(result.code, 0, "got: {}", result.stderr);
     assert_eq!(result.lines(), Vec::<&str>::new());
 

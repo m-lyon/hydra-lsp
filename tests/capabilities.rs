@@ -72,7 +72,8 @@ fn test_capability_block_shape_with_all_features() {
                 "no-runtime-context",
                 "conflicting-fragment",
                 "missing-default",
-                "incomplete-runtime-context"
+                "incomplete-runtime-context",
+                "unclear-import"
             ],
             "features": [
                 "pullDiagnostics",

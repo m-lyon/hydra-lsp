@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgMatches, Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, ArgMatches, Args, Parser, Subcommand, ValueEnum};
 use tracing::Level;
 
 use hydrust::{
@@ -81,6 +81,7 @@ pub(crate) enum CheckSubcommand {
 /// `hydrust check call`: the primary config of one Hydra launch, as Hydra's command line
 /// gives it.
 #[derive(Args, Debug)]
+#[command(group(ArgGroup::new("entry").required(true)))]
 pub(crate) struct CallCommand {
     /// Hydra overrides of the launch, such as `db=mysql` or `+experiment=baseline`
     #[arg(value_name = "OVERRIDE")]
@@ -105,7 +106,12 @@ pub(crate) struct CallCommand {
 
     /// Read the config path and name from the `@hydra.main` decorator of this
     /// function
-    #[arg(long, value_name = "MODULE:FUNCTION", help_heading = "Hydra launch")]
+    #[arg(
+        long,
+        value_name = "MODULE:FUNCTION",
+        help_heading = "Hydra launch",
+        group = "entry"
+    )]
     pub(crate) main: Option<String>,
 
     /// Read the config path and name from the `compose` call of this function. For a
@@ -114,7 +120,7 @@ pub(crate) struct CallCommand {
         long,
         value_name = "MODULE[:FUNCTION]",
         help_heading = "Hydra launch",
-        conflicts_with = "main"
+        group = "entry"
     )]
     pub(crate) compose: Option<String>,
 

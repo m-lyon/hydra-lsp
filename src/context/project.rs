@@ -505,7 +505,7 @@ impl BlockLaunch<'_> {
             search_path: self.search_path.clone(),
             overrides,
             base_directory: self.base.to_path_buf(),
-            entry: Some(self.entry.clone()),
+            entry: self.entry.clone(),
             version_base: self.version_base,
             unexpanded_wildcards,
         }

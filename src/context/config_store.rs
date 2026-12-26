@@ -110,8 +110,8 @@ pub struct ConfigStore {
     unread: Vec<UnreadCall>,
     /// Every call of the workspace, for a config that this store does not have.
     workspace: Option<Arc<ConfigStore>>,
-    /// The file of the launch, from the workspace root.
-    entry: Option<String>,
+    /// The file of the launch, from the workspace root. Empty for the store of the workspace.
+    entry: String,
 }
 
 /// What a [`ConfigStore`] has for a config path.
@@ -124,7 +124,7 @@ pub enum Stored {
     NotImported {
         configs: Vec<Arc<StoredConfig>>,
         /// The file of the launch.
-        entry: Option<String>,
+        entry: String,
     },
     /// The call has a group or a name that hydrust cannot read, and it can store the config.
     Possible(StoreCall),
@@ -290,7 +290,7 @@ pub(crate) fn workspace_store(
 #[salsa::interned]
 struct EntryKey {
     #[returns(ref)]
-    entry: Option<EntryPoint>,
+    entry: EntryPoint,
 }
 
 /// The configs that the code of a launch stores before the launch: the code itself, and the
@@ -298,9 +298,9 @@ struct EntryKey {
 pub(super) fn launch_store(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    entry: Option<&EntryPoint>,
+    entry: &EntryPoint,
 ) -> Arc<ConfigStore> {
-    entry_store(db, python, EntryKey::new(db, entry.cloned()))
+    entry_store(db, python, EntryKey::new(db, entry.clone()))
 }
 
 #[salsa::tracked(returns(clone))]
@@ -309,14 +309,13 @@ fn entry_store<'db>(
     python: PythonConfig,
     key: EntryKey<'db>,
 ) -> Arc<ConfigStore> {
-    let mut store = ConfigStore::default();
-    if let Some(entry) = key.entry(db)
-        && let Ok(file) = system_path_to_file(db, &entry.path)
-    {
-        store = Execution::new(db, python, entry, file).run();
-        store.merge_equal();
-        store.entry = Some(shown_path(db, python, &entry.path));
-    }
+    let entry = key.entry(db);
+    let mut store = match system_path_to_file(db, &entry.path) {
+        Ok(file) => Execution::new(db, python, entry, file).run(),
+        Err(_) => ConfigStore::default(),
+    };
+    store.merge_equal();
+    store.entry = shown_path(db, python, &entry.path);
     store.workspace = Some(workspace_store(db, python));
     Arc::new(store)
 }
@@ -991,7 +990,7 @@ mod tests {
             let calls: Vec<String> = configs.iter().map(|c| c.call.to_string()).collect();
             calls.join(" ")
         };
-        match launch_store(&db, python, Some(&entry)).find("x") {
+        match launch_store(&db, python, &entry).find("x") {
             None => "none".to_string(),
             Some(Stored::Config(config)) => config.call.to_string(),
             Some(Stored::Several(configs)) => format!("several {}", calls(&configs)),

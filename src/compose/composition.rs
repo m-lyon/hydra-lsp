@@ -823,10 +823,10 @@ pub(crate) mod test_support {
             version_base: VersionBase::Current,
             unexpanded_wildcards: false,
             // Where a test has the code that stores its configs.
-            entry: Some(EntryPoint {
+            entry: EntryPoint {
                 path: fixture.path("app.py"),
                 code: EntryCode::Main,
-            }),
+            },
         }
     }
 

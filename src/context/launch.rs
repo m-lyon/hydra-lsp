@@ -9,7 +9,7 @@ use super::entry::{EntryError, NamedCode};
 use super::glob::normalize;
 use super::overrides::{Override, OverrideError, expand_sweeps};
 use super::{CONFIG_EXTENSION, Context, FileContexts};
-use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase};
+use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot};
 use crate::python::environment::PythonConfig;
 
 const FLAGS: [(&str, &str, Flag); 5] = [
@@ -201,24 +201,16 @@ impl Launch {
         python: PythonConfig,
         base: &SystemPath,
     ) -> Result<Vec<Context>, LaunchError> {
-        let code = match NamedCode::read(db, python, self.main.as_deref(), self.compose.as_deref())
-        {
-            Ok(code) => Some(code),
-            Err(EntryError::Missing) => None,
-            Err(error) => return Err(error.into()),
-        };
-        if let Some(code) = &code {
-            code.check(self.config_path.is_some(), self.config_name.is_some())?;
-        }
-        let primary_root = match (&self.config_path, &code) {
-            (Some(config_path), _) => Some(search_path_root(config_path, base)),
-            (None, Some(code)) => code.config_root.clone(),
-            (None, None) => None,
+        let code = NamedCode::read(db, python, self.main.as_deref(), self.compose.as_deref())?;
+        code.check(self.config_path.is_some(), self.config_name.is_some())?;
+        let primary_root = match &self.config_path {
+            Some(config_path) => Some(search_path_root(config_path, base)),
+            None => code.config_root,
         };
         let primary = self
             .config_name
             .as_deref()
-            .or_else(|| code.as_ref().and_then(|code| code.config_name.as_deref()))
+            .or(code.config_name.as_deref())
             .map(|name| strip_extension(name).to_string());
 
         let mut roots: Vec<SearchPathRoot> = primary_root.into_iter().collect();
@@ -226,10 +218,6 @@ impl Launch {
             roots.push(search_path_root(config_dir, base));
         }
         let search_path = ConfigSearchPath::new(roots);
-        let version_base = code
-            .as_ref()
-            .map_or(VersionBase::Unknown, |code| code.version_base);
-        let entry = code.map(|code| code.entry);
         Ok(expand_sweeps(&self.overrides)
             .into_iter()
             .map(|overrides| Context {
@@ -237,8 +225,8 @@ impl Launch {
                 search_path: search_path.clone(),
                 overrides,
                 base_directory: base.to_path_buf(),
-                entry: entry.clone(),
-                version_base,
+                entry: code.entry.clone(),
+                version_base: code.version_base,
                 unexpanded_wildcards: false,
             })
             .collect())
@@ -376,7 +364,7 @@ mod tests {
 
     #[test]
     fn only_the_flags_and_main_give_the_config_path_and_name() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "app.py",
             "import hydra\n\n@hydra.main(config_path='conf', config_name='config')\ndef main(cfg): ...\n",
@@ -391,23 +379,23 @@ mod tests {
         let contexts = |text: &str| launch(text).contexts(&db, python, &base).unwrap();
         let directory = |path: &str| SearchPathRoot::Directory(fixture.path(path));
 
-        let empty = contexts("");
+        let empty = contexts("--main launch:main ");
         assert_eq!(empty.len(), 1);
         assert_eq!(empty[0].primary_config, None);
         assert!(empty[0].search_path.roots().is_empty());
 
-        let named = contexts("-cn config");
+        let named = contexts("--main launch:main -cn config");
         assert_eq!(named[0].primary_config.as_deref(), Some("config"));
         assert!(named[0].search_path.roots().is_empty());
 
-        let moved = contexts("-cp .. -cd ../extra -cn config.yaml");
+        let moved = contexts("--main launch:main -cp .. -cd ../extra -cn config.yaml");
         assert_eq!(moved[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
             moved[0].search_path.roots(),
             [directory("."), directory("extra")]
         );
 
-        let package = contexts("-cp pkg://app.conf -cn config");
+        let package = contexts("--main launch:main -cp pkg://app.conf -cn config");
         assert_eq!(
             package[0].search_path.roots(),
             [SearchPathRoot::Package("app.conf".to_string())]
@@ -429,10 +417,10 @@ mod tests {
 
     #[test]
     fn a_comma_list_gives_one_context_per_choice() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         let db = test_db();
         let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        let contexts = launch("-cp conf -cn config db=mysql,postgres")
+        let contexts = launch("--main launch:main -cp conf -cn config db=mysql,postgres")
             .contexts(&db, python, &fixture.path("."))
             .unwrap();
 
@@ -445,10 +433,10 @@ mod tests {
 
     #[test]
     fn no_name_gives_no_primary() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         let db = test_db();
         let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        let contexts = launch("-cd conf")
+        let contexts = launch("--main launch:main -cd conf")
             .contexts(&db, python, &fixture.path("."))
             .unwrap();
         assert_eq!(contexts[0].primary_config, None);
@@ -456,14 +444,14 @@ mod tests {
 
     #[test]
     fn a_file_takes_part_in_the_contexts_whose_search_path_holds_it() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("conf/config.yaml", "a: 1\n");
         fixture.write("conf/db/mysql.yaml", "host: x\n");
         fixture.write("other/b.yaml", "b: 1\n");
         let db = test_db();
         let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
         let base = fixture.path(".");
-        let launch = launch("-cp conf -cn config db=mysql,postgres");
+        let launch = launch("--main launch:main -cp conf -cn config db=mysql,postgres");
         let file_contexts = |path: &str| {
             launch.file_contexts(&db, python, &NoOpenDocuments, &base, &fixture.path(path))
         };

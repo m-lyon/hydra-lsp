@@ -18,7 +18,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
 use config_store::{Stored, launch_store};
-pub use entry::{EntryCode, EntryError, EntryPoint};
+pub use entry::{EntryCode, EntryPoint};
 pub(crate) use glob::has_wildcard;
 pub use inferred::PythonCall;
 pub(crate) use inferred::search_python_files;
@@ -49,8 +49,8 @@ pub struct Context {
     pub search_path: ConfigSearchPath,
     pub overrides: Vec<Override>,
     pub base_directory: SystemPathBuf,
-    /// `None` if `hydrust check call` does not name the code.
-    pub entry: Option<EntryPoint>,
+    /// The code that launches it.
+    pub entry: EntryPoint,
     pub version_base: VersionBase,
     /// Whether a `*` or `?` in the option of an override is a pattern. The composition
     /// skips that override, because its option is not known.
@@ -65,7 +65,7 @@ impl Context {
         python: PythonConfig,
         open: &dyn OpenDocuments,
     ) -> ResolvedSearchPath {
-        let store = launch_store(db, python, self.entry.as_ref());
+        let store = launch_store(db, python, &self.entry);
         let declared = self
             .search_path
             .resolve(db, python, &self.base_directory)
@@ -108,20 +108,17 @@ impl Context {
         python: PythonConfig,
         other: &Self,
     ) -> bool {
-        self.without_entry() == other.without_entry()
+        let moved = Self {
+            entry: self.entry.clone(),
+            ..other.clone()
+        };
+        *self == moved
             && (self.entry == other.entry
-                || launch_store(db, python, self.entry.as_ref()).has_same_configs(&launch_store(
+                || launch_store(db, python, &self.entry).has_same_configs(&launch_store(
                     db,
                     python,
-                    other.entry.as_ref(),
+                    &other.entry,
                 )))
-    }
-
-    fn without_entry(&self) -> Self {
-        Self {
-            entry: None,
-            ..self.clone()
-        }
     }
 
     /// Find the file of the primary config on `search_path`. Return `None` if this launch
@@ -362,9 +359,7 @@ fn declares(
 
 /// Whether `declared` names the function of the `compose` call that `call` comes from.
 fn names_call(declared: &Context, call: &Context) -> bool {
-    let (Some(declared), Some(call)) = (&declared.entry, &call.entry) else {
-        return false;
-    };
+    let (declared, call) = (&declared.entry, &call.entry);
     match (&declared.code, &call.code) {
         (EntryCode::Compose(outer), EntryCode::Compose(inner)) => {
             declared.path == call.path && is_within(inner.as_deref(), outer.as_deref())
@@ -412,9 +407,6 @@ fn directive_contexts(
 ) -> Result<Vec<Context>, String> {
     let invalid = |error: LaunchError| format!("Invalid 'run' directive: {error}");
     let launch = Launch::parse_line(text).map_err(invalid)?;
-    if launch.main.is_none() && launch.compose.is_none() {
-        return Err(invalid(EntryError::Missing.into()));
-    }
     let mut contexts = launch.contexts(db, python, directory).map_err(invalid)?;
     for context in &mut contexts {
         // Hydra resolves `hydra.searchpath` from the current directory of the process, which
@@ -902,11 +894,11 @@ mod tests {
 
     #[test]
     fn the_primary_file_is_found_on_the_search_path() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("conf/config.yaml", "a: 1\n");
         let (db, python) = env(&fixture);
         let primary_file = |text: &str| {
-            let context = Launch::parse_line(text)
+            let context = Launch::parse_line(&format!("--main launch:main {text}"))
                 .unwrap()
                 .contexts(&db, python, &fixture.path("."))
                 .unwrap()
@@ -993,9 +985,10 @@ mod tests {
             &path,
             &parsed.context_directives,
         );
-        let command_line = Launch::parse_line("-cp conf -cn config +experiment=*")
-            .unwrap()
-            .file_contexts(&db, python, &NoOpenDocuments, &fixture.path("."), &path);
+        let command_line =
+            Launch::parse_line("--main launch:main -cp conf -cn config +experiment=*")
+                .unwrap()
+                .file_contexts(&db, python, &NoOpenDocuments, &fixture.path("."), &path);
 
         for found in [directive, command_line] {
             assert_eq!(found.contexts.len(), 1);

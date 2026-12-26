@@ -7,6 +7,7 @@ use super::composition::Cause;
 use super::order::MAX_CONFIGS;
 use super::same_path;
 use crate::context::Override;
+use crate::rules::DiagnosticRule;
 
 /// A part of a launch that hydrust does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +58,7 @@ pub enum UnknownKind {
     StoredNotImported {
         config_path: String,
         calls: Vec<String>,
-        entry: Option<String>,
+        entry: String,
     },
     /// The call can store the config that the launch needs.
     StoredNameNotRead {
@@ -90,6 +91,15 @@ impl Unknown {
                 Cause::Entry { path: file, range: entry }
                     if same_path(file, path) && entry.start <= range.start && range.end <= entry.end
             )
+    }
+
+    pub fn rule(&self) -> DiagnosticRule {
+        match self.kind {
+            UnknownKind::StoredTwice { .. } | UnknownKind::StoredNotImported { .. } => {
+                DiagnosticRule::UnclearImport
+            }
+            _ => DiagnosticRule::IncompleteRuntimeContext,
+        }
     }
 
     /// The message for a launch with `overrides`. `None` if another diagnostic gives the reason.
@@ -137,15 +147,10 @@ impl Unknown {
                 calls,
                 entry,
             } => {
-                let calls = calls.join(", ");
-                match entry {
-                    Some(entry) => format!(
-                        "hydrust does not know if {entry} imports the code that stores the config '{config_path}' ({calls})"
-                    ),
-                    None => format!(
-                        "hydrust does not know which code stores the config '{config_path}' ({calls}). Name the code that launches it, with '--main' or '--compose'"
-                    ),
-                }
+                format!(
+                    "hydrust does not know if {entry} imports the code that stores the config '{config_path}' ({})",
+                    calls.join(", ")
+                )
             }
             StoredNameNotRead { config_path, call } => format!(
                 "hydrust does not find the config '{config_path}', and cannot read the name of the config that {call} stores"

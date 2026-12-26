@@ -84,7 +84,7 @@ fn main() {
         Some((_, true)) => {
             eprintln!(
                 "{}: write the options of `hydrust check call` after `call`, such as \
-                 `hydrust check call -cp conf -cn config -w .`",
+                 `hydrust check call --main app:main -w .`",
                 "Error".red().bold()
             );
             process::exit(2);

@@ -380,10 +380,10 @@ impl<'a> LaunchFinder<'a> {
                 search_path: ConfigSearchPath::new(launch.root.into_iter().collect()),
                 overrides,
                 base_directory: self.base.to_path_buf(),
-                entry: Some(EntryPoint {
+                entry: EntryPoint {
                     path: self.path.to_path_buf(),
                     code,
-                }),
+                },
                 version_base: launch.version_base,
                 unexpanded_wildcards: false,
             },

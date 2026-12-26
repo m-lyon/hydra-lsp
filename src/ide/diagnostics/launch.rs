@@ -150,11 +150,7 @@ pub fn check_launch(
     }
     for unknown in &composition.unknown {
         if let Some(message) = unknown.message(overrides) {
-            report(
-                place_of(&unknown.cause),
-                DiagnosticRule::IncompleteRuntimeContext,
-                message,
-            );
+            report(place_of(&unknown.cause), unknown.rule(), message);
         }
     }
 

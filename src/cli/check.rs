@@ -84,7 +84,9 @@ fn primary_target(
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let context = contexts.first().expect("a launch has a context");
     let Some(primary) = &context.primary_config else {
-        anyhow::bail!("No primary config: give one with -cn, --main or --compose");
+        anyhow::bail!(
+            "No primary config: give one with -cn, or name code that gives `config_name`"
+        );
     };
     let search_path = context.resolve(db, python_config, &NoOpenDocuments);
     let Some(file) = context.primary_file(db, &NoOpenDocuments, &search_path) else {
@@ -124,12 +126,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<i32> {
     let paths: &[PathBuf] = match input {
         Input::Paths { paths, .. } => paths,
-        Input::Launch(launch) => {
-            if launch.config_name.is_none() && launch.main.is_none() && launch.compose.is_none() {
-                anyhow::bail!("No primary config: give one with -cn, --main or --compose");
-            }
-            &[]
-        }
+        Input::Launch(_) => &[],
     };
     let mut targets = collect_targets(paths)?;
     // Resolved before the empty check so that a bad `--workspace` is a usage
