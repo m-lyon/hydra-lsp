@@ -141,7 +141,12 @@ pub(crate) fn build_diagnostic_report(
 
 #[cfg(test)]
 mod tests {
+    use salsa::Setter;
+
     use super::*;
+    use crate::compose::add_editor_document;
+    use crate::compose::test_support::Fixture;
+    use crate::python::test_support::{write_file, write_venv};
 
     // --- Pull-diagnostic report helpers ---
 
@@ -200,5 +205,181 @@ mod tests {
             }
             other => panic!("expected Full, got {other:?}"),
         }
+    }
+
+    // --- Diagnostics before the search of the installed packages ends ---
+
+    /// The diagnostics of each file of `conf`, before and after the search of the installed
+    /// packages, as `line rule`. The files `opened` are open in the editor.
+    fn early_and_final(
+        files: &[(&str, &str)],
+        opened: &[&str],
+    ) -> Vec<(String, Vec<String>, Vec<String>)> {
+        let fixture = Fixture::new();
+        let site_packages = write_venv(&fixture.root.join(".venv"), "3.12");
+        for (path, text) in files {
+            match path.strip_prefix("site-packages/") {
+                Some(path) => write_file(&site_packages.join(path), text),
+                None => {
+                    fixture.write(path, text);
+                }
+            }
+        }
+        let mut db = HydraDatabase::new(&fixture.path("."));
+        let python = PythonConfig::frozen(&db, fixture.path("."), Some(fixture.path(".venv")));
+        db.set_python_config(python);
+        let mut documents = Vec::new();
+        for (path, text) in files.iter().filter(|(path, _)| opened.contains(path)) {
+            let doc = Document::new(&db, text.to_string(), 1, Some(fixture.path(path)));
+            add_editor_document(&mut db, doc);
+            documents.push((path.to_string(), doc));
+        }
+        let open = OpenSet::new(&db, documents.iter().map(|(_, doc)| *doc));
+        let mut found = |is_searching: bool| {
+            python.set_is_searching_packages(&mut db).to(is_searching);
+            let levels = RuleSeverities::default();
+            let defaults = InstantiateDefaults::default();
+            let of = |doc| document_diagnostics(&db, doc, &levels, defaults, python, &open, true);
+            let shown = |found: Diagnostic| {
+                let Some(NumberOrString::String(rule)) = found.code else {
+                    panic!("a diagnostic with no rule");
+                };
+                format!("{} {rule}", found.range.start.line)
+            };
+            let documents = documents.iter();
+            documents
+                .map(|(_, doc)| of(*doc).into_iter().map(shown).collect())
+                .collect::<Vec<Vec<String>>>()
+        };
+        let early = found(true);
+        let last = found(false);
+        let paths = documents.iter().map(|(path, _)| path.clone());
+        paths
+            .zip(early.into_iter().zip(last))
+            .map(|(path, (early, last))| (path, early, last))
+            .collect()
+    }
+
+    const APP: &str = "import hydra\nimport lib\n\ndef f(a: int, b: int): ...\n\n@hydra.main(config_path='conf', config_name='config', version_base=None)\ndef main(cfg): ...\n";
+
+    /// `lib` stores the config `path` with the content `node`.
+    fn library(path: &str, node: &str) -> String {
+        format!(
+            "from hydra.core.config_store import ConfigStore\nConfigStore.instance().store('{path}', {node})\n"
+        )
+    }
+
+    /// The early and the final diagnostics of `conf/config.yaml`, with the installed module `lib`.
+    fn with_library(library: &str, config: &str) -> [Vec<String>; 2] {
+        let files = [
+            ("app.py", APP),
+            ("site-packages/lib.py", library),
+            ("conf/config.yaml", config),
+        ];
+        let found = early_and_final(&files, &["conf/config.yaml"]);
+        let [(_, early, last)] = found.try_into().unwrap();
+        [early, last]
+    }
+
+    #[test]
+    fn what_a_schema_cannot_change_is_shown_before_the_search_ends() {
+        let config = "x:\n  _target_: app.f\n  c: 1\ny:\n  _target_: app.missing\n";
+        let [early, last] = with_library("", config);
+        assert_eq!(early, ["2 unknown-argument", "4 unresolved-reference"]);
+        assert_eq!(
+            last,
+            [
+                "1 missing-argument",
+                "1 missing-argument",
+                "2 unknown-argument",
+                "4 unresolved-reference"
+            ]
+        );
+        let schema = library("config", "{'x': {'a': 1, 'b': 2}}");
+        assert_eq!(with_library(&schema, config), [early.clone(), early]);
+    }
+
+    #[test]
+    fn a_config_that_a_package_can_store_waits_for_the_search() {
+        let config = "defaults:\n  - base\n  - _self_\nx:\n  _target_: app.f\n  c: 1\n";
+        let [early, last] = with_library("", config);
+        assert_eq!(early, [""; 0]);
+        assert_eq!(last[0], "1 unresolved-default");
+
+        let stored = library("base", "{'x': {'a': 1, 'b': 2}}");
+        let [early, last] = with_library(&stored, config);
+        assert_eq!(early, [""; 0]);
+        assert_eq!(last, ["5 unknown-argument"]);
+    }
+
+    #[test]
+    fn a_launch_that_a_package_can_give_waits_for_the_search() {
+        let main = APP.replace("'config'", "'app_config'");
+        let stored = "from hydra.core.config_store import ConfigStore\nConfigStore.instance().store('app_config', {'defaults': [{'db': 'mysql'}], 'db': {'a': 1, 'b': 2}})\n";
+        let files = |library| {
+            [
+                ("app.py", main.as_str()),
+                ("site-packages/lib.py", library),
+                ("conf/db/mysql.yaml", "_target_: app.f\n"),
+            ]
+        };
+        let found = |library| early_and_final(&files(library), &["conf/db/mysql.yaml"]).remove(0);
+        let (_, early, last) = found("");
+        assert_eq!(early, [""; 0]);
+        assert_eq!(last, ["0 missing-argument", "0 missing-argument"]);
+        let (_, early, last) = found(stored);
+        assert_eq!((early, last), (Vec::new(), Vec::new()));
+    }
+
+    /// The schema of the primary config, which is merged last, can replace the call.
+    #[test]
+    fn a_call_of_an_earlier_config_waits_for_the_search() {
+        let schema = library("config", "{'db': None}");
+        let files = |library| {
+            [
+                ("app.py", APP),
+                ("site-packages/lib.py", library),
+                ("conf/config.yaml", "defaults:\n  - db: mysql\n  - _self_\n"),
+                ("conf/db/mysql.yaml", "_target_: app.f\nc: 1\n"),
+            ]
+        };
+        let found = |library| early_and_final(&files(library), &["conf/config.yaml"]).remove(0);
+        let (_, early, last) = found("");
+        assert_eq!(early, [""; 0]);
+        assert_eq!(last.len(), 3, "{last:?}");
+        let (_, early, last) = found(&schema);
+        assert_eq!((early, last), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn an_override_that_can_select_a_stored_config_waits_for_the_search() {
+        let app = "import hydra\nimport lib\n\nwith hydra.initialize('conf'):\n    hydra.compose('config', overrides=['db=mysql'])\n";
+        let files = |library| {
+            [
+                ("app.py", app),
+                ("site-packages/lib.py", library),
+                ("conf/config.yaml", "defaults:\n  - db: ???\n  - _self_\n"),
+            ]
+        };
+        let stored = library("db/mysql", "{}").replace("'db/mysql', {}", "'mysql', {}, 'db'");
+        let found = |library| early_and_final(&files(library), &["conf/config.yaml"]).remove(0);
+        let (_, early, last) = found("");
+        assert_eq!(early, [""; 0]);
+        assert_eq!(
+            last,
+            ["0 invalid-runtime-context", "1 invalid-runtime-context"]
+        );
+        let (_, early, last) = found(&stored);
+        assert_eq!((early, last), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_run_directive_that_the_search_can_make_valid_waits_for_it() {
+        let config = "# hydrust: run[--main app:main -cn app_config]\n_target_: app.f\n";
+        let stored = "from hydra.core.config_store import ConfigStore\nConfigStore.instance().store('app_config', {'defaults': ['config'], 'a': 1, 'b': 2})\n";
+        let [early, last] = with_library("", config);
+        assert_eq!(early, [""; 0]);
+        assert_eq!(last[0], "0 invalid-hydra-parameter");
+        assert_eq!(with_library(stored, config), [[""; 0], [""; 0]]);
     }
 }

@@ -1,7 +1,7 @@
 //! The configs that `ConfigStore` calls store: those that the code of a launch and its imports run, and those of the whole workspace.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use tower_lsp::lsp_types::Range;
 
 use super::entry::{EntryCode, EntryPoint};
 use super::inferred::{Scope, compose_calls, function_name, is_within, mentions, python_files};
-use super::installed::{InstalledPackage, installed_package};
+use super::installed::{InstalledPackage, installed_package, is_read};
 use super::launch::strip_extension;
 use super::parent_group;
 use super::python_names::{Literal, PythonNames, argument, has_unpacking};
@@ -119,6 +119,9 @@ pub struct ConfigStore {
     entry: String,
     /// Whether `ConfigStore` support is off.
     is_off: bool,
+    /// The imported modules whose installed packages are not searched yet. They can store any
+    /// config.
+    unsearched: BTreeSet<String>,
 }
 
 /// What a [`ConfigStore`] has for a config path.
@@ -135,6 +138,21 @@ pub enum Stored {
     },
     /// The call has a group or a name that hydrust cannot read, and it can store the config.
     Possible(StoreCall),
+    /// The search of the installed packages still runs. The configs are those of the other code.
+    NotSearched(Vec<Arc<StoredConfig>>),
+}
+
+impl Stored {
+    /// The configs that it can be, of those that hydrust can read.
+    pub(crate) fn into_configs(self) -> Vec<Arc<StoredConfig>> {
+        match self {
+            Self::Config(config) => vec![config],
+            Self::Several(configs)
+            | Self::NotImported { configs, .. }
+            | Self::NotSearched(configs) => configs,
+            Self::Possible(_) => Vec::new(),
+        }
+    }
 }
 
 impl ConfigStore {
@@ -142,7 +160,25 @@ impl ConfigStore {
         self.is_off
     }
 
+    pub(super) fn unsearched(&self) -> &BTreeSet<String> {
+        &self.unsearched
+    }
+
+    /// Whether the search of the installed packages can add configs, or replace them.
+    pub(crate) fn can_change(&self) -> bool {
+        !self.unsearched.is_empty()
+    }
+
     pub(crate) fn find(&self, config_path: &str) -> Option<Stored> {
+        let found = self.find_searched(config_path);
+        if self.can_change() {
+            let configs = found.map_or(Vec::new(), Stored::into_configs);
+            return Some(Stored::NotSearched(configs));
+        }
+        found
+    }
+
+    fn find_searched(&self, config_path: &str) -> Option<Stored> {
         let config_path = strip_extension(config_path);
         let not_imported = |configs| Stored::NotImported {
             configs,
@@ -170,7 +206,7 @@ impl ConfigStore {
         Some(match self.workspace.as_ref()?.find(config_path)? {
             Stored::Config(config) => not_imported(vec![config]),
             Stored::Several(configs) | Stored::NotImported { configs, .. } => not_imported(configs),
-            Stored::Possible(call) => Stored::Possible(call),
+            other => other,
         })
     }
 
@@ -537,7 +573,7 @@ impl<'db> Execution<'db> {
     /// The files that `import` runs in the file `importer` of `package`, each with its
     /// installed package.
     fn files_of(
-        &self,
+        &mut self,
         import: &Import,
         importer: &SystemPath,
         package: Option<Arc<InstalledPackage>>,
@@ -550,25 +586,37 @@ impl<'db> Execution<'db> {
                 .collect();
         }
         let names = import.names();
-        let own = self.package.as_deref();
-        let find = |module: &str| imported_module(self.db, self.python, module, own);
+        let own = self.package.clone();
+        let own = own.as_deref();
+        let (db, python) = (self.db, self.python);
+        let find = |module: &str| imported_module(db, python, module, own);
         if import.level > 0 || names.first().is_some_and(|top| find(top).is_none()) {
             let files = import.files_from(self.db, importer, &self.script_directory);
             return files.into_iter().map(|file| (file, None)).collect();
         }
+        let is_searching = self.python.is_searching_packages(self.db);
+        let module = names.join(".");
         let mut installed = None;
-        (1..=names.len())
-            .filter_map(|count| match find(&names[..count].join("."))? {
-                ImportedModule::Own(file) => Some((file, None)),
-                ImportedModule::Installed(file) => {
-                    let package = installed
-                        .get_or_insert_with(|| installed_package(self.db, self.python, &names));
-                    let is_read = package.can_store(file);
-                    is_read.then(|| (file, Some(package.clone())))
+        let mut files = Vec::new();
+        for count in 1..=names.len() {
+            match find(&names[..count].join(".")) {
+                Some(ImportedModule::Own(file)) => files.push((file, None)),
+                Some(ImportedModule::Installed(_)) if is_searching => {
+                    if is_read(&module) {
+                        self.store.unsearched.insert(module.clone());
+                    }
                 }
-                ImportedModule::NotRead => None,
-            })
-            .collect()
+                Some(ImportedModule::Installed(file)) => {
+                    let package = installed
+                        .get_or_insert_with(|| installed_package(self.db, self.python, &module));
+                    if package.can_store(file) {
+                        files.push((file, Some(package.clone())));
+                    }
+                }
+                Some(ImportedModule::NotRead) | None => {}
+            }
+        }
+        files
     }
 }
 
@@ -1236,6 +1284,7 @@ mod tests {
             Some(Stored::Several(configs)) => format!("several {}", calls(&configs)),
             Some(Stored::NotImported { configs, .. }) => format!("? {}", calls(&configs)),
             Some(Stored::Possible(call)) => format!("possible {call}"),
+            Some(Stored::NotSearched(configs)) => format!("not searched {}", calls(&configs)),
         }
     }
 

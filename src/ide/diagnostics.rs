@@ -122,7 +122,7 @@ pub fn validate_document_in_contexts(
         rule_levels,
         python_config,
         checks.as_ref(),
-        &launches.composed,
+        launches,
     );
     let is_fragment = match document {
         Some(document) => document.contexts.status == FileStatus::Fragment,
@@ -154,6 +154,7 @@ pub fn validate_document_in_contexts(
     let rule = DiagnosticRule::NoRuntimeContext;
     if !runnable
         && !launches.loaded
+        && !launches.can_change
         && !has_rejected_call
         && parsed_content.context_directives == ContextDirectives::default()
         && !suppressions.contains(&rule)
@@ -265,14 +266,14 @@ fn argument_diagnostics(
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics. The argument rules skip the nodes
-/// whose `_target_` key is at a position in `composed`: a launch covers them.
+/// that the `launches` cover, and every node when a launch that covers it can still be found.
 pub(crate) fn validate_parsed_content(
     db: &dyn ty_python_semantic::Db,
     parsed_content: &ParsedContent,
     rule_levels: &RuleSeverities,
     python_config: PythonConfig,
     call_checks: Option<&DocumentCallChecks>,
-    composed: &HashSet<(u32, u32)>,
+    launches: &DocumentLaunches,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
@@ -287,7 +288,8 @@ pub(crate) fn validate_parsed_content(
         let (target_diagnostics, definition_info) =
             validate_target(db, target, &suppressions, python_config);
         diagnostics.extend(target_diagnostics);
-        let checked_in_launch = composed.contains(&target_position(target));
+        let checked_in_launch =
+            launches.can_change || launches.composed.contains(&target_position(target));
         if !checked_in_launch {
             diagnostics.extend(argument_diagnostics(
                 &parsed_content.hydra_objects,
@@ -429,7 +431,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
-            &HashSet::new(),
+            &DocumentLaunches::default(),
         );
 
         // Should have at least 2 errors (invalid format and module not found)
@@ -523,7 +525,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
-            &HashSet::new(),
+            &DocumentLaunches::default(),
         );
         assert_eq!(
             codes(&diagnostics),
@@ -559,7 +561,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
-            &HashSet::new(),
+            &DocumentLaunches::default(),
         );
 
         assert!(
@@ -594,7 +596,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
-            &HashSet::new(),
+            &DocumentLaunches::default(),
         );
 
         let missing_param_diag = diagnostics.iter().find(|d| {
@@ -712,7 +714,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
-            &HashSet::new(),
+            &DocumentLaunches::default(),
         );
 
         assert!(
@@ -742,7 +744,7 @@ mod tests {
             &RuleSeverities::default(),
             config,
             None,
-            &HashSet::new(),
+            &DocumentLaunches::default(),
         );
 
         assert!(

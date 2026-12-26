@@ -23,8 +23,8 @@ use config_store::{Stored, launch_store};
 pub use entry::{EntryCode, EntryPoint};
 pub(crate) use glob::has_wildcard;
 pub use inferred::PythonCall;
-pub(crate) use inferred::search_python_files;
 use inferred::{Problem, PythonLaunch, is_within, python_launches};
+pub(crate) use inferred::{can_find_primary, search_python_files};
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
 pub(crate) use overrides::is_group_key;
@@ -201,6 +201,8 @@ pub struct FileContexts {
     /// Whether a Python call that names the file as its primary config has an override whose
     /// text Hydra rejects.
     pub has_rejected_call: bool,
+    /// Whether the search of the installed packages decides if a `run` directive is valid.
+    pub can_change: bool,
 }
 
 /// Where a context of a file comes from.
@@ -224,6 +226,7 @@ impl FileContexts {
             errors: Vec::new(),
             skipped_calls: Vec::new(),
             has_rejected_call: false,
+            can_change: false,
         }
     }
 
@@ -295,7 +298,8 @@ pub fn file_contexts(
     let directory = path.parent().unwrap_or(path);
     for directive in &directives.runs {
         match directive_contexts(db, python, open, directory, path, &directive.text) {
-            Ok(contexts) => {
+            Ok(None) => found.can_change = true,
+            Ok(Some(contexts)) => {
                 for context in contexts {
                     match found.contexts.iter().position(|known| *known == context) {
                         Some(index) => {
@@ -399,6 +403,7 @@ fn add_python_launches(found: &mut FileContexts, launches: Vec<PythonLaunch>) {
     }
 }
 
+/// `None` if the search of the installed packages still has to tell whether the directive is valid.
 fn directive_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -406,7 +411,7 @@ fn directive_contexts(
     directory: &SystemPath,
     path: &SystemPath,
     text: &str,
-) -> Result<Vec<Context>, String> {
+) -> Result<Option<Vec<Context>>, String> {
     let invalid = |error: LaunchError| format!("Invalid 'run' directive: {error}");
     let launch = Launch::parse_line(text).map_err(invalid)?;
     let mut contexts = launch.contexts(db, python, directory).map_err(invalid)?;
@@ -415,6 +420,9 @@ fn directive_contexts(
         // a directive does not give.
         context.base_directory = python.workspace_root(db).clone();
         match reach(db, python, open, context, path) {
+            Reach::Uncertain if launch_store(db, python, &context.entry).can_change() => {
+                return Ok(None);
+            }
             Reach::Reached | Reach::Uncertain => {}
             Reach::PrimaryNotFound(primary) => {
                 let mut message = format!(
@@ -438,7 +446,7 @@ fn directive_contexts(
             }
         }
     }
-    Ok(contexts)
+    Ok(Some(contexts))
 }
 
 #[cfg(test)]

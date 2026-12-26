@@ -33,6 +33,12 @@ pub struct PythonConfig {
 
     /// Whether to read the configs that Python code stores in `ConfigStore`.
     pub reads_config_store: bool,
+
+    /// Whether the search of the installed packages for `ConfigStore` calls still runs. A query
+    /// then does not start that search, and says that its result can change.
+    #[default]
+    #[returns(copy)]
+    pub is_searching_packages: bool,
 }
 
 impl PythonConfig {
@@ -55,6 +61,7 @@ impl PythonConfig {
     ) -> Self {
         Self::builder(workspace_root, interpreter, reads_config_store)
             .durability(Durability::NEVER_CHANGE)
+            .is_searching_packages_durability(Durability::LOW)
             .new(db)
     }
 }

@@ -9,7 +9,7 @@ use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Diagnostic, Position, Range};
 
 use super::argument_diagnostics;
-use super::launch::LaunchDiagnostic;
+use super::launch::{LaunchDiagnostic, rule_of};
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
 use crate::compose::{ComposedKind, ComposedMapping, ComposedNode, Composition, Source, compose};
@@ -34,6 +34,14 @@ pub enum Place {
     /// What declares the launch: a `run` directive, or the project file.
     Launch,
 }
+
+/// The rules whose result the schema of a config file can change for the keys of that file: it
+/// adds keys, and converts values.
+const CHANGED_BY_SCHEMA: [DiagnosticRule; 3] = [
+    DiagnosticRule::MissingArgument,
+    DiagnosticRule::MissingValue,
+    DiagnosticRule::InvalidArgumentType,
+];
 
 /// Whether the composed config of the launch can be checked: Hydra composes it and
 /// hydrust knows all of it, except the values at some paths.
@@ -106,14 +114,22 @@ fn launch_argument_diagnostics<'db>(
         .chain(missing_value_diagnostics(object, &none));
         let targets = target_diagnostics.into_iter().map(|found| (found, false));
         let arguments = diagnostics.map(|found| (found, true));
-        found.extend(targets.chain(arguments).map(|(diagnostic, argument)| {
-            let (place, diagnostic) = objects.place(diagnostic);
-            LaunchDiagnostic {
-                place,
-                diagnostic,
-                argument,
-            }
-        }));
+        let is_known = |(diagnostic, _): &(Diagnostic, bool)| {
+            !composition.can_change || objects.is_final(object, diagnostic)
+        };
+        found.extend(
+            targets
+                .chain(arguments)
+                .filter(is_known)
+                .map(|(diagnostic, argument)| {
+                    let (place, diagnostic) = objects.place(diagnostic);
+                    LaunchDiagnostic {
+                        place,
+                        diagnostic,
+                        argument,
+                    }
+                }),
+        );
     }
     Arc::new(found)
 }
@@ -177,6 +193,20 @@ impl<'a> ComposedObjects<'a> {
             range: diagnostic.range,
         };
         (place, diagnostic)
+    }
+
+    /// Whether no schema that a package stores can change `diagnostic` about `object`. The schema
+    /// of a config replaces the values of the configs before it, so only the last one is safe.
+    fn is_final(&self, object: &HydraObject, diagnostic: &Diagnostic) -> bool {
+        let last = self.composition.merge_order.last();
+        let positions = self.positions.borrow();
+        let is_in_last = |line: u32| {
+            let source = positions.get(line as usize).map(|(source, _)| *source);
+            source.and_then(Source::config).as_ref() == last
+        };
+        is_in_last(object.target.line)
+            && is_in_last(diagnostic.range.start.line)
+            && !rule_of(diagnostic).is_some_and(|rule| CHANGED_BY_SCHEMA.contains(&rule))
     }
 
     /// The rules that an `ignore` comment on the line of `source` turns off.

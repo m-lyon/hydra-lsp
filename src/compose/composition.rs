@@ -319,6 +319,9 @@ pub struct Composition {
     pub read: Vec<String>,
     /// The Python files that supply values.
     python_files: Vec<(File, SystemPathBuf)>,
+    /// Whether the search of the installed packages still runs. It can find a schema for a config
+    /// file, which adds keys and converts values.
+    pub can_change: bool,
 }
 
 /// A mapping of the composed config that has a `_target_` key.
@@ -358,7 +361,15 @@ impl Composition {
             loaded_targets: Vec::new(),
             read: Vec::new(),
             python_files: Vec::new(),
+            can_change: false,
         }
+    }
+
+    /// Whether the launch needs a config that only the search of the installed packages can find.
+    pub fn waits_for_packages(&self) -> bool {
+        self.unknown
+            .iter()
+            .any(|unknown| unknown.kind == UnknownKind::NotSearched)
     }
 
     pub fn is_composed(&self) -> bool {
@@ -676,7 +687,9 @@ fn compose_on(
         merged.merge(node, cause);
     }
 
+    let can_change = search_path.store().can_change();
     let mut errors = order.errors;
+    let known_errors = errors.len();
     errors.extend(merged.take_errors());
     for index in order.config_overrides {
         let item = &context.overrides[index];
@@ -708,7 +721,17 @@ fn compose_on(
             _ => errors.extend(rejected),
         }
     }
-    let Merged { root, unknown, .. } = merged;
+    let Merged {
+        root, mut unknown, ..
+    } = merged;
+    // A schema can have the key of an override.
+    if can_change && errors.len() > known_errors {
+        errors.truncate(known_errors);
+        unknown.push(Unknown {
+            cause: Cause::Primary,
+            kind: UnknownKind::NotSearched,
+        });
+    }
     add_python_files(db, &root, &mut python_files);
     Composition {
         root,
@@ -720,6 +743,7 @@ fn compose_on(
         loaded_targets,
         read: Vec::new(),
         python_files,
+        can_change,
     }
 }
 

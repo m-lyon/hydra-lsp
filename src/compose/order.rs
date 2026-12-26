@@ -411,6 +411,11 @@ pub(super) fn merge_order(
             continue;
         }
         if is_dict(item) || !search_path.has_group(db, group) {
+            // An installed package can have the group.
+            if search_path.store().can_change() && can_select_config(item) {
+                builder.unknown(Cause::Override(index), UnknownKind::NotSearched);
+                continue;
+            }
             // With a package or a `/`, Hydra reads a group that only `ConfigStore` can have.
             if item.package.is_none() && !item.key.contains('/') {
                 config_overrides.push(index);
@@ -581,6 +586,7 @@ fn stored_unknown(config_path: String, stored: &Stored) -> UnknownKind {
             config_path,
             call: call.to_string(),
         },
+        Stored::NotSearched(_) => UnknownKind::NotSearched,
     }
 }
 
@@ -663,6 +669,8 @@ impl Builder<'_> {
             Some(Stored::Config(stored)) => Some(stored),
             // The call probably does not store a schema for this file.
             Some(Stored::Possible(_) | Stored::NotImported { .. }) if file.is_some() => None,
+            // `Composition::can_change` tells that a package can store one.
+            Some(Stored::NotSearched(_)) if file.is_some() => None,
             Some(stored) => {
                 let kind = stored_unknown(config_path, &stored);
                 self.unknown(default.choice.unwrap_or(default.cause), kind);

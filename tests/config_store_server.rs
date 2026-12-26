@@ -156,9 +156,17 @@ async fn a_change_to_the_dataclass_refreshes_the_open_config() {
     assert_eq!(next_messages(&mut ctx).await, [""; 0]);
 }
 
-#[tokio::test]
-async fn a_change_to_an_installed_package_refreshes_the_open_config() {
-    let mut ctx = context();
+/// Diagnostics come before the search of the installed packages ends, and again after it.
+async fn messages_until(ctx: &mut TestContext, is_last: impl Fn(&[String]) -> bool) {
+    let wait = async { while !is_last(&next_messages(ctx).await) {} };
+    tokio::time::timeout(std::time::Duration::from_secs(20), wait)
+        .await
+        .expect("the server must publish the last diagnostics");
+}
+
+/// A project whose code imports the installed module `lib`, and the settings to find it.
+fn context_with_library() -> (TestContext, String, serde_json::Value) {
+    let ctx = context();
     let site_packages = match cfg!(windows) {
         true => ".venv/Lib/site-packages",
         false => ".venv/lib/python3.12/site-packages",
@@ -167,33 +175,61 @@ async fn a_change_to_an_installed_package_refreshes_the_open_config() {
     fs::create_dir_all(&home).unwrap();
     let settings = format!("home = {}\nversion = 3.12.0\n", home.display());
     write(&ctx, ".venv/pyvenv.cfg", &settings);
-    let library = format!("{site_packages}/lib.py");
-    write(&ctx, &library, "");
+    let path = format!("{site_packages}/lib.py");
+    write(&ctx, &path, "");
     write(
         &ctx,
         "app.py",
         &APP.replace("import hydra\n", "import hydra\nimport lib\n"),
     );
-    let config = "defaults:\n  - extra\n  - _self_\n";
-    write(&ctx, "conf/config.yaml", config);
+    write(&ctx, "conf/config.yaml", EXTRA);
     let interpreter = ctx.workspace.path().join(".venv");
-    ctx.initialize_with_settings(serde_json::json!({
-        "pythonInterpreter": interpreter.to_str().unwrap()
-    }))
-    .await;
-    ctx.open_document("conf/config.yaml", config.to_string())
-        .await;
-    let found = next_messages(&mut ctx).await;
-    assert!(
-        found[0].starts_with("Could not find the config `extra`"),
-        "{found:?}"
-    );
+    let settings = serde_json::json!({ "pythonInterpreter": interpreter.to_str().unwrap() });
+    (ctx, path, settings)
+}
 
-    write(
-        &ctx,
-        &library,
-        "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"extra\", node={})\n",
+const EXTRA: &str = "defaults:\n  - extra\n  - _self_\n";
+
+const STORES_EXTRA: &str = "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"extra\", node={})\n";
+
+fn is_extra_missing(messages: &[String]) -> bool {
+    let first = messages.first();
+    first.is_some_and(|first| first.starts_with("Could not find the config `extra`"))
+}
+
+#[tokio::test]
+async fn a_pull_client_pulls_again_after_the_search_of_the_installed_packages() {
+    let (mut ctx, _, settings) = context_with_library();
+    let features = hydrust::NegotiatedFeatures {
+        pull_diagnostics: true,
+        diagnostic_refresh: true,
+        ..hydrust::NegotiatedFeatures::default()
+    };
+    ctx.initialize_with(features, Some(settings)).await;
+    ctx.open_document("conf/config.yaml", EXTRA.to_string())
+        .await;
+    let (id, _) = ctx.recv_request("workspace/diagnostic/refresh").await;
+    ctx.reply_ok(id).await;
+    let params = serde_json::json!({ "textDocument": { "uri": ctx.doc_uri("conf/config.yaml") } });
+    let report = ctx
+        .request::<request::DocumentDiagnosticRequest>(serde_json::from_value(params).unwrap())
+        .await;
+    let report = serde_json::to_string(&report).unwrap();
+    assert!(
+        report.contains("Could not find the config `extra`"),
+        "{report}"
     );
+}
+
+#[tokio::test]
+async fn a_change_to_an_installed_package_refreshes_the_open_config() {
+    let (mut ctx, library, settings) = context_with_library();
+    ctx.initialize_with_settings(settings).await;
+    ctx.open_document("conf/config.yaml", EXTRA.to_string())
+        .await;
+    messages_until(&mut ctx, is_extra_missing).await;
+
+    write(&ctx, &library, STORES_EXTRA);
     // The server knows an installed file by its canonical path.
     let library = fs::canonicalize(ctx.workspace.path().join(&library)).unwrap();
     ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
@@ -203,7 +239,7 @@ async fn a_change_to_an_installed_package_refreshes_the_open_config() {
         }],
     })
     .await;
-    assert_eq!(next_messages(&mut ctx).await, [""; 0]);
+    messages_until(&mut ctx, <[String]>::is_empty).await;
 }
 
 #[tokio::test]

@@ -35,13 +35,8 @@ enum DiagAction {
 
 /// Map a diagnostics task outcome to a [`DiagAction`]. Pure so it can be tested
 /// without a live `Client` or rayon pool.
-fn classify_diag_outcome(
-    outcome: std::result::Result<
-        PoolOutcome<Vec<Diagnostic>>,
-        tokio::sync::oneshot::error::RecvError,
-    >,
-) -> DiagAction {
-    match PoolOutcome::from_received(outcome) {
+fn classify_diag_outcome(outcome: PoolOutcome<Vec<Diagnostic>>) -> DiagAction {
+    match outcome {
         PoolOutcome::Completed(diagnostics) => DiagAction::Publish(diagnostics),
         PoolOutcome::Cancelled => DiagAction::Skip,
         PoolOutcome::Panicked(msg) => DiagAction::LogPanic(msg),
@@ -72,20 +67,18 @@ impl HydraLspBackend {
             return Ok(empty_full_report());
         };
 
-        let Some(SessionSnapshot {
-            db: db_snapshot,
-            python_config,
-        }) = self.snapshot()
-        else {
+        let Some(snapshot) = self.snapshot() else {
             return Ok(empty_full_report());
         };
         // The push path's parse + validate, but on the worker pool, inside the
         // pool's catch_unwind so a `salsa::Cancelled` unwind is caught rather
         // than aborting the process.
-        let job = self.diagnostics_job(doc, python_config);
-        let join_result = spawn_on_pool(&self.worker_pool, db_snapshot, job).await;
+        let job = self.diagnostics_job(doc);
+        let outcome = self
+            .run_document_job(&self.worker_pool, snapshot, doc, job)
+            .await;
 
-        match classify_diag_outcome(join_result) {
+        match classify_diag_outcome(outcome) {
             DiagAction::Publish(diagnostics) => Ok(build_diagnostic_report(
                 diagnostics,
                 params.previous_result_id.as_deref(),
@@ -104,8 +97,7 @@ impl HydraLspBackend {
     fn diagnostics_job(
         &self,
         doc: Document,
-        python_config: PythonConfig,
-    ) -> impl FnOnce(&HydraDatabase) -> Vec<Diagnostic> + Send + 'static {
+    ) -> impl FnOnce(&HydraDatabase, PythonConfig) -> Vec<Diagnostic> + Clone + Send + 'static {
         let (rule_levels, defaults) = {
             let settings = self.settings.read();
             (settings.rule_levels.clone(), settings.instantiate_defaults)
@@ -113,7 +105,7 @@ impl HydraLspBackend {
         let docs = self.documents();
         let related_information = self.client_features().related_information;
         let launch_files = self.launch_files.clone();
-        move |db| {
+        move |db, python_config| {
             let open = open_set(&docs, db);
             let diagnostics = document_diagnostics(
                 db,
@@ -321,8 +313,10 @@ impl HydraLspBackend {
             let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
                 return;
             };
-            let job = self.diagnostics_job(doc, python_config);
-            let outcome = spawn_on_pool(&self.worker_pool, db, job).await;
+            let job = self.diagnostics_job(doc);
+            let outcome =
+                spawn_on_pool(&self.worker_pool, db, move |db| job(db, python_config)).await;
+            let outcome = PoolOutcome::from_received(outcome);
 
             if !self.is_latest_push_round(uri, round) {
                 return;
@@ -399,7 +393,7 @@ mod tests {
     fn classify_publishes_on_completion() {
         let diags: Vec<Diagnostic> = vec![Diagnostic::default()];
         assert_eq!(
-            classify_diag_outcome(Ok(PoolOutcome::Completed(diags.clone()))),
+            classify_diag_outcome(PoolOutcome::Completed(diags.clone())),
             DiagAction::Publish(diags)
         );
     }
@@ -407,7 +401,7 @@ mod tests {
     #[test]
     fn classify_skips_on_cancellation() {
         assert_eq!(
-            classify_diag_outcome(Ok(PoolOutcome::Cancelled)),
+            classify_diag_outcome(PoolOutcome::Cancelled),
             DiagAction::Skip
         );
     }
@@ -418,13 +412,16 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel::<PoolOutcome<Vec<Diagnostic>>>();
         drop(tx);
         let err = rx.blocking_recv().unwrap_err();
-        assert_eq!(classify_diag_outcome(Err(err)), DiagAction::Skip);
+        assert_eq!(
+            classify_diag_outcome(PoolOutcome::from_received(Err(err))),
+            DiagAction::Skip
+        );
     }
 
     #[test]
     fn classify_logs_on_panic() {
         assert_eq!(
-            classify_diag_outcome(Ok(PoolOutcome::Panicked("kaboom".to_string()))),
+            classify_diag_outcome(PoolOutcome::Panicked("kaboom".to_string())),
             DiagAction::LogPanic("kaboom".to_string())
         );
     }
@@ -493,7 +490,7 @@ mod tests {
         );
         // The publisher relies on this exact classification to skip (not clear)
         // diagnostics for a superseded round.
-        assert_eq!(classify_diag_outcome(Ok(outcome)), DiagAction::Skip);
+        assert_eq!(classify_diag_outcome(outcome), DiagAction::Skip);
         writer.join().expect("writer thread panicked");
     }
 

@@ -17,6 +17,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use super::Context;
 use super::config_store::{Stored, launch_store, workspace_store};
 use super::entry::{EntryCode, EntryPoint};
+use super::installed::installed_package;
 use super::launch::strip_extension;
 use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
 use super::overrides::Override;
@@ -69,16 +70,45 @@ pub(super) struct PythonLaunch {
 }
 
 /// Search the Python files of the workspace for launches, so that the result is in the cache
-/// when a config needs it.
-pub(crate) fn search_python_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) {
+/// when a config needs it. Then search the installed packages that the launches import.
+///
+/// Returns whether there are packages that the launches did not have before.
+pub(crate) fn search_python_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) -> bool {
     let launches = workspace_launches(db, python);
     if !python.reads_config_store(db) {
-        return;
+        return false;
     }
     workspace_store(db, python);
+    let mut unsearched = BTreeSet::new();
     for launch in launches.values().flatten() {
-        launch_store(db, python, &launch.context.entry);
+        let store = launch_store(db, python, &launch.context.entry);
+        unsearched.extend(store.unsearched().iter().cloned());
     }
+    for module in &unsearched {
+        installed_package(db, python, module);
+    }
+    !unsearched.is_empty()
+}
+
+/// Whether a launch of the Python files has a primary config that no file has, and the search of
+/// the installed packages can find it. The files that this launch loads are not known.
+pub(crate) fn can_find_primary(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    open: &dyn OpenDocuments,
+) -> bool {
+    workspace_launches(db, python)
+        .values()
+        .flatten()
+        .filter(|launch| launch.problem.is_none())
+        .any(|launch| {
+            let search_path = launch.context.resolve(db, python, open);
+            search_path.store().can_change()
+                && launch
+                    .context
+                    .primary_file(db, open, &search_path)
+                    .is_none()
+        })
 }
 
 /// The launches of the Python files whose primary config is the config file `path`.

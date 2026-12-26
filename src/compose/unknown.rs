@@ -65,6 +65,8 @@ pub enum UnknownKind {
         config_path: String,
         call: String,
     },
+    /// The search of the installed packages, which can store the config, still runs.
+    NotSearched,
     DeleteThroughInterpolation,
     /// Only the value at `path` is not known, and what is below it.
     MergeOntoInterpolation {
@@ -117,7 +119,7 @@ impl Unknown {
         }
         .unwrap_or_default();
         let reason = match &self.kind {
-            Reported | DefaultNotFound => return None,
+            Reported | DefaultNotFound | NotSearched => return None,
             UnreadableRoot { root } if root.is_empty() => {
                 "hydrust cannot read a root of 'hydra.searchpath'".to_string()
             }

@@ -267,11 +267,8 @@ impl ResolvedSearchPath {
     /// Where the call that stores the config `config_path` is, if hydrust knows it.
     pub fn stored_at(&self, config_path: &str) -> Option<(SystemPathBuf, Range)> {
         let location = match self.find_stored(config_path)? {
-            Stored::Config(config) => config.call.location.clone(),
-            Stored::Several(configs) | Stored::NotImported { configs, .. } => {
-                configs.last()?.call.location.clone()
-            }
             Stored::Possible(call) => call.location,
+            stored => stored.into_configs().last()?.call.location.clone(),
         };
         Some((location.path, location.range))
     }
