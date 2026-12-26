@@ -194,6 +194,14 @@ async fn a_change_to_an_installed_package_refreshes_the_open_config() {
         &library,
         "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"extra\", node={})\n",
     );
-    changed(&mut ctx, &library, FileChangeType::CHANGED).await;
+    // The server knows an installed file by its canonical path.
+    let library = fs::canonicalize(ctx.workspace.path().join(&library)).unwrap();
+    ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: Url::from_file_path(library).unwrap(),
+            typ: FileChangeType::CHANGED,
+        }],
+    })
+    .await;
     assert_eq!(next_messages(&mut ctx).await, [""; 0]);
 }
