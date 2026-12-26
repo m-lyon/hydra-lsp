@@ -13,8 +13,8 @@ use crate::python::model::{TargetShape, TargetSymbolKind};
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigEntry, ConfigNode, ConfigScalar, DEFAULTS_KEY,
-    HYDRA_KEYWORDS, HydraObject, HydraParameter, ParsedContent, Scalar, TARGET_KEY, YamlValue,
-    target_segments, utf16_len,
+    HYDRA_KEYWORDS, HydraObject, HydraParameter, InterpolationKind, ParsedContent, Scalar,
+    TARGET_KEY, YamlValue, target_segments, utf16_len,
 };
 
 /// Represents a semantic token in the document (internal representation)
@@ -34,6 +34,7 @@ pub enum SemanticTokenType {
     Function,  // Function name in _target_
     Parameter, // Parameter key names
     Property,  // YAML property keys
+    Variable,  // Keys of a `${...}` interpolation
     String,    // String values
     Number,    // Numeric values
     Method,    // Method name in _target_
@@ -80,7 +81,7 @@ semantic_token_legend! {
     2 => FUNCTION => Function,
     3 => PARAMETER => Parameter,
     4 => PROPERTY => Property,
-    5 => VARIABLE,
+    5 => VARIABLE => Variable,
     6 => STRING => String,
     7 => NUMBER => Number,
     8 => METHOD => Method,
@@ -151,8 +152,7 @@ pub(crate) fn tokenize(
         tokenize_hydra_keywords(hydra_obj, &shape_of, &mut tokens);
         tokenize_parameters(hydra_obj, &mut tokens);
     }
-    tokens.sort_by_key(|t| (t.line, t.start_char));
-    tokens
+    with_interpolations(tokens, content)
 }
 
 /// The tokens of a document that a launch loads: `own`, those of the document alone, and
@@ -166,8 +166,69 @@ pub(crate) fn with_composed_calls(
     if let Some(tree) = &content.tree {
         tokenize_composed_calls(tree, true, calls, &mut tokens);
     }
+    with_interpolations(tokens, content)
+}
+
+/// `tokens` in order, with the tokens of each interpolation in place of what is there. Two
+/// tokens cannot overlap.
+fn with_interpolations(
+    mut tokens: Vec<HydraSemanticToken>,
+    content: &ParsedContent,
+) -> Vec<HydraSemanticToken> {
+    let mut parts = Vec::new();
+    // The end of the last interpolation that is not in another one.
+    let mut end = Position::default();
+    for found in &content.interpolations {
+        let interpolation = &found.interpolation;
+        let mut add = |range: Range, token_type| {
+            parts.push(HydraSemanticToken {
+                line: range.start.line,
+                start_char: range.start.character,
+                length: range.end.character - range.start.character,
+                token_type,
+            });
+        };
+        match &interpolation.kind {
+            InterpolationKind::Key(path) => {
+                for (_, range) in &path.keys {
+                    add(*range, SemanticTokenType::Variable);
+                }
+            }
+            InterpolationKind::Resolver { name } => add(*name, SemanticTokenType::Function),
+            InterpolationKind::Invalid => continue,
+        }
+        if interpolation.span.start >= end {
+            end = interpolation.span.end;
+            cut_out(&mut tokens, interpolation.span);
+        }
+    }
+    tokens.extend(parts);
     tokens.sort_by_key(|t| (t.line, t.start_char));
     tokens
+}
+
+/// Remove the part of each token that is in `range`, which is on one line.
+fn cut_out(tokens: &mut Vec<HydraSemanticToken>, range: Range) {
+    let (start, end) = (range.start.character, range.end.character);
+    let is_cut = |token: &HydraSemanticToken| {
+        let token_end = token.start_char + token.length;
+        token.line == range.start.line && token.start_char < end && start < token_end
+    };
+    let cut: Vec<_> = tokens.extract_if(.., |token| is_cut(token)).collect();
+    for token in cut {
+        let token_end = token.start_char + token.length;
+        let before = (token.start_char, start.saturating_sub(token.start_char));
+        let after = (end, token_end.saturating_sub(end));
+        for (start_char, length) in [before, after] {
+            if length > 0 {
+                tokens.push(HydraSemanticToken {
+                    start_char,
+                    length,
+                    ..token
+                });
+            }
+        }
+    }
 }
 
 fn tokenize_composed_calls(
@@ -453,12 +514,6 @@ mod tests {
                 assert_eq!(token.to_index(), index);
             }
         }
-        // `VARIABLE` is advertised at index 5 but no token type maps to it.
-        assert_eq!(
-            SEMANTIC_TOKEN_LEGEND[5],
-            tower_lsp::lsp_types::SemanticTokenType::VARIABLE
-        );
-        assert_eq!(SemanticTokenType::from_index(5), None);
         assert_eq!(
             SemanticTokenType::from_index(SEMANTIC_TOKEN_LEGEND.len() as u32),
             None
@@ -485,6 +540,43 @@ mod tests {
                 (2, 5, 3, String),
             ]
         );
+    }
+
+    #[test]
+    fn an_interpolation_has_its_own_tokens() {
+        use SemanticTokenType::{Function, Number, Parameter, Property, String, Variable};
+
+        let yaml = "m:\n  _target_: pkg.${x}\n  a: run-${b.c}-1\n  l: ['${.d}', 1]\n  e: ${f:${g},h}\nn: ${i}\n";
+        let parsed = parse(yaml).unwrap();
+        let calls = BTreeSet::from([(Position::new(1, 2), Position::new(4, 16))]);
+        let own = tokenize(&parsed, |_| None);
+        let found: Vec<_> = own
+            .iter()
+            .map(|t| (t.line, t.start_char, t.length, t.token_type))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (1, 2, 8, Property),
+                (1, 12, 3, SemanticTokenType::Namespace),
+                (1, 18, 1, Variable),
+                (2, 2, 1, Parameter),
+                (2, 5, 4, String),
+                (2, 11, 1, Variable),
+                (2, 13, 1, Variable),
+                (2, 15, 2, String),
+                (3, 2, 1, Parameter),
+                (3, 6, 1, String),
+                (3, 10, 1, Variable),
+                (3, 12, 1, String),
+                (3, 15, 1, Number),
+                (4, 2, 1, Parameter),
+                (4, 7, 1, Function),
+                (4, 11, 1, Variable),
+                (5, 5, 1, Variable),
+            ]
+        );
+        assert_eq!(with_composed_calls(&own, &parsed, &calls), own);
     }
 
     /// The `(start, length, type)` of each token `tokenize_target_value`

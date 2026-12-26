@@ -13,7 +13,7 @@ use super::HydraLspBackend;
 use crate::compose::{OpenSet, add_editor_document};
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
-use crate::yaml::document::{self, Document};
+use crate::yaml::document::Document;
 
 /// Initialized analysis state owned by `HydraLspBackend`.
 ///
@@ -205,24 +205,6 @@ impl HydraLspBackend {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default()
-    }
-
-    /// A snapshot for a request on `doc`, or `None` when the document is
-    /// not a Hydra file or the session is not built yet. `context` names the
-    /// request in the no-session warning.
-    pub(super) fn hydra_snapshot(
-        &self,
-        doc: Document,
-        context: &'static str,
-    ) -> Option<SessionSnapshot> {
-        self.with_session(context, |s| {
-            let db = s.db.lock();
-            document::is_hydra_file(&*db, doc).then(|| SessionSnapshot {
-                db: db.clone(),
-                python_config: s.python_config,
-            })
-        })
-        .flatten()
     }
 
     /// All documents, to read with no lock. A pool job must get this

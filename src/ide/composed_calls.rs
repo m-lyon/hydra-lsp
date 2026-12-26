@@ -73,6 +73,14 @@ impl DocumentCompositions {
         })
     }
 
+    /// Each composed launch with its label.
+    pub(crate) fn compositions(&self) -> Vec<(String, Arc<Composition>)> {
+        let launches = self.launches.iter();
+        launches
+            .map(|launch| (launch.label.clone(), launch.composition.clone()))
+            .collect()
+    }
+
     /// The call that the mapping at `mapping` describes in each launch. A launch in which it
     /// has no `_target_`, or one that hydrust cannot read, gives none.
     pub(crate) fn calls(
@@ -267,7 +275,7 @@ fn contains(range: Range, position: Position) -> bool {
     range.start <= position && position <= range.end
 }
 
-fn without_repeats(places: Vec<ConfigPlace>) -> Vec<ConfigPlace> {
+pub(crate) fn without_repeats(places: Vec<ConfigPlace>) -> Vec<ConfigPlace> {
     let mut unique = Vec::new();
     for place in places {
         if !unique.contains(&place) {

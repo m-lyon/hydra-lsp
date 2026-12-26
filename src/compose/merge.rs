@@ -9,6 +9,7 @@ use super::schema::{Assignment, ClassRef, Mismatch, TypeHint, ValueType, describ
 use super::tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
 use super::unknown::{Unknown, UnknownKind};
 use super::value::{as_override_value, equal_in_python, parse_value, split_top_level};
+use super::view::{ConfigView, Lookup, select};
 use crate::context::{Override, OverrideKind};
 use crate::python::environment::PythonConfig;
 use crate::python::structured_config::{is_subclass, structured_class};
@@ -17,20 +18,6 @@ use crate::yaml::{ConfigScalar, MISSING};
 /// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
 /// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
 pub(super) const HYDRA_KEY: &str = "hydra";
-
-/// A lookup that follows more interpolations than this is read as a cycle.
-const MAX_INTERPOLATIONS: usize = 50;
-
-/// What is at a path, after each interpolation on the way is followed.
-#[derive(Debug, PartialEq, Eq)]
-enum Lookup {
-    /// The path of the value itself.
-    Found(Vec<String>),
-    Absent,
-    Unresolved,
-    /// The path goes into a part of the config that is not known.
-    Hidden,
-}
 
 /// Reads the dataclasses that a merge needs.
 #[derive(Clone, Copy)]
@@ -565,7 +552,7 @@ impl<'a> Merged<'a> {
         interpolation: &Interpolation,
         merged: &ComposedEntry,
     ) {
-        let target = match self.follow(path, interpolation, &mut { MAX_INTERPOLATIONS }) {
+        let target = match self.view().follow(path, interpolation) {
             Lookup::Absent => return,
             // OmegaConf rejects an interpolation to a parent of its own node.
             Lookup::Found(target)
@@ -599,6 +586,18 @@ impl<'a> Merged<'a> {
                 },
             });
         }
+    }
+
+    fn view(&self) -> ConfigView<'_> {
+        ConfigView {
+            root: &self.root,
+            unknown: &self.unknown,
+        }
+    }
+
+    /// Whether `path` is in a part that is not known.
+    pub(super) fn is_hidden<T: AsRef<str>>(&self, path: &[T]) -> bool {
+        self.view().is_hidden(path)
     }
 
     fn cause(&self, source: Source) -> Cause {
@@ -637,79 +636,6 @@ impl<'a> Merged<'a> {
             .any(|unknown| unknown.starts_with(path))
     }
 
-    /// Whether `path` is in a part that is not known.
-    pub(super) fn is_hidden<T: AsRef<str>>(&self, path: &[T]) -> bool {
-        let is_unread = (0..=path.len())
-            .any(|end| select(&self.root, &path[..end]).is_some_and(ComposedNode::is_unread));
-        is_unread || self.has_hidden_path(path)
-    }
-
-    /// Whether something in [`Self::unknown`] is about `path` or a parent of it.
-    fn has_hidden_path<T: AsRef<str>>(&self, path: &[T]) -> bool {
-        self.unknown
-            .iter()
-            .filter_map(Unknown::path)
-            .any(|unknown| {
-                unknown.len() <= path.len()
-                    && unknown.iter().zip(path).all(|(a, b)| a == b.as_ref())
-            })
-    }
-
-    /// What `interpolation`, the value at `path`, names.
-    fn follow(&self, path: &[String], interpolation: &Interpolation, left: &mut usize) -> Lookup {
-        let Some(rest) = left.checked_sub(1) else {
-            return Lookup::Unresolved;
-        };
-        *left = rest;
-        match interpolation {
-            Interpolation::Text => Lookup::Found(path.to_vec()),
-            Interpolation::Unsupported => Lookup::Unresolved,
-            Interpolation::Path { dots: 0, keys } => self.lookup(&[], keys, left),
-            Interpolation::Path { dots, keys } => match path.len().checked_sub(*dots) {
-                Some(end) => self.lookup(&path[..end], keys, left),
-                None => Lookup::Absent,
-            },
-        }
-    }
-
-    /// Find `keys` from the container at `base`.
-    fn lookup<T: AsRef<str>>(&self, base: &[String], keys: &[T], left: &mut usize) -> Lookup {
-        let mut path = base.to_vec();
-        for key in keys {
-            let key = key.as_ref();
-            if path.is_empty() && key == HYDRA_KEY {
-                return Lookup::Unresolved;
-            }
-            let Some(node) = select(&self.root, &path) else {
-                return Lookup::Absent;
-            };
-            let child = match &node.kind {
-                _ if node.is_unread() => return Lookup::Hidden,
-                ComposedKind::Mapping(mapping) => mapping.entry(key).map(|entry| &entry.value),
-                ComposedKind::Sequence(items) => match key.parse::<usize>() {
-                    Ok(index) => items.get(index),
-                    Err(_) => return Lookup::Unresolved,
-                },
-                ComposedKind::Scalar(_) => None,
-                ComposedKind::Other => return Lookup::Unresolved,
-            };
-            path.push(key.to_string());
-            if self.has_hidden_path(&path) {
-                return Lookup::Hidden;
-            }
-            let Some(child) = child else {
-                return Lookup::Absent;
-            };
-            if let Some(interpolation) = child.interpolation() {
-                match self.follow(&path, &interpolation, left) {
-                    Lookup::Found(target) => path = target,
-                    other => return other,
-                }
-            }
-        }
-        Lookup::Found(path)
-    }
-
     /// Apply the `key=value` override `item`, as Hydra does. The value is set also when
     /// Hydra rejects the override, unless a frozen dataclass has it. The reason is returned.
     pub(super) fn apply_override(
@@ -727,7 +653,7 @@ impl<'a> Merged<'a> {
             return None;
         }
         // Hydra looks for the key through interpolations, and sets it without them.
-        let parent = self.lookup(&[], parents, &mut { MAX_INTERPOLATIONS });
+        let parent = self.view().lookup(&[], parents);
         let existing = match &parent {
             Lookup::Found(parent) => self.existing(parent, last),
             _ => None,
@@ -818,7 +744,7 @@ impl<'a> Merged<'a> {
     /// `???` counts as absent. An interpolation that is not resolved is given as it is.
     fn existing(&self, parent: &[String], key: &str) -> Option<&ComposedNode> {
         let written = select(select(&self.root, parent)?, &[key])?;
-        let found = match self.lookup(parent, &[key], &mut { MAX_INTERPOLATIONS }) {
+        let found = match self.view().lookup(parent, &[key]) {
             Lookup::Found(target) => select(&self.root, &target)?,
             _ => written,
         };
@@ -907,17 +833,6 @@ fn different_values(text: &str, existing: &ComposedNode) -> Option<(String, Stri
         return None;
     }
     Some((as_override_value(written), as_override_value(existing)))
-}
-
-/// The node at `path`, through mapping keys and list indexes.
-fn select<'a, T: AsRef<str>>(root: &'a ComposedNode, path: &[T]) -> Option<&'a ComposedNode> {
-    path.iter()
-        .map(AsRef::as_ref)
-        .try_fold(root, |node, key| match &node.kind {
-            ComposedKind::Mapping(mapping) => mapping.entry(key).map(|entry| &entry.value),
-            ComposedKind::Sequence(items) => items.get(key.parse::<usize>().ok()?),
-            _ => None,
-        })
 }
 
 pub(super) fn select_mut<'a, T: AsRef<str>>(

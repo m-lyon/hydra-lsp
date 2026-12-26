@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::defaults::DefaultsList;
+use super::interpolation::ConfigInterpolation;
 use super::keywords::{
     ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, Setting,
     TARGET_KEY,
@@ -393,6 +394,8 @@ pub struct ParsedContent {
     pub defaults: Option<DefaultsList>,
     /// The `# @package` header
     pub package: Option<PackageHeader>,
+    /// The interpolations in the values, in order. The `defaults` list is left out.
+    pub interpolations: Vec<ConfigInterpolation>,
 }
 
 /// The header directives that say how a file takes part in launches

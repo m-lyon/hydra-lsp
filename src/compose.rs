@@ -13,6 +13,7 @@ mod tree;
 mod unknown;
 mod value;
 mod version_base;
+mod view;
 
 pub use composition::{
     Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedTarget, Composition, Inclusion,
@@ -33,6 +34,7 @@ pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Confi
 pub use unknown::{Unknown, UnknownKind};
 pub(crate) use value::split_top_level;
 pub use version_base::{VersionBase, YML_EXTENSION};
+pub(crate) use view::{NamedKey, select};
 
 /// Fixtures for the tests of config composition and of the checks that use it.
 #[cfg(test)]
