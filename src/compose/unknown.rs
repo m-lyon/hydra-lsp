@@ -53,6 +53,12 @@ pub enum UnknownKind {
         config_path: String,
         calls: Vec<String>,
     },
+    /// hydrust does not know if the launch runs one of the calls that store the config.
+    StoredNotImported {
+        config_path: String,
+        calls: Vec<String>,
+        entry: Option<String>,
+    },
     /// The call can store the config that the launch needs.
     StoredNameNotRead {
         config_path: String,
@@ -126,6 +132,21 @@ impl Unknown {
                 "hydrust does not know which call stores the config '{config_path}' last ({})",
                 calls.join(", ")
             ),
+            StoredNotImported {
+                config_path,
+                calls,
+                entry,
+            } => {
+                let calls = calls.join(", ");
+                match entry {
+                    Some(entry) => format!(
+                        "hydrust does not know if {entry} imports the code that stores the config '{config_path}' ({calls})"
+                    ),
+                    None => format!(
+                        "hydrust does not know which code stores the config '{config_path}' ({calls}). Name the code that launches it, with '--main' or '--compose'"
+                    ),
+                }
+            }
             StoredNameNotRead { config_path, call } => format!(
                 "hydrust does not find the config '{config_path}', and cannot read the name of the config that {call} stores"
             ),

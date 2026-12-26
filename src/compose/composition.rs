@@ -130,6 +130,11 @@ pub enum ComposeErrorKind {
         key: String,
         class: String,
     },
+    /// The value is in a frozen dataclass.
+    FrozenClass {
+        key: String,
+        class: String,
+    },
     /// A file has the path of a stored config that has a defaults list.
     SchemaWithDefaults {
         config_path: String,
@@ -274,6 +279,9 @@ impl ComposeError {
             }
             DeleteKeyOfClass { key, class } => {
                 format!("Could not delete `{key}`: it is in the structured config `{class}`")
+            }
+            FrozenClass { key, class } => {
+                format!("Could not change `{key}`: the structured config `{class}` is frozen")
             }
             SchemaWithDefaults { config_path, call } => format!(
                 "The file `{config_path}` has the name of a config that {call} stores with a defaults list. Hydra accepts no defaults list there. Use another name for one of them"
@@ -789,6 +797,7 @@ pub(crate) mod test_support {
     use super::*;
     use crate::compose::test_support::Fixture;
     use crate::compose::{ConfigSearchPath, SearchPathRoot, VersionBase};
+    use crate::context::{EntryCode, EntryPoint};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::ConfigScalar;
@@ -813,6 +822,11 @@ pub(crate) mod test_support {
             base_directory: fixture.path("."),
             version_base: VersionBase::Current,
             unexpanded_wildcards: false,
+            // Where a test has the code that stores its configs.
+            entry: Some(EntryPoint {
+                path: fixture.path("app.py"),
+                code: EntryCode::Main,
+            }),
         }
     }
 

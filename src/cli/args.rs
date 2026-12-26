@@ -108,6 +108,16 @@ pub(crate) struct CallCommand {
     #[arg(long, value_name = "MODULE:FUNCTION", help_heading = "Hydra launch")]
     pub(crate) main: Option<String>,
 
+    /// Read the config path and name from the `compose` call of this function. For a
+    /// call outside a function, give only the module
+    #[arg(
+        long,
+        value_name = "MODULE[:FUNCTION]",
+        help_heading = "Hydra launch",
+        conflicts_with = "main"
+    )]
+    pub(crate) compose: Option<String>,
+
     #[command(flatten)]
     pub(crate) options: CheckOptions,
 }
@@ -232,6 +242,7 @@ pub(crate) fn launch(args: &CallCommand) -> anyhow::Result<Launch> {
         ("--config-name", &args.config_name),
         ("--config-dir", &args.config_dir),
         ("--main", &args.main),
+        ("--compose", &args.compose),
     ];
     for (flag, value) in flags {
         if let Some(value) = value {

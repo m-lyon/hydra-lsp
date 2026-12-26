@@ -14,7 +14,7 @@ use tower_lsp::lsp_types::*;
 
 use crate::common::*;
 
-const PRIMARY: &str = "# hydrust: run[-cp . -cn config]\ndefaults:\n  - model: small\n  - _self_\nmodel:\n  _target_: calls.Small\n";
+const PRIMARY: &str = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - model: small\n  - _self_\nmodel:\n  _target_: calls.Small\n";
 
 const SMALL: &str = "width: 3\nnames: [a, 1]\n";
 
@@ -27,10 +27,15 @@ fn context() -> TestContext {
         "calls.py",
         "class Small:\n    def __init__(self, width: int, names: list):\n        pass\n\n\nclass Large:\n    def __init__(self, depth: int, width: int):\n        pass\n",
     );
+    write(&ctx, "launch.py", LAUNCHER);
     write(&ctx, "conf/config.yaml", PRIMARY);
     write(&ctx, "conf/model/small.yaml", SMALL);
     ctx
 }
+
+/// Code that launches a config. hydrust does not read its `version_base`.
+const LAUNCHER: &str =
+    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
 
 fn write(ctx: &TestContext, path: &str, contents: &str) {
     let path = ctx.workspace.path().join(path);
@@ -158,7 +163,7 @@ async fn contexts_that_disagree_are_named() {
     ctx.initialize().await;
     let primary = PRIMARY.replace(
         "\ndefaults",
-        "\n# hydrust: run[-cp . -cn config model._target_=calls.Large]\ndefaults",
+        "\n# hydrust: run[--main launch:main -cp . -cn config model._target_=calls.Large]\ndefaults",
     ) + "  names: []\n";
     ctx.open_document("conf/config.yaml", primary).await;
     ctx.open_document("conf/model/small.yaml", SMALL.to_string())
@@ -198,14 +203,14 @@ async fn an_overload_is_chosen_from_the_merged_arguments() {
     let hovered = hover(&mut ctx, "conf/config.yaml", 4, 14).await.unwrap();
     assert!(!hovered.contains("b: str"), "{hovered}");
 
-    let launched = format!("# hydrust: run[-cp . -cn config]\n{alone}");
+    let launched = format!("# hydrust: run[--main launch:main -cp . -cn config]\n{alone}");
     ctx.open_document("conf/config.yaml", launched).await;
     let hovered = hover(&mut ctx, "conf/config.yaml", 5, 14).await.unwrap();
     assert!(hovered.contains("b: str"), "{hovered}");
     assert!(!hovered.contains("-> int"), "{hovered}");
 
     let disagreeing = format!(
-        "# hydrust: run[-cp . -cn config]\n# hydrust: run[-cp . -cn config ~model.b]\n{alone}"
+        "# hydrust: run[--main launch:main -cp . -cn config]\n# hydrust: run[--main launch:main -cp . -cn config ~model.b]\n{alone}"
     );
     ctx.open_document("conf/config.yaml", disagreeing).await;
     let hovered = hover(&mut ctx, "conf/config.yaml", 6, 14).await.unwrap();
@@ -223,7 +228,7 @@ async fn an_overload_is_chosen_from_the_merged_arguments() {
 async fn a_file_loaded_at_two_packages_names_both() {
     let mut ctx = context();
     ctx.initialize().await;
-    let primary = "# hydrust: run[-cp . -cn config]\ndefaults:\n  - model@first: small\n  - model@second: small\n  - _self_\nfirst:\n  _target_: calls.Small\nsecond:\n  _target_: calls.Large\n";
+    let primary = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - model@first: small\n  - model@second: small\n  - _self_\nfirst:\n  _target_: calls.Small\nsecond:\n  _target_: calls.Large\n";
     ctx.open_document("conf/config.yaml", primary.to_string())
         .await;
     ctx.open_document("conf/model/small.yaml", SMALL.to_string())
@@ -278,7 +283,7 @@ async fn args_and_hydra_keywords_of_a_fragment_are_read() {
 async fn an_alias_adds_no_tokens_at_its_anchor() {
     let mut ctx = context();
     ctx.initialize().await;
-    let primary = "# hydrust: run[-cp . -cn config]\ndefaults:\n  - model: small\n  - _self_\nmodel:\n  enc:\n    _target_: calls.Small\n  dec:\n    _target_: calls.Small\n";
+    let primary = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - model: small\n  - _self_\nmodel:\n  enc:\n    _target_: calls.Small\n  dec:\n    _target_: calls.Small\n";
     ctx.open_document("conf/config.yaml", primary.to_string())
         .await;
     let fragment = "enc: &m\n  width: 3\n  names: &n [a]\n  other: *n\ndec: *m\n";

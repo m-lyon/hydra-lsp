@@ -144,6 +144,7 @@ mod tests {
             base_directory: fixture.path("."),
             version_base: crate::compose::VersionBase::Unknown,
             unexpanded_wildcards: false,
+            entry: None,
         }
     }
 

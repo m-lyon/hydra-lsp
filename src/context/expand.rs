@@ -183,7 +183,8 @@ mod tests {
     use crate::python::test_support::test_db;
     use crate::yaml::ContextDirectives;
 
-    const BLOCK: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+    const BLOCK: &str =
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
 
     fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
         let db = test_db();
@@ -194,7 +195,7 @@ mod tests {
     /// A project whose block has `keys` after the config path and name, a primary config
     /// and the group `experiment` with two files.
     fn project(keys: &str) -> Fixture {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("hydrust.toml", &format!("{BLOCK}{keys}"));
         fixture.write("conf/config.yaml", "defaults:\n  - db: mysql\n");
         fixture.write("conf/db/mysql.yaml", "port: 3306\n");

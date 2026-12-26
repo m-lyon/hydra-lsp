@@ -36,6 +36,8 @@ pub struct StructuredClass {
     pub node: ComposedNode,
     /// The class itself and its base classes.
     pub ancestors: Vec<ClassRef>,
+    /// Whether it is a `@dataclass(frozen=True)`. OmegaConf makes its configs read-only.
+    pub is_frozen: bool,
 }
 
 /// The type that a dataclass field declares for its value.

@@ -3,6 +3,7 @@
 //! `hydrust check call` declare the contexts, and Hydra calls in Python files state them.
 
 pub(crate) mod config_store;
+mod entry;
 mod expand;
 mod glob;
 mod inferred;
@@ -16,11 +17,12 @@ mod reach;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
-use config_store::{Stored, workspace_store};
+use config_store::{Stored, launch_store};
+pub use entry::{EntryCode, EntryError, EntryPoint};
 pub(crate) use glob::has_wildcard;
 pub use inferred::PythonCall;
 pub(crate) use inferred::search_python_files;
-use inferred::{Problem, PythonLaunch, python_launches};
+use inferred::{Problem, PythonLaunch, is_within, python_launches};
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
 pub use main_decorator::{HydraMain, HydraMainError};
 pub(crate) use overrides::is_group_key;
@@ -47,6 +49,8 @@ pub struct Context {
     pub search_path: ConfigSearchPath,
     pub overrides: Vec<Override>,
     pub base_directory: SystemPathBuf,
+    /// `None` if `hydrust check call` does not name the code.
+    pub entry: Option<EntryPoint>,
     pub version_base: VersionBase,
     /// Whether a `*` or `?` in the option of an override is a pattern. The composition
     /// skips that override, because its option is not known.
@@ -61,11 +65,12 @@ impl Context {
         python: PythonConfig,
         open: &dyn OpenDocuments,
     ) -> ResolvedSearchPath {
+        let store = launch_store(db, python, self.entry.as_ref());
         let declared = self
             .search_path
             .resolve(db, python, &self.base_directory)
             .with_version_base(self.version_base)
-            .with_store(workspace_store(db, python));
+            .with_store(store.clone());
         let file = self.primary_file(db, open, &declared);
         let stored = match self.primary_config.as_deref() {
             Some(primary) if file.is_none() => declared.find_stored(primary),
@@ -92,7 +97,31 @@ impl Context {
         search_path
             .resolve(db, python, &self.base_directory)
             .with_version_base(self.version_base)
-            .with_store(workspace_store(db, python))
+            .with_store(store)
+    }
+
+    /// Whether `other` gives the same config: it can start in other code that stores the same
+    /// configs.
+    fn is_same_launch(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        other: &Self,
+    ) -> bool {
+        self.without_entry() == other.without_entry()
+            && (self.entry == other.entry
+                || launch_store(db, python, self.entry.as_ref()).has_same_configs(&launch_store(
+                    db,
+                    python,
+                    other.entry.as_ref(),
+                )))
+    }
+
+    fn without_entry(&self) -> Self {
+        Self {
+            entry: None,
+            ..self.clone()
+        }
     }
 
     /// Find the file of the primary config on `search_path`. Return `None` if this launch
@@ -297,11 +326,11 @@ pub fn file_contexts(
         // The declaration states what the command line of the program gives. A `compose` call
         // is a launch of its own.
         launches.retain(|launch| {
-            let is_declared = launch.problem.is_none()
-                && found
-                    .contexts
-                    .iter()
-                    .any(|declared| declares(declared, &launch.context));
+            let is_declared = found.contexts.iter().any(|declared| match launch.problem {
+                None => declares(db, python, declared, &launch.context),
+                Some(Problem::Skipped(_)) => names_call(declared, &launch.context),
+                Some(Problem::Rejected(_)) => false,
+            });
             !launch.call.is_main && !is_declared
         });
     }
@@ -313,17 +342,35 @@ pub fn file_contexts(
     found
 }
 
-/// Whether `declared` states the launch `call`. A declaration with no `--main` does not give a
-/// `version_base`.
-fn declares(declared: &Context, call: &Context) -> bool {
-    if declared.version_base != VersionBase::Unknown {
-        return declared == call;
-    }
-    *declared
-        == Context {
-            version_base: VersionBase::Unknown,
-            ..call.clone()
+/// Whether `declared` states the launch `call`.
+fn declares(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    declared: &Context,
+    call: &Context,
+) -> bool {
+    let version_base = match declared.version_base {
+        VersionBase::Unknown => VersionBase::Unknown,
+        _ => call.version_base,
+    };
+    let call = Context {
+        version_base,
+        ..call.clone()
+    };
+    declared.is_same_launch(db, python, &call)
+}
+
+/// Whether `declared` names the function of the `compose` call that `call` comes from.
+fn names_call(declared: &Context, call: &Context) -> bool {
+    let (Some(declared), Some(call)) = (&declared.entry, &call.entry) else {
+        return false;
+    };
+    match (&declared.code, &call.code) {
+        (EntryCode::Compose(outer), EntryCode::Compose(inner)) => {
+            declared.path == call.path && is_within(inner.as_deref(), outer.as_deref())
         }
+        _ => false,
+    }
 }
 
 fn add_python_launches(found: &mut FileContexts, launches: Vec<PythonLaunch>) {
@@ -365,6 +412,9 @@ fn directive_contexts(
 ) -> Result<Vec<Context>, String> {
     let invalid = |error: LaunchError| format!("Invalid 'run' directive: {error}");
     let launch = Launch::parse_line(text).map_err(invalid)?;
+    if launch.main.is_none() && launch.compose.is_none() {
+        return Err(invalid(EntryError::Missing.into()));
+    }
     let mut contexts = launch.contexts(db, python, directory).map_err(invalid)?;
     for context in &mut contexts {
         // Hydra resolves `hydra.searchpath` from the current directory of the process, which
@@ -387,7 +437,7 @@ fn directive_contexts(
                         .to_string();
                 if context.primary_config.is_none() {
                     message.push_str(
-                        ": it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`",
+                        ": it has no primary config. Give `-cn`, or name code that gives `config_name`",
                     );
                 }
                 return Err(message);
@@ -451,15 +501,21 @@ mod tests {
 
     #[test]
     fn a_run_directive_with_no_config_path_does_not_use_the_file() {
-        let fixture = Fixture::new();
-        fixture.write("conf/config.yaml", "# hydrust: run[]\na: 1\n");
-        fixture.write("conf/named.yaml", "# hydrust: run[-cn named]\na: 1\n");
+        let fixture = Fixture::with_launcher();
+        fixture.write(
+            "conf/config.yaml",
+            "# hydrust: run[--main launch:main]\na: 1\n",
+        );
+        fixture.write(
+            "conf/named.yaml",
+            "# hydrust: run[--main launch:main -cn named]\na: 1\n",
+        );
 
         let empty = contexts_of(&fixture, "conf/config.yaml");
         assert_eq!(
             messages(&empty),
             [
-                "Invalid 'run' directive: the runtime context does not reach this file: it has no primary config. Give `-cn`, or `--main` with a decorator that gives `config_name`"
+                "Invalid 'run' directive: the runtime context does not reach this file: it has no primary config. Give `-cn`, or name code that gives `config_name`"
             ]
         );
         assert_eq!(empty.status, FileStatus::Unknown);
@@ -474,11 +530,11 @@ mod tests {
 
     #[test]
     fn each_run_line_is_a_context_and_paths_start_at_the_file() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("conf/benchmark/config.yaml", "");
         fixture.write(
             "conf/full/benchmark/sbc.yaml",
-            "# hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc]\n# hydrust: run[-cp .. -cn benchmark/sbc predictor=baseline]\na: 1\n",
+            "# hydrust: run[--main launch:main -cp ../../benchmark -cn ../full/benchmark/sbc]\n# hydrust: run[--main launch:main -cp .. -cn benchmark/sbc predictor=baseline]\na: 1\n",
         );
 
         let found = contexts_of(&fixture, "conf/full/benchmark/sbc.yaml");
@@ -492,8 +548,8 @@ mod tests {
                 .map(|origin| origin.directive)
                 .collect::<Vec<_>>(),
             [
-                Some(Range::new(Position::new(0, 11), Position::new(0, 61))),
-                Some(Range::new(Position::new(1, 11), Position::new(1, 59))),
+                Some(Range::new(Position::new(0, 11), Position::new(0, 80))),
+                Some(Range::new(Position::new(1, 11), Position::new(1, 78))),
             ]
         );
         assert_eq!(
@@ -524,15 +580,15 @@ mod tests {
 
     #[test]
     fn a_run_directive_adds_to_the_contexts_of_the_project_file() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=mysql\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=mysql\"]\n",
         );
         fixture.write("conf/plain.yaml", "a: 1\n");
         fixture.write(
             "conf/config.yaml",
-            "# hydrust: run[-cp . -cn config db=postgres]\na: 1\n",
+            "# hydrust: run[--main launch:main -cp . -cn config db=postgres]\na: 1\n",
         );
         let (db, python) = env(&fixture);
         let project = load_project_file(&db, &fixture.path(".")).unwrap().unwrap();
@@ -574,10 +630,10 @@ mod tests {
 
     #[test]
     fn a_fragment_directive_wins_over_the_project_file() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"*\"\n",
         );
         fixture.write("conf/base.yaml", "# hydrust: fragment\na: 1\n");
         fixture.write("other/base.yaml", "# hydrust: fragment\na: 1\n");
@@ -608,10 +664,10 @@ mod tests {
 
     #[test]
     fn the_second_of_a_run_and_a_fragment_directive_is_an_error() {
-        let fixture = Fixture::new();
-        let run = "# hydrust: run[-cp . -cn config]\n";
+        let fixture = Fixture::with_launcher();
+        let run = "# hydrust: run[--main launch:main -cp . -cn config]\n";
         let fragment = "# hydrust: fragment\n";
-        let same_line = "# hydrust: fragment, run[-cp . -cn config]\n";
+        let same_line = "# hydrust: fragment, run[--main launch:main -cp . -cn config]\n";
         let cases = [
             (format!("{run}{fragment}"), FileStatus::Runnable, vec![1]),
             (
@@ -654,17 +710,20 @@ mod tests {
 
     #[test]
     fn the_launch_must_reach_the_file() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("conf/config.yaml", "defaults:\n  - db: mysql\n");
         fixture.write(
             "conf/db/mysql.yaml",
-            "# hydrust: run[-cp .. -cn config]\nport: 1\n",
+            "# hydrust: run[--main launch:main -cp .. -cn config]\nport: 1\n",
         );
         fixture.write(
             "conf/db/postgres.yaml",
-            "# hydrust: run[-cp .. -cn config]\n# hydrust: run[-cp .. -cn config db=postgres]\nport: 2\n",
+            "# hydrust: run[--main launch:main -cp .. -cn config]\n# hydrust: run[--main launch:main -cp .. -cn config db=postgres]\nport: 2\n",
         );
-        fixture.write("conf/db/lost.yaml", "# hydrust: run[-cp .. -cn missing]\n");
+        fixture.write(
+            "conf/db/lost.yaml",
+            "# hydrust: run[--main launch:main -cp .. -cn missing]\n",
+        );
 
         let reached = contexts_of(&fixture, "conf/db/mysql.yaml");
         assert_eq!(messages(&reached), Vec::<&str>::new());
@@ -677,7 +736,7 @@ mod tests {
         );
         assert_eq!(
             by_override.errors[0].range,
-            Range::new(Position::new(0, 11), Position::new(0, 33))
+            Range::new(Position::new(0, 11), Position::new(0, 52))
         );
         assert_eq!(by_override.contexts.len(), 1);
         assert_eq!(by_override.status, FileStatus::Runnable);
@@ -724,7 +783,7 @@ mod tests {
             ("version_base=VERSION, ", reached.clone(), reached.clone()),
         ];
         for (argument, by_primary, by_override) in cases {
-            let fixture = Fixture::new();
+            let fixture = Fixture::with_launcher();
             fixture.write(
                 "app.py",
                 &format!("import hydra\n\n@hydra.main({argument}config_path='conf')\ndef main(cfg): ...\n"),
@@ -754,11 +813,11 @@ mod tests {
         }
 
         // With no `--main`, the version_base is unknown.
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("conf/config.yml", "defaults:\n  - model: resnet.yml\n");
         fixture.write(
             "conf/model/resnet.yml",
-            "# hydrust: run[-cp .. -cn config.yml]\ndepth: 50\n",
+            "# hydrust: run[--main launch:main -cp .. -cn config.yml]\ndepth: 50\n",
         );
         assert_eq!(
             messages(&contexts_of(&fixture, "conf/model/resnet.yml")),
@@ -783,12 +842,36 @@ mod tests {
         assert_eq!(
             messages(&found),
             [
-                "Invalid 'run' directive: unknown flag `--multirun`: expected -cp, -cn, -cd, --main or an override",
+                "Invalid 'run' directive: unknown flag `--multirun`: expected -cp, -cn, -cd, --main, --compose or an override",
                 "Invalid 'run' directive: `config_name` of the `@hydra.main` decorator of `main` is not a string literal",
                 "Invalid 'run' directive: the module `app` has no top-level function `other`",
             ]
         );
         assert!(found.contexts.is_empty());
+    }
+
+    #[test]
+    fn a_run_directive_must_name_the_code_that_launches_it() {
+        let fixture = Fixture::with_launcher();
+        fixture.write(
+            "test_app.py",
+            "from hydra import compose\n\ndef test():\n    compose(name())\n",
+        );
+        fixture.write(
+            "conf/config.yaml",
+            "# hydrust: run[-cp . -cn config]\n# hydrust: run[--main launch:main --compose test_app:test -cp . -cn config]\n# hydrust: run[--compose test_app:test -cp . -cn config]\na: 1\n",
+        );
+
+        let found = contexts_of(&fixture, "conf/config.yaml");
+
+        assert_eq!(
+            messages(&found),
+            [
+                "Invalid 'run' directive: give the code that launches it, with `--main module:function` or `--compose module:function`",
+                "Invalid 'run' directive: give only one of `--main` and `--compose`",
+            ]
+        );
+        assert_eq!(found.contexts.len(), 1);
     }
 
     #[test]
@@ -844,10 +927,10 @@ mod tests {
 
     #[test]
     fn the_resolved_search_path_has_the_roots_of_the_primary_config() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "conf/config.yaml",
-            "# hydrust: run[-cp . -cn config]\nhydra:\n  searchpath:\n    - file://shared\n",
+            "# hydrust: run[--main launch:main -cp . -cn config]\nhydra:\n  searchpath:\n    - file://shared\n",
         );
         fixture.write("shared/db/mysql.yaml", "");
         let (db, python) = env(&fixture);
@@ -892,10 +975,10 @@ mod tests {
     /// A `run` directive and `hydrust check call` state one launch: a `*` is not a pattern.
     #[test]
     fn a_wildcard_of_a_directive_or_of_the_command_line_is_not_a_pattern() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "conf/config.yaml",
-            "# hydrust: run[-cp . -cn config +experiment=*]\ndefaults:\n  - db: mysql\n",
+            "# hydrust: run[--main launch:main -cp . -cn config +experiment=*]\ndefaults:\n  - db: mysql\n",
         );
         let (db, python) = env(&fixture);
         let path = fixture.path("conf/config.yaml");

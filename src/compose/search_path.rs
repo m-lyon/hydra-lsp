@@ -268,7 +268,9 @@ impl ResolvedSearchPath {
     pub fn stored_at(&self, config_path: &str) -> Option<(SystemPathBuf, Range)> {
         let location = match self.find_stored(config_path)? {
             Stored::Config(config) => config.call.location.clone(),
-            Stored::Several(configs) => configs.last()?.call.location.clone(),
+            Stored::Several(configs) | Stored::NotImported { configs, .. } => {
+                configs.last()?.call.location.clone()
+            }
             Stored::Possible(call) => call.location,
         };
         Some((location.path, location.range))

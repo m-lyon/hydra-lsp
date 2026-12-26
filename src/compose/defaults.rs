@@ -94,7 +94,9 @@ pub fn resolve_default(
             } else if let Some(stored) = search_path.find_stored(&config_path) {
                 match stored {
                     Stored::Config(config) => Resolution::Stored(config),
-                    Stored::Several(configs) => Resolution::MaybeStored(configs),
+                    Stored::Several(configs) | Stored::NotImported { configs, .. } => {
+                        Resolution::MaybeStored(configs)
+                    }
                     Stored::Possible(_) => Resolution::MaybeStored(Vec::new()),
                 }
             } else if !group_path.is_empty() && search_path.has_group(db, &group_path) {

@@ -32,6 +32,29 @@ pub(super) fn resolve_module_by_name<'db>(
     resolved_module_file(db, ModuleRef::new(db, module.to_string()), environment)
 }
 
+/// The file that `import module` runs. `None` if no search path has the module.
+///
+/// The inner value is `None` for a module of the standard library or of an installed package,
+/// except `package`, and for a directory with no `__init__.py`.
+pub(crate) fn imported_file(
+    db: &dyn ty_module_resolver::Db,
+    config: PythonConfig,
+    module: &str,
+    package: Option<&str>,
+) -> Option<Option<File>> {
+    let environment = resolver_environment(db, config);
+    let found = resolve_module_confident(db, environment, &ModuleName::new(module)?)?;
+    let is_followed = found.search_path(db).is_some_and(|path| {
+        path.is_first_party()
+            || path.is_editable()
+            || path.is_site_packages() && module.split('.').next() == package
+    });
+    if !is_followed {
+        return Some(None);
+    }
+    Some(module_file_for_config(db, config, module))
+}
+
 pub(crate) fn module_file_for_config(
     db: &dyn ty_module_resolver::Db,
     config: PythonConfig,

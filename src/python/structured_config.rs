@@ -88,6 +88,7 @@ fn read_class<'db>(
         class: None,
     };
     let mut ancestors = vec![class.clone()];
+    let mut is_frozen = is_frozen_dataclass(definition);
     // The first base class wins, so its fields are added last.
     for base in definition.bases().iter().rev() {
         if module.is_fieldless(base) {
@@ -107,6 +108,7 @@ fn read_class<'db>(
             fields.put(entry.clone());
         }
         ancestors.extend(base.ancestors.iter().cloned());
+        is_frozen |= base.is_frozen;
     }
     if is_decorated(definition) {
         for statement in &definition.body {
@@ -125,6 +127,7 @@ fn read_class<'db>(
         },
         node: ComposedNode::untyped(source, ComposedKind::Mapping(fields)),
         ancestors,
+        is_frozen,
     }))
 }
 
@@ -190,6 +193,21 @@ fn is_decorated(class: &ast::StmtClassDef) -> bool {
         };
         name == Some("dataclass")
     })
+}
+
+fn is_frozen_dataclass(class: &ast::StmtClassDef) -> bool {
+    class
+        .decorator_list
+        .iter()
+        .filter_map(|decorator| decorator.expression.as_call_expr())
+        .filter(|call| last_name(&call.func) == Some("dataclass"))
+        .filter_map(|call| call.arguments.find_keyword("frozen"))
+        .any(|keyword| {
+            keyword
+                .value
+                .as_boolean_literal_expr()
+                .is_some_and(|literal| literal.value)
+        })
 }
 
 fn enum_members(class: &ast::StmtClassDef) -> Vec<(String, Option<i64>)> {

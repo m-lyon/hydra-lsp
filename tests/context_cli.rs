@@ -57,6 +57,10 @@ fn run_in(dir: &Path, subcommand: &[&str], args: &[&str]) -> CheckOutput {
     }
 }
 
+/// Code that launches a config. hydrust does not read its `version_base`.
+const LAUNCHER: &str =
+    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
+
 fn write(dir: &Path, path: &str, contents: &str) {
     let path = dir.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -66,6 +70,7 @@ fn write(dir: &Path, path: &str, contents: &str) {
 /// A config root `conf`, a second root `extra` and a Python package `app`.
 fn workspace() -> TempDir {
     let dir = TempDir::new().unwrap();
+    write(dir.path(), "launch.py", LAUNCHER);
     write(dir.path(), "conf/config.yaml", PRIMARY);
     write(dir.path(), "conf/db/mysql.yaml", "port: 3306\n");
     write(
@@ -371,7 +376,7 @@ fn test_main_that_cannot_be_read_is_a_usage_error() {
     }
 }
 
-const PROJECT_BLOCK: &str = "config-path = \"conf\"\nconfig-name = \"config\"\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\"]\n";
+const PROJECT_BLOCK: &str = "main = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\"]\n";
 
 #[test]
 fn test_project_file_gives_each_file_its_contexts() {
@@ -400,6 +405,7 @@ fn test_project_file_gives_each_file_its_contexts() {
 fn test_a_wildcard_character_in_the_workspace_path_is_literal() {
     let dir = TempDir::new().unwrap();
     let root = dir.path().join("odd?dir");
+    write(&root, "launch.py", LAUNCHER);
     write(&root, "conf/config.yaml", PRIMARY);
     write(&root, "conf/db/mysql.yaml", "port: 3306\n");
     write(
@@ -473,7 +479,7 @@ fn test_hydrust_toml_wins_over_pyproject() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"elsewhere\"\nconfig-name = \"config\"\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"elsewhere\"\nconfig-name = \"config\"\n",
     );
 
     let result = check_in(dir.path(), &["."]);
@@ -485,10 +491,11 @@ fn test_hydrust_toml_wins_over_pyproject() {
 #[test]
 fn test_project_file_is_read_at_the_workspace_root() {
     let dir = workspace_with_no_hydra_call();
+    write(dir.path(), "conf/launch.py", LAUNCHER);
     write(
         dir.path(),
         "conf/hydrust.toml",
-        "[[context]]\nconfig-path = \".\"\nconfig-name = \"config\"\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \".\"\nconfig-name = \"config\"\n",
     );
 
     let nested = check_in(dir.path(), &["conf"]);
@@ -506,7 +513,7 @@ fn test_project_file_is_found_above_the_workspace_root() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
     );
 
     let result = check_in(&dir.path().join("app"), &["../conf"]);
@@ -521,9 +528,9 @@ fn test_bad_project_file_is_fatal() {
     for contents in [
         "[[context]\n",
         "[[context]]\nconfig_path = \"conf\"\n",
-        "[[context]]\nconfig-path = \"conf\"\noverrides = [\"db\"]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\noverrides = [\"db\"]\n",
         // The `pyproject.toml` form in a `hydrust.toml`.
-        "[[tool.hydrust.context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+        "[[tool.hydrust.context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
     ] {
         let dir = workspace();
         write(dir.path(), "hydrust.toml", contents);
@@ -541,7 +548,7 @@ fn test_bad_project_file_is_fatal() {
 
 #[test]
 fn test_a_tool_table_is_reported_in_hydrust_toml_only() {
-    let block = "[[tool.hydrust.context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+    let block = "[[tool.hydrust.context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
 
     let dir = workspace();
     write(dir.path(), "hydrust.toml", block);
@@ -576,7 +583,7 @@ fn test_run_directive_adds_a_context_to_the_project_file() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\nconfig-dir = \"other\"\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\nconfig-dir = \"other\"\n",
     );
     write(dir.path(), "other/db/oracle.yaml", "");
 
@@ -589,7 +596,7 @@ fn test_run_directive_adds_a_context_to_the_project_file() {
     write(
         dir.path(),
         "conf/config.yaml",
-        &format!("# hydrust: run[-cp . -cn config]\n{PRIMARY}"),
+        &format!("# hydrust: run[--main launch:main -cp . -cn config]\n{PRIMARY}"),
     );
     let both = check_in(dir.path(), &["conf/config.yaml"]);
     assert_eq!(both.code, 1, "got: {}", both.stderr);
@@ -607,7 +614,7 @@ fn test_run_directive_states_the_context_of_a_file() {
     write(
         dir.path(),
         "extra/experiment/baseline.yaml",
-        "# hydrust: run[-cp ../../conf -cn config -cd .. +experiment=baseline]\ndefaults:\n  - /db: sqlite\n",
+        "# hydrust: run[--main launch:main -cp ../../conf -cn config -cd .. +experiment=baseline]\ndefaults:\n  - /db: sqlite\n",
     );
 
     let result = check_in(dir.path(), &["extra/experiment/baseline.yaml"]);
@@ -629,12 +636,12 @@ fn test_run_directive_that_does_not_reach_the_file_is_an_error() {
     write(
         dir.path(),
         "conf/db/postgres.yaml",
-        "# hydrust: run[-cp .. -cn config]\nport: 5432\n",
+        "# hydrust: run[--main launch:main -cp .. -cn config]\nport: 5432\n",
     );
     write(
         dir.path(),
         "conf/db/mysql.yaml",
-        "# hydrust: run[-cp .. -cn config], run[--main app.cli:dynamic]\nport: 3306\n",
+        "# hydrust: run[--main launch:main -cp .. -cn config], run[--main app.cli:dynamic]\nport: 3306\n",
     );
 
     let result = check_in(dir.path(), &["conf/db/postgres.yaml", "conf/db/mysql.yaml"]);
@@ -644,7 +651,7 @@ fn test_run_directive_that_does_not_reach_the_file_is_an_error() {
         result.lines(),
         [
             "conf/db/postgres.yaml:1:12: error: [invalid-hydra-parameter] Invalid 'run' directive: the runtime context does not reach this file",
-            "conf/db/mysql.yaml:1:36: error: [invalid-hydra-parameter] Invalid 'run' directive: `config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
+            "conf/db/mysql.yaml:1:55: error: [invalid-hydra-parameter] Invalid 'run' directive: `config_path` of the `@hydra.main` decorator of `dynamic` is not a string literal",
             UNRESOLVED_ORACLE,
         ]
     );
@@ -738,6 +745,7 @@ fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
 /// A model whose `width` only the group `size` supplies, and a `compose` call for it.
 fn inferred_workspace(compose_arguments: &str) -> TempDir {
     let dir = TempDir::new().unwrap();
+    write(dir.path(), "launch.py", LAUNCHER);
     write(
         dir.path(),
         "models.py",
@@ -787,7 +795,8 @@ fn test_a_compose_call_gives_the_context_of_its_primary_config() {
 
 #[test]
 fn test_a_compose_call_is_checked_beside_a_declared_context() {
-    const PROJECT: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+    const PROJECT: &str =
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
     let check = |overrides: &str, header: &str, project: Option<&str>| {
         let dir = inferred_workspace(&format!("config_name=\"config\", overrides={overrides}"));
         let config = fs::read_to_string(dir.path().join("conf/config.yaml")).unwrap();
@@ -808,7 +817,7 @@ fn test_a_compose_call_is_checked_beside_a_declared_context() {
     let rejected = format!(
         "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `size=tal`: Could not find the config `size/tal`: the config group `size` has no such option {AT_CALL}"
     );
-    let run = "# hydrust: run[-cp . -cn config]";
+    let run = "# hydrust: run[--main launch:main -cp . -cn config]";
     for (header, project) in [(run, None), ("", Some(PROJECT))] {
         assert_eq!(check("[\"size=none\"]", header, project), [&*in_call]);
         assert_eq!(check("[\"size=tal\"]", header, project), [&*rejected]);
@@ -816,10 +825,10 @@ fn test_a_compose_call_is_checked_beside_a_declared_context() {
     }
 
     // The call and the directive state the same context.
-    let run = "# hydrust: run[-cp . -cn config size=none]";
+    let run = "# hydrust: run[--main launch:main -cp . -cn config size=none]";
     assert_eq!(check("[\"size=none\"]", run, None), [missing]);
     let project = format!("{PROJECT}overrides = [\"size=tal\"]\n");
-    let run = "# hydrust: run[-cp . -cn config size=tal]";
+    let run = "# hydrust: run[--main launch:main -cp . -cn config size=tal]";
     for (header, project) in [(run, None), ("", Some(&*project))] {
         let lines = check("[\"size=tal\"]", header, project);
         let [line] = lines.as_slice() else {
@@ -1107,7 +1116,7 @@ fn test_a_main_function_with_no_selected_option_is_a_warning() {
     write(
         dir.path(),
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config db=mysql]\ndefaults:\n  - db: ???\n",
+        "# hydrust: run[--main launch:main -cp . -cn config db=mysql]\ndefaults:\n  - db: ???\n",
     );
     let result = check_in(dir.path(), &["conf"]);
     assert_eq!(result.code, 0);

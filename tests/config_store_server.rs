@@ -103,7 +103,13 @@ async fn an_entry_opens_the_dataclass_or_the_store_call() {
     );
     assert_eq!(definitions(&mut ctx, 3, 6).await, []);
 
-    // Two files store the config, so both are given.
+    // Two files can store the config, so both are given.
+    write(
+        &ctx,
+        "app.py",
+        &format!("{APP}\nif FAST:\n    import other\n"),
+    );
+    changed(&mut ctx, "app.py", FileChangeType::CHANGED).await;
     write(
         &ctx,
         "other.py",

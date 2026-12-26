@@ -63,9 +63,9 @@ fn check(files: &[(&str, &str)]) -> Vec<String> {
     run(workspace(files).path(), &["check", "conf"])
 }
 
-/// `hydrust check call -cp conf -cn config`, with `overrides`.
+/// `hydrust check call --main app:main`, with `overrides`.
 fn call(files: &[(&str, &str)], overrides: &[&str]) -> Vec<String> {
-    let mut args = vec!["check", "call", "-cp", "conf", "-cn", "config"];
+    let mut args = vec!["check", "call", "--main", "app:main"];
     args.extend(overrides);
     run(workspace(files).path(), &args)
 }
@@ -302,7 +302,7 @@ fn test_a_content_that_cannot_be_read_gives_a_hint() {
 }
 
 #[test]
-fn test_the_last_call_of_a_block_wins_and_two_files_give_a_hint() {
+fn test_the_last_call_that_the_launch_imports_wins() {
     let twice = app(
         "cs.store(name=\"base_schema\", node={})\ncs.store(name=\"base_schema\", node=TrainConfig)\n",
     );
@@ -313,15 +313,68 @@ fn test_the_last_call_of_a_block_wins_and_two_files_give_a_hint() {
     );
 
     let other = "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"base_schema\", node={\"epoch\": 1})\n";
+    let check_with = |before: &str, after: &str| {
+        let app = format!("{before}{APP}{after}");
+        check(&[
+            ("app.py", &app),
+            ("other.py", other),
+            ("conf/config.yaml", &config),
+        ])
+    };
+    assert_eq!(check_with("", ""), [NOT_IN_CLASS]);
+    assert_eq!(check_with("import other\n", ""), [NOT_IN_CLASS]);
+    assert_eq!(check_with("", "\nimport other\n"), NONE);
+    assert_eq!(
+        check_with("", "\nif FAST:\n    import other\n"),
+        [
+            "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
+        ]
+    );
+}
+
+#[test]
+fn test_each_launch_has_the_configs_that_its_own_code_imports() {
+    let other = APP
+        .replace("epochs", "epoch")
+        .replace("config_name=\"config\"", "config_name=\"other\"");
+    let config = format!("{PRIMARY}epoch: 20\n");
+    assert_eq!(
+        check(&[
+            ("app.py", APP),
+            ("other.py", &other),
+            ("conf/config.yaml", &config),
+            ("conf/other.yaml", &config),
+        ]),
+        [NOT_IN_CLASS]
+    );
+}
+
+#[test]
+fn test_a_store_call_that_no_import_reaches_gives_a_hint() {
+    let test = "from hydra import compose, initialize\n\ndef test_train():\n    with initialize(config_path=\"conf\", version_base=None):\n        compose(\"config\")\n";
+    let store = APP.split("\n\n@hydra.main").next().unwrap();
+    let config = format!("{PRIMARY}epoch: 20\n");
     let files = [
-        ("app.py", APP),
-        ("other.py", other),
+        ("test_train.py", test),
+        ("conftest.py", store),
         ("conf/config.yaml", config.as_str()),
     ];
     assert_eq!(
         check(&files),
         [
-            "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
+            "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust does not know if test_train.py imports the code that stores the config 'base_schema' (conftest.py:14)"
+        ]
+    );
+}
+
+#[test]
+fn test_a_frozen_dataclass_accepts_no_change() {
+    let app = APP.replace("@dataclass\n", "@dataclass(frozen=True)\n");
+    let config = format!("{PRIMARY}epochs: 20\n");
+    assert_eq!(
+        check(&[("app.py", &app), ("conf/config.yaml", &config)]),
+        [
+            "conf/config.yaml:4:9: error: [invalid-runtime-context] Hydra rejects this runtime context: Could not change `epochs`: the structured config `TrainConfig` is frozen"
         ]
     );
 }

@@ -3,8 +3,8 @@
 ## [Unreleased]
 
 - A config can now be checked in the context it runs in.
-- Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides.
-- `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
+- Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main`, `--compose` and Hydra overrides.
+- `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file. Each of these contexts names the code that launches it, with `main` or `compose`.
 - `hydrust check` and the editor also take contexts from the `@hydra.main`, `initialize*` and `compose` calls in the Python files of the workspace. A declared context wins over `@hydra.main`, but not over a `compose` call. A `# hydrust: ignore[...]` comment on the call turns off rules for its context. The server starts the search of the Python files when it starts, before a config is opened.
 - The arguments of `@hydra.main` can now be module-level string constants, also for `--main` and the `main` key.
 - Added the `unresolved-default` diagnostic, an error for a defaults-list entry that selects a config no root of the config search path has.
@@ -14,7 +14,7 @@
 - Added the `incomplete-runtime-context` diagnostic, a hint that says why the composed config of a runtime context is not fully checked.
 - A mapping that merges onto an interpolation, such as `${train}` or `${.x}`, now merges onto a copy of its target, as in Hydra. If `hydrust` cannot resolve the interpolation, only that value is not checked.
 - In a runtime context, signature help and semantic tokens use the composed config, so they work on an argument whose `_target_` is in another config.
-- In a runtime context, `hydrust` reads the configs that the Python files of the workspace store in `ConfigStore`, and checks values against their dataclasses. Go to definition on a defaults-list entry opens the dataclass, or the `store` call.
+- In a runtime context, `hydrust` reads the configs that the launching code and its imports store in `ConfigStore`, and checks values against their dataclasses. A change to a frozen dataclass is an error, as in Hydra. Go to definition on a defaults-list entry opens the dataclass, or the `store` call.
 - `_convert_: object` now passes a structured config as an instance of its dataclass.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument or a `???` value in a fragment is reported only in a runtime context that loads it.

@@ -563,6 +563,11 @@ fn stored_unknown(config_path: String, stored: &Stored) -> UnknownKind {
             config_path,
             calls: calls(configs),
         },
+        Stored::NotImported { configs, entry } => UnknownKind::StoredNotImported {
+            config_path,
+            calls: calls(configs),
+            entry: entry.clone(),
+        },
         Stored::Possible(call) => UnknownKind::StoredNameNotRead {
             config_path,
             call: call.to_string(),
@@ -647,8 +652,8 @@ impl Builder<'_> {
             .find_config(self.db, self.open, &config_path);
         let stored = match self.search_path.find_stored(&config_path) {
             Some(Stored::Config(stored)) => Some(stored),
-            // A name that hydrust cannot read is probably not the name of this file.
-            Some(Stored::Possible(_)) if file.is_some() => None,
+            // The call probably does not store a schema for this file.
+            Some(Stored::Possible(_) | Stored::NotImported { .. }) if file.is_some() => None,
             Some(stored) => {
                 let kind = stored_unknown(config_path, &stored);
                 self.unknown(default.choice.unwrap_or(default.cause), kind);

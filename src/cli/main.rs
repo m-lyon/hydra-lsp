@@ -63,7 +63,14 @@ fn launch_flag_of_check(arguments: &[OsString]) -> Option<(String, bool)> {
         call_before |= argument == "call";
         let name = argument.split_once('=').map_or(argument, |(name, _)| name);
         if long_flag(name).is_some()
-            || ["--config-path", "--config-name", "--config-dir", "--main"].contains(&name)
+            || [
+                "--config-path",
+                "--config-name",
+                "--config-dir",
+                "--main",
+                "--compose",
+            ]
+            .contains(&name)
         {
             return Some((argument.to_string(), call_before));
         }

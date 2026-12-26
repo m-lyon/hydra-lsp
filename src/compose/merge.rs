@@ -1,5 +1,7 @@
 //! The merge of configs and overrides into one config. It follows OmegaConf.
 
+use std::sync::Arc;
+
 use super::composition::{Cause, ComposeError, ComposeErrorKind, ComposedConfig};
 use super::interpolation::Interpolation;
 use super::order::is_hydra_key;
@@ -46,6 +48,10 @@ impl Classes<'_> {
     fn defaults(self, class: &ClassRef) -> Option<ComposedNode> {
         structured_class(self.db, self.python, class).map(|class| class.node.clone())
     }
+
+    fn is_frozen(&self, class: &ClassRef) -> bool {
+        structured_class(self.db, self.python, class).is_some_and(|class| class.is_frozen)
+    }
 }
 
 /// A value that a dataclass does not accept, at a path of the config.
@@ -63,6 +69,8 @@ pub(super) struct Merged<'a> {
     classes: Classes<'a>,
     /// What loads the config that is merged.
     loaded_by: Cause,
+    /// A mapping that accepts changes although its dataclass, or one above it, is frozen.
+    opened: Option<Vec<String>>,
 }
 
 impl<'a> Merged<'a> {
@@ -79,6 +87,7 @@ impl<'a> Merged<'a> {
             configs,
             classes,
             loaded_by: Cause::Primary,
+            opened: None,
         }
     }
 
@@ -100,6 +109,7 @@ impl<'a> Merged<'a> {
         loaded_by: Cause,
     ) -> ComposedNode {
         let mut merged = Self::new(schema, Vec::new(), self.configs, self.classes);
+        merged.opened = Some(Vec::new());
         merged.merge(config, loaded_by);
         let at_package = |path: &mut Vec<String>| {
             path.splice(0..0, package.iter().map(ToString::to_string));
@@ -148,6 +158,79 @@ impl<'a> Merged<'a> {
         self.reject(path, mismatch.source, kind);
     }
 
+    /// The frozen dataclass that has the container at `path` in it.
+    fn frozen_class(&self, path: &[String]) -> Option<Arc<ClassRef>> {
+        let first = match &self.opened {
+            Some(opened) if path.starts_with(opened) => opened.len() + 1,
+            _ => 0,
+        };
+        (first..=path.len()).rev().find_map(|end| {
+            let class = select(&self.root, &path[..end])?.mapping()?.class.clone()?;
+            self.classes.is_frozen(&class).then_some(class)
+        })
+    }
+
+    /// The error of a change to `path`, if it is in a frozen dataclass.
+    fn frozen_error(&self, path: &[String]) -> Option<ComposeErrorKind> {
+        let (_, container) = path.split_last()?;
+        let class = self.frozen_class(container)?;
+        Some(ComposeErrorKind::FrozenClass {
+            key: path.join("."),
+            class: class.name.clone(),
+        })
+    }
+
+    /// Whether the merge of `value` into the node at `path` sets this node, and not only what
+    /// is in it.
+    fn sets_node(&self, path: &[String], value: &ComposedNode) -> bool {
+        let Some(node) = select(&self.root, path) else {
+            return true;
+        };
+        let is_container = node.hint.as_ref().is_some_and(TypeHint::is_container)
+            || node.mapping().is_some()
+            || node.items().is_some();
+        match &value.kind {
+            _ if value.is_unread() => false,
+            _ if value.is_missing() => {
+                !is_container && node.hint.as_ref().is_none_or(TypeHint::is_open)
+            }
+            _ if value.is_null() && is_container => {
+                !value.hint.as_ref().is_some_and(TypeHint::is_container)
+            }
+            ComposedKind::Mapping(_) => !is_container,
+            ComposedKind::Sequence(items) => !is_container || !items.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Reject `value` for the node at `path` if a frozen dataclass has this node. Its value is
+    /// set all the same.
+    fn reject_frozen(&mut self, path: &[String], value: &ComposedNode) -> bool {
+        if !self.sets_node(path, value) {
+            return false;
+        }
+        let Some(kind) = self.frozen_error(path) else {
+            return false;
+        };
+        // Hydra reports the first field of a dataclass.
+        let is_reported = matches!(value.source, Source::Python { .. })
+            && self.rejected.iter().any(|rejected| {
+                rejected.error.cause == self.loaded_by
+                    && matches!(rejected.error.kind, ComposeErrorKind::FrozenClass { .. })
+            });
+        if !is_reported {
+            self.reject(path.to_vec(), value.source, kind);
+        }
+        if let Some(node) = select_mut(&mut self.root, path)
+            && !value.is_missing()
+        {
+            node.kind = value.kind.clone();
+            node.source = value.source;
+            self.forget_unknown(path);
+        }
+        true
+    }
+
     /// `value`, for the node at `path`, as a value of the type `hint`.
     fn assigned(
         &mut self,
@@ -185,6 +268,9 @@ impl<'a> Merged<'a> {
     }
 
     fn merge_at(&mut self, path: &mut Vec<String>, value: ComposedNode) {
+        if self.reject_frozen(path, &value) {
+            return;
+        }
         let Some(node) = select_mut(&mut self.root, path) else {
             return;
         };
@@ -391,7 +477,9 @@ impl<'a> Merged<'a> {
         for (index, item) in items.into_iter().enumerate() {
             path.push(index.to_string());
             if item.mapping().is_some() {
+                let opened = self.opened.replace(path.clone());
                 self.merge_at(path, item);
+                self.opened = opened;
             } else {
                 self.replace(path, Some(element), item);
             }
@@ -433,13 +521,17 @@ impl<'a> Merged<'a> {
             path.pop();
             return;
         }
-        if let Some(class) = closed {
+        let is_frozen = if let Some(class) = closed {
             let kind = ComposeErrorKind::KeyNotInClass {
                 key: path.join("."),
                 class: class.name.clone(),
             };
             self.reject(path.clone(), entry.key_source, kind);
-        }
+            false
+        } else {
+            self.reject_frozen(path, &entry.value)
+        };
+        let element = element.filter(|_| !is_frozen);
         let base = element
             .filter(|element| is_mapping && element.class().is_some())
             .and_then(|element| self.empty(element, entry.value.source));
@@ -619,7 +711,7 @@ impl<'a> Merged<'a> {
     }
 
     /// Apply the `key=value` override `item`, as Hydra does. The value is set also when
-    /// Hydra rejects the override; the reason is returned.
+    /// Hydra rejects the override, unless a frozen dataclass has it. The reason is returned.
     pub(super) fn apply_override(
         &mut self,
         item: &Override,
@@ -664,6 +756,11 @@ impl<'a> Merged<'a> {
                     value,
                 });
             }
+            let mut deleted = parent.clone();
+            deleted.push((*last).to_string());
+            if let Some(error) = self.frozen_error(&deleted) {
+                return Some(error);
+            }
             match select_mut(&mut self.root, parent).map(|parent| &mut parent.kind) {
                 Some(ComposedKind::Mapping(mapping)) => {
                     // Hydra opens the root of the config only.
@@ -682,8 +779,6 @@ impl<'a> Merged<'a> {
                 }
                 _ => {}
             }
-            let mut deleted = parent.clone();
-            deleted.push((*last).to_string());
             self.forget_unknown(&deleted);
             return None;
         }
@@ -703,8 +798,20 @@ impl<'a> Merged<'a> {
             }
             _ => None,
         };
+        let rejected = rejected.or_else(|| self.frozen_override(&path, &value));
+        if let Some(ComposeErrorKind::FrozenClass { .. }) = rejected {
+            return rejected;
+        }
         self.set(&path, value, source);
         rejected
+    }
+
+    /// The error of an override that sets `path` to `value`, if a frozen dataclass has it.
+    fn frozen_override(&self, path: &[&str], value: &ComposedNode) -> Option<ComposeErrorKind> {
+        let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+        let is_known = !self.is_hidden(&path);
+        let is_changed = value.scalar().is_some() || self.sets_node(&path, value);
+        self.frozen_error(&path).filter(|_| is_known && is_changed)
     }
 
     /// What OmegaConf's `select` gives for `key` in the container at `parent`: a `null` or a

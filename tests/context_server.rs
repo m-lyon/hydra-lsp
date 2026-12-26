@@ -16,7 +16,12 @@ use crate::common::*;
 /// A primary config that selects one option that exists and one that does not.
 const PRIMARY: &str = "defaults:\n  - db@main: mysql\n  - db: oracle\n";
 
-const PROJECT: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+const PROJECT: &str =
+    "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+
+/// Code that launches a config. hydrust does not read its `version_base`.
+const LAUNCHER: &str =
+    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
 
 fn write(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
@@ -37,6 +42,7 @@ fn write(root: &Path, path: &str, contents: &str) {
 /// A context whose workspace has the config root `conf`, with no project file.
 fn context() -> TestContext {
     let ctx = TestContext::new(TestWorkspace::Simple);
+    write(ctx.workspace.path(), "launch.py", LAUNCHER);
     write(ctx.workspace.path(), "conf/config.yaml", PRIMARY);
     write(ctx.workspace.path(), "conf/db/mysql.yaml", "port: 3306\n");
     ctx
@@ -181,14 +187,14 @@ async fn test_run_directive_gives_a_context_and_reports_its_errors() {
     let mut ctx = context();
     ctx.initialize_with_pull_support().await;
 
-    let primary = format!("# hydrust: run[-cp . -cn config]\n{PRIMARY}");
+    let primary = format!("# hydrust: run[--main launch:main -cp . -cn config]\n{PRIMARY}");
     ctx.open_document("conf/config.yaml", primary).await;
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
         [ORACLE.replacen("2:", "3:", 1)]
     );
 
-    let unreached = "# hydrust: run[-cp .. -cn config]\nport: 5432\n";
+    let unreached = "# hydrust: run[--main launch:main -cp .. -cn config]\nport: 5432\n";
     ctx.open_document("conf/db/postgres.yaml", unreached.to_string())
         .await;
     assert_eq!(
@@ -312,7 +318,7 @@ async fn test_the_project_file_is_reloaded_when_it_changes() {
     write(
         ctx.workspace.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"elsewhere\"\nconfig-name = \"config\"\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"elsewhere\"\nconfig-name = \"config\"\n",
     );
     notify_watched(&mut ctx, "hydrust.toml", FileChangeType::CHANGED).await;
     assert_eq!(
@@ -540,7 +546,7 @@ async fn test_a_config_changed_on_disk_is_read_again() {
     let mut ctx = context();
     write(ctx.workspace.path(), "conf/db/postgres.yaml", "");
     ctx.initialize().await;
-    let fragment = "# hydrust: run[-cp .. -cn config]\nport: 5432\n";
+    let fragment = "# hydrust: run[--main launch:main -cp .. -cn config]\nport: 5432\n";
     ctx.open_document("conf/db/postgres.yaml", fragment.to_string())
         .await;
     assert_eq!(

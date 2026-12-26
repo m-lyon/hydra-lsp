@@ -1,22 +1,23 @@
-//! A Hydra launch as it is written on a command line: `-cp`, `-cn`, `-cd`, `--main` and
-//! overrides. The `run` directive and `hydrust check call` both read it with [`Launch::parse`].
+//! A Hydra launch as it is written on a command line: `-cp`, `-cn`, `-cd`, `--main`,
+//! `--compose` and overrides. The `run` directive and `hydrust check call` both read it with [`Launch::parse`].
 
 use std::fmt;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
+use super::entry::{EntryError, NamedCode};
 use super::glob::normalize;
-use super::main_decorator::{HydraMainError, hydra_main};
 use super::overrides::{Override, OverrideError, expand_sweeps};
 use super::{CONFIG_EXTENSION, Context, FileContexts};
 use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase};
 use crate::python::environment::PythonConfig;
 
-const FLAGS: [(&str, &str, Flag); 4] = [
+const FLAGS: [(&str, &str, Flag); 5] = [
     ("-cp", "--config-path", Flag::ConfigPath),
     ("-cn", "--config-name", Flag::ConfigName),
     ("-cd", "--config-dir", Flag::ConfigDir),
     ("--main", "--main", Flag::Main),
+    ("--compose", "--compose", Flag::Compose),
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -25,6 +26,7 @@ enum Flag {
     ConfigName,
     ConfigDir,
     Main,
+    Compose,
 }
 
 /// The arguments of one launch, as written.
@@ -40,6 +42,9 @@ pub struct Launch {
     /// `--main`: `module:function`, whose `@hydra.main` decorator gives the defaults of
     /// `-cp` and `-cn`.
     pub main: Option<String>,
+    /// `--compose`: `module` or `module:function`, whose `compose` call this launch is. It gives
+    /// the defaults of `-cp` and `-cn`.
+    pub compose: Option<String>,
     pub overrides: Vec<Override>,
 }
 
@@ -50,7 +55,7 @@ pub enum LaunchError {
     Repeated(String),
     UnclosedQuote,
     Override(OverrideError),
-    Main(HydraMainError),
+    Entry(EntryError),
 }
 
 impl fmt::Display for LaunchError {
@@ -58,13 +63,17 @@ impl fmt::Display for LaunchError {
         match self {
             Self::UnknownFlag(flag) => write!(
                 f,
-                "unknown flag `{flag}`: expected -cp, -cn, -cd, --main or an override"
+                "unknown flag `{flag}`: expected -cp, -cn, -cd, --main, --compose or an override"
             ),
             Self::MissingValue(flag) => write!(f, "`{flag}` needs a value"),
             Self::Repeated(flag) => write!(f, "`{flag}` is given more than once"),
             Self::UnclosedQuote => f.write_str("a quote is not closed"),
             Self::Override(error) => error.fmt(f),
-            Self::Main(error) => error.fmt(f),
+            Self::Entry(EntryError::Missing) => f.write_str(
+                "give the code that launches it, with `--main module:function` or `--compose module:function`",
+            ),
+            Self::Entry(EntryError::Both) => f.write_str("give only one of `--main` and `--compose`"),
+            Self::Entry(error) => error.fmt(f),
         }
     }
 }
@@ -75,9 +84,9 @@ impl From<OverrideError> for LaunchError {
     }
 }
 
-impl From<HydraMainError> for LaunchError {
-    fn from(error: HydraMainError) -> Self {
-        Self::Main(error)
+impl From<EntryError> for LaunchError {
+    fn from(error: EntryError) -> Self {
+        Self::Entry(error)
     }
 }
 
@@ -162,6 +171,7 @@ impl Launch {
                 Flag::ConfigName => &mut launch.config_name,
                 Flag::ConfigDir => &mut launch.config_dir,
                 Flag::Main => &mut launch.main,
+                Flag::Compose => &mut launch.compose,
             };
             if slot.replace(value.to_string()).is_some() {
                 return Err(LaunchError::Repeated(name.to_string()));
@@ -183,27 +193,32 @@ impl Launch {
     /// The contexts of this launch: one, or one per combination of the choices of its
     /// comma lists.
     ///
-    /// A relative directory starts at `base`. Where `-cp` or `-cn` is not given, the
-    /// `@hydra.main` decorator of `--main` supplies it. As in Hydra, nothing else does.
+    /// A relative directory starts at `base`. Where `-cp` or `-cn` is not given, the code that
+    /// `--main` or `--compose` names supplies it. As in Hydra, nothing else does.
     pub fn contexts(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         base: &SystemPath,
     ) -> Result<Vec<Context>, LaunchError> {
-        let main = match &self.main {
-            Some(main) => Some(hydra_main(db, python, main)?),
-            None => None,
+        let code = match NamedCode::read(db, python, self.main.as_deref(), self.compose.as_deref())
+        {
+            Ok(code) => Some(code),
+            Err(EntryError::Missing) => None,
+            Err(error) => return Err(error.into()),
         };
-        let primary_root = match (&self.config_path, &main) {
+        if let Some(code) = &code {
+            code.check(self.config_path.is_some(), self.config_name.is_some())?;
+        }
+        let primary_root = match (&self.config_path, &code) {
             (Some(config_path), _) => Some(search_path_root(config_path, base)),
-            (None, Some(main)) => main.config_root(),
+            (None, Some(code)) => code.config_root.clone(),
             (None, None) => None,
         };
         let primary = self
             .config_name
             .as_deref()
-            .or_else(|| main.as_ref().and_then(|main| main.config_name.as_deref()))
+            .or_else(|| code.as_ref().and_then(|code| code.config_name.as_deref()))
             .map(|name| strip_extension(name).to_string());
 
         let mut roots: Vec<SearchPathRoot> = primary_root.into_iter().collect();
@@ -211,9 +226,10 @@ impl Launch {
             roots.push(search_path_root(config_dir, base));
         }
         let search_path = ConfigSearchPath::new(roots);
-        let version_base = main
+        let version_base = code
             .as_ref()
-            .map_or(VersionBase::Unknown, |main| main.version_base);
+            .map_or(VersionBase::Unknown, |code| code.version_base);
+        let entry = code.map(|code| code.entry);
         Ok(expand_sweeps(&self.overrides)
             .into_iter()
             .map(|overrides| Context {
@@ -221,6 +237,7 @@ impl Launch {
                 search_path: search_path.clone(),
                 overrides,
                 base_directory: base.to_path_buf(),
+                entry: entry.clone(),
                 version_base,
                 unexpanded_wildcards: false,
             })
@@ -329,7 +346,7 @@ mod tests {
         let error = |text: &str| Launch::parse_line(text).unwrap_err().to_string();
         assert_eq!(
             error("--multirun"),
-            "unknown flag `--multirun`: expected -cp, -cn, -cd, --main or an override"
+            "unknown flag `--multirun`: expected -cp, -cn, -cd, --main, --compose or an override"
         );
         assert_eq!(error("-cn"), "`-cn` needs a value");
         assert_eq!(error("-cn a -cn b"), "`-cn` is given more than once");
@@ -456,5 +473,47 @@ mod tests {
         assert_eq!(held.contexts.len(), 2);
 
         assert_eq!(file_contexts("other/b.yaml"), FileContexts::unknown());
+    }
+
+    #[test]
+    fn a_compose_call_gives_what_the_launch_does_not() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "app.py",
+            "from hydra import compose, initialize\n\nwith initialize(config_path='conf', version_base=None):\n    compose('config')\n\nclass Test:\n    def fit(self):\n        with initialize(config_path='conf', version_base=None):\n            compose('train')\n            compose(name())\n\ndef plain(): ...\n",
+        );
+        let db = test_db();
+        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let contexts = |text: &str| {
+            let contexts = launch(text).contexts(&db, python, &fixture.path("."));
+            contexts.map_err(|error| error.to_string())
+        };
+        let conf = [SearchPathRoot::Directory(fixture.path("conf"))];
+
+        let module = contexts("--compose app").unwrap();
+        assert_eq!(module[0].primary_config.as_deref(), Some("config"));
+        assert_eq!(module[0].search_path.roots(), conf);
+        let method = contexts("--compose app:Test.fit -cn train").unwrap();
+        assert_eq!(method[0].primary_config.as_deref(), Some("train"));
+        assert_eq!(method[0].search_path.roots(), conf);
+
+        for (text, error) in [
+            (
+                "--compose app:Test.fit",
+                "hydrust cannot read one `config_name` from the `compose` calls of `app:Test.fit`. Give it in the runtime context",
+            ),
+            ("--compose app:plain", "`app:plain` has no `compose` call"),
+            (
+                "--compose app:",
+                "`app:` is not `module` or `module:function`",
+            ),
+            ("--compose lost", "could not find the module `lost`"),
+            (
+                "--compose app --main app:main",
+                "give only one of `--main` and `--compose`",
+            ),
+        ] {
+            assert_eq!(contexts(text).unwrap_err(), error);
+        }
     }
 }

@@ -61,6 +61,16 @@ pub(crate) mod test_support {
             Self { _tmp: tmp, root }
         }
 
+        /// A fixture with `launch:main`, a `@hydra.main` whose arguments hydrust does not know.
+        pub(crate) fn with_launcher() -> Self {
+            let fixture = Self::new();
+            fixture.write(
+                "launch.py",
+                "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n",
+            );
+            fixture
+        }
+
         /// Write `contents` at `path`, relative to the fixture.
         pub(crate) fn write(&self, path: &str, contents: &str) -> SystemPathBuf {
             let path = self.root.join(Path::new(path));

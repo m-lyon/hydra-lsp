@@ -84,7 +84,7 @@ fn primary_target(
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let context = contexts.first().expect("a launch has a context");
     let Some(primary) = &context.primary_config else {
-        anyhow::bail!("No primary config: give one with -cn or --main");
+        anyhow::bail!("No primary config: give one with -cn, --main or --compose");
     };
     let search_path = context.resolve(db, python_config, &NoOpenDocuments);
     let Some(file) = context.primary_file(db, &NoOpenDocuments, &search_path) else {
@@ -125,8 +125,8 @@ pub(crate) fn run(
     let paths: &[PathBuf] = match input {
         Input::Paths { paths, .. } => paths,
         Input::Launch(launch) => {
-            if launch.config_name.is_none() && launch.main.is_none() {
-                anyhow::bail!("No primary config: give one with -cn or --main");
+            if launch.config_name.is_none() && launch.main.is_none() && launch.compose.is_none() {
+                anyhow::bail!("No primary config: give one with -cn, --main or --compose");
             }
             &[]
         }

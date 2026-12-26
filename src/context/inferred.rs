@@ -12,10 +12,11 @@ use ruff_db::system::{FileType, SystemPath, SystemPathBuf};
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_source_file::LineIndex;
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::Context;
-use super::config_store::{ConfigStore, Stored, workspace_store};
+use super::config_store::{Stored, workspace_store};
+use super::entry::{EntryCode, EntryPoint};
 use super::launch::strip_extension;
 use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
 use super::overrides::Override;
@@ -96,10 +97,29 @@ pub(super) fn python_launches(
     let store = workspace_store(db, python);
     let stored = by_file_name.values().flatten().filter(|launch| {
         launch.problem.is_none()
-            && has_stored_primary(db, python, open, &store, &launch.context)
+            && launch
+                .context
+                .primary_config
+                .as_deref()
+                .is_some_and(|primary| store.find(primary).is_some())
+            && has_stored_primary(db, python, open, &launch.context)
             && reach(db, python, open, &launch.context, path) == Reach::Reached
     });
-    named.chain(stored).cloned().collect()
+    let mut found: Vec<PythonLaunch> = Vec::new();
+    for launch in named.chain(stored) {
+        let same = found.iter_mut().find(|known| {
+            known.problem.is_none()
+                && launch.problem.is_none()
+                && known.call.ignored == launch.call.ignored
+                && known.context.is_same_launch(db, python, &launch.context)
+        });
+        match same {
+            Some(known) if known.call.is_main && !launch.call.is_main => *known = launch.clone(),
+            Some(_) => {}
+            None => found.push(launch.clone()),
+        }
+    }
+    found
 }
 
 /// Whether only `ConfigStore` has the primary config of `context`. The files that the launch
@@ -108,14 +128,14 @@ fn has_stored_primary(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     open: &dyn OpenDocuments,
-    store: &ConfigStore,
     context: &Context,
 ) -> bool {
+    let search_path = context.resolve(db, python, open);
     let primary = context.primary_config.as_deref();
-    primary.is_some_and(|primary| matches!(store.find(primary), Some(Stored::Config(_)))) && {
-        let search_path = context.resolve(db, python, open);
-        context.primary_file(db, open, &search_path).is_none()
-    }
+    context.primary_file(db, open, &search_path).is_none()
+        && primary.is_some_and(|primary| {
+            matches!(search_path.find_stored(primary), Some(Stored::Config(_)))
+        })
 }
 
 /// The launches of every Python file of the workspace, by the file name of the primary
@@ -128,7 +148,7 @@ fn workspace_launches(
     let mut launches: Vec<PythonLaunch> = Vec::new();
     let mut seen: HashMap<(Context, BTreeSet<DiagnosticRule>), usize> = HashMap::new();
     for file in python_files(db, python).iter() {
-        for launch in file_launches(db, python, *file).iter() {
+        for launch in &file_launches(db, python, *file).launches {
             if launch.problem.is_none() {
                 let key = (launch.context.clone(), launch.call.ignored.clone());
                 if let Some(index) = seen.get(&key) {
@@ -242,7 +262,7 @@ fn file_launches(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     file: File,
-) -> Arc<Vec<PythonLaunch>> {
+) -> Arc<FileLaunches> {
     let Some(path) = file.path(db).as_system_path() else {
         return Arc::default();
     };
@@ -257,17 +277,75 @@ fn file_launches(
         text: source_text(db, file),
         lines: line_index(db, file),
         initialized: None,
-        launches: Vec::new(),
+        scopes: Vec::new(),
+        found: FileLaunches::default(),
     };
     finder.visit_body(parsed.suite());
-    Arc::new(finder.launches)
+    Arc::new(finder.found)
 }
 
 /// What an `initialize*` call gives to the `compose` calls after it.
-#[derive(Clone, PartialEq)]
-struct Initialized {
-    root: Option<SearchPathRoot>,
-    version_base: VersionBase,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Initialized {
+    pub(super) root: Option<SearchPathRoot>,
+    pub(super) version_base: VersionBase,
+}
+
+/// A `compose` call, with what hydrust can read of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ComposeCall {
+    /// `None` outside a function.
+    pub(super) function: Option<String>,
+    pub(super) start: TextSize,
+    pub(super) initialized: Option<Initialized>,
+    pub(super) config_name: Option<String>,
+}
+
+impl ComposeCall {
+    /// Whether the call is in `function`, or outside every function for `None`.
+    pub(super) fn is_in(&self, function: Option<&str>) -> bool {
+        is_within(self.function.as_deref(), function)
+    }
+}
+
+/// Whether the function `inner` is `outer`, or is nested in it.
+pub(super) fn is_within(inner: Option<&str>, outer: Option<&str>) -> bool {
+    match (inner, outer) {
+        (None, None) => true,
+        (Some(inner), Some(outer)) => inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.')),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FileLaunches {
+    launches: Vec<PythonLaunch>,
+    compose_calls: Vec<ComposeCall>,
+}
+
+/// Every `compose` call of a file.
+pub(super) fn compose_calls(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
+) -> Vec<ComposeCall> {
+    file_launches(db, python, file).compose_calls.clone()
+}
+
+/// A function or a class around a statement.
+#[derive(Clone, Copy)]
+pub(super) struct Scope<'a> {
+    pub(super) name: &'a str,
+    pub(super) is_function: bool,
+}
+
+/// The dotted name of the innermost function of `scopes`.
+pub(super) fn function_name(scopes: &[Scope<'_>]) -> Option<String> {
+    let last = scopes.iter().rposition(|scope| scope.is_function)?;
+    let names: Vec<&str> = scopes[..=last].iter().map(|scope| scope.name).collect();
+    Some(names.join("."))
 }
 
 struct LaunchFinder<'a> {
@@ -279,7 +357,8 @@ struct LaunchFinder<'a> {
     lines: LineIndex,
     /// `None` when no `initialize*` call applies, or when it cannot be read.
     initialized: Option<Initialized>,
-    launches: Vec<PythonLaunch>,
+    scopes: Vec<Scope<'a>>,
+    found: FileLaunches,
 }
 
 impl<'a> LaunchFinder<'a> {
@@ -289,17 +368,22 @@ impl<'a> LaunchFinder<'a> {
         primary: &str,
         overrides: Result<Vec<Override>, Problem>,
         call: PythonCall,
+        code: EntryCode,
     ) {
         let (overrides, problem) = match overrides {
             Ok(overrides) => (overrides, None),
             Err(problem) => (Vec::new(), Some(problem)),
         };
-        self.launches.push(PythonLaunch {
+        self.found.launches.push(PythonLaunch {
             context: Context {
                 primary_config: Some(strip_extension(primary).to_string()),
                 search_path: ConfigSearchPath::new(launch.root.into_iter().collect()),
                 overrides,
                 base_directory: self.base.to_path_buf(),
+                entry: Some(EntryPoint {
+                    path: self.path.to_path_buf(),
+                    code,
+                }),
                 version_base: launch.version_base,
                 unexpanded_wildcards: false,
             },
@@ -353,6 +437,8 @@ impl<'a> LaunchFinder<'a> {
             config_path_given: argument(call, "config_path", 0).is_some(),
             config_name: None,
             version_base,
+            function: String::new(),
+            unread: Vec::new(),
         };
         Some(Initialized {
             root: as_main.config_root(),
@@ -379,12 +465,21 @@ impl<'a> LaunchFinder<'a> {
     }
 
     fn compose(&mut self, call: &'a ast::ExprCall) {
+        let function = function_name(&self.scopes);
+        let config_name = self.text(call, "config_name", 0);
+        self.found.compose_calls.push(ComposeCall {
+            function: function.clone(),
+            start: call.start(),
+            initialized: self.initialized.clone(),
+            config_name: config_name.map(str::to_string),
+        });
         if let Some(initialized) = self.initialized.clone()
-            && let Some(config_name) = self.text(call, "config_name", 0)
+            && let Some(config_name) = config_name
         {
             let overrides = self.overrides(call);
             let python_call = self.python_call(call.range(), false);
-            self.push(initialized, config_name, overrides, python_call);
+            let code = EntryCode::Compose(function);
+            self.push(initialized, config_name, overrides, python_call, code);
         }
     }
 
@@ -423,10 +518,12 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
                     .decorator_list
                     .iter()
                     .find(|decorator| is_hydra_main(&self.names, decorator))
-                    .and_then(|decorator| {
-                        let main = read_decorator(&self.names, self.path, decorator).ok()?;
-                        Some((main, decorator.range()))
-                    });
+                    .map(|decorator| {
+                        let name = function.name.as_str();
+                        let main = read_decorator(&self.names, self.path, name, decorator);
+                        (main, decorator.range())
+                    })
+                    .filter(|(main, _)| main.unread.is_empty());
                 if let Some((main, range)) = main
                     && let Some(config_name) = &main.config_name
                 {
@@ -435,12 +532,31 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
                         version_base: main.version_base,
                     };
                     let python_call = self.python_call(range, true);
-                    self.push(launch, config_name, Ok(Vec::new()), python_call);
+                    self.push(
+                        launch,
+                        config_name,
+                        Ok(Vec::new()),
+                        python_call,
+                        EntryCode::Main,
+                    );
                 }
                 // The function can run after another `initialize*` call.
                 self.initialized = None;
+                self.scopes.push(Scope {
+                    name: function.name.as_str(),
+                    is_function: true,
+                });
                 visitor::walk_stmt(self, statement);
+                self.scopes.pop();
                 self.initialized = before;
+            }
+            Stmt::ClassDef(class) => {
+                self.scopes.push(Scope {
+                    name: class.name.as_str(),
+                    is_function: false,
+                });
+                visitor::walk_stmt(self, statement);
+                self.scopes.pop();
             }
             Stmt::With(_) => {
                 visitor::walk_stmt(self, statement);
