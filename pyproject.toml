@@ -38,6 +38,8 @@ strip = true
 exclude = [
   # Nothing here is needed to build the binary from the sdist.
   { path = "tests/**/*", format = "sdist" },
+  # maturin 1.17.0 packs the archive that it writes here into itself.
+  { path = "dist/**/*", format = "sdist" },
   { path = "docs/**/*", format = "sdist" },
   { path = ".github/**/*", format = "sdist" },
   { path = ".vscode/**/*", format = "sdist" },
