@@ -21,7 +21,9 @@ use crate::python::environment::PythonConfig;
 use crate::python::modules::imported_file;
 use crate::python::reachable::parsed_file_for_config;
 use crate::python::structured_config::PythonModule;
-use crate::yaml::{ConfigNode, DefaultsList, PackageHeader, defaults_list, normalize_config_path};
+use crate::yaml::{
+    ConfigNode, DEFAULTS_KEY, DefaultsList, PackageHeader, defaults_list, normalize_config_path,
+};
 
 /// A call that stores a config.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -762,7 +764,11 @@ impl<'a, C: Fn(Range) -> StoreCall> StepFinder<'a, '_, C> {
         let content = node
             .filter(|_| is_package_known)
             .map(|node| module.value(node))
-            .filter(|node| matches!(node.kind, ComposedKind::Mapping(_)));
+            .filter(|node| matches!(node.kind, ComposedKind::Mapping(_)))
+            .filter(|node| {
+                node.get(DEFAULTS_KEY)
+                    .is_none_or(|defaults| defaults.kind != ComposedKind::Other)
+            });
         let tree = content.as_ref().map(config_node);
         let config = Arc::new(StoredConfig {
             config_path,

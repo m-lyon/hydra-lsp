@@ -302,6 +302,82 @@ fn test_a_content_that_cannot_be_read_gives_a_hint() {
 }
 
 #[test]
+fn test_a_stored_defaults_list_that_cannot_be_read_gives_a_hint() {
+    let app = |factory: &str| {
+        format!(
+            r#"from dataclasses import dataclass, field
+from typing import Any, List
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+from other import DEFAULTS
+
+BASE = ["_self_"]
+
+
+def get_defaults():
+    return ["_self_", {{"db": "mysql"}}]
+
+
+@dataclass
+class Main:
+    defaults: List[Any] = field(default_factory={factory})
+    db: Any = None
+
+
+ConfigStore.instance().store("config", Main)
+
+
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def main(cfg): ...
+"#
+        )
+    };
+    let call_with = |factory: &str| {
+        let app = app(factory);
+        let files = [
+            ("app.py", app.as_str()),
+            ("other.py", "DEFAULTS = [\"_self_\", {\"db\": \"mysql\"}]\n"),
+            ("conf/db/mysql.yaml", "port: 1\n"),
+            ("conf/db/postgres.yaml", "port: 2\n"),
+        ];
+        call(&files, &["db=postgres", "db.port=1"])
+    };
+    for factory in [
+        "get_defaults",
+        "lambda: DEFAULTS",
+        "lambda: [*BASE, {\"db\": \"mysql\"}]",
+    ] {
+        let found = call_with(factory);
+        assert_eq!(found.len(), 1, "{factory}: {found:?}");
+        assert!(
+            found[0].contains("hint: [incomplete-runtime-context]")
+                && found[0].contains("cannot read the content of the stored config 'config'"),
+            "{factory}: {found:?}"
+        );
+    }
+    assert_eq!(call_with("lambda: [\"_self_\", {\"db\": \"mysql\"}]"), NONE);
+}
+
+#[test]
+fn test_each_stored_config_of_a_file_has_its_defaults_checked() {
+    let app = app(
+        r#"cs.store(name="config", node={"defaults": [{"db": "base"}, {"db@other": "base"}]})
+cs.store(group="db", name="base", node={"defaults": ["missing"]})
+"#,
+    );
+    let found = call(&[("app.py", &app), ("conf/db/other.yaml", "")], &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(
+            "app.py:15:55: error: [unresolved-default] Could not find the config `db/missing`"
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn test_the_last_call_that_the_launch_imports_wins() {
     let twice = app(
         "cs.store(name=\"base_schema\", node={})\ncs.store(name=\"base_schema\", node=TrainConfig)\n",
