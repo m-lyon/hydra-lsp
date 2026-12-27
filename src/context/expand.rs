@@ -1,5 +1,5 @@
 //! A wildcard option in an override of the project file, such as `+experiment=*`: one
-//! launch for each config file of the group that the pattern matches.
+//! launch for each config of the group that the pattern matches.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -128,8 +128,22 @@ pub(super) fn expand_wildcards(
             .flatten()
             .cloned()
             .collect();
-        let key = ExpansionKey::new(db, roots, patterns, context.version_base.loads_yml());
-        matched_options(db, key)
+        let key = ExpansionKey::new(
+            db,
+            roots,
+            patterns.clone(),
+            context.version_base.loads_yml(),
+        );
+        let mut matched = Arc::unwrap_or_clone(matched_options(db, key));
+        for (pattern, options) in patterns.iter().zip(&mut matched) {
+            for name in search_path.store().options(&pattern.directory) {
+                let option = format!("{}{name}", pattern.prefix);
+                if matches_component(&pattern.name, name) && !options.contains(&option) {
+                    options.push(option);
+                }
+            }
+        }
+        matched
     });
     let mut launches = vec![context];
     for (index, options) in indexes
@@ -169,7 +183,8 @@ mod tests {
     use crate::python::test_support::test_db;
     use crate::yaml::ContextDirectives;
 
-    const BLOCK: &str = "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
+    const BLOCK: &str =
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
 
     fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
         let db = test_db();
@@ -180,7 +195,7 @@ mod tests {
     /// A project whose block has `keys` after the config path and name, a primary config
     /// and the group `experiment` with two files.
     fn project(keys: &str) -> Fixture {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("hydrust.toml", &format!("{BLOCK}{keys}"));
         fixture.write("conf/config.yaml", "defaults:\n  - db: mysql\n");
         fixture.write("conf/db/mysql.yaml", "port: 3306\n");

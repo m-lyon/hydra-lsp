@@ -30,6 +30,15 @@ pub struct PythonConfig {
 
     /// Configured Python interpreter path.
     pub interpreter: Option<SystemPathBuf>,
+
+    /// Whether to read the configs that Python code stores in `ConfigStore`.
+    pub reads_config_store: bool,
+
+    /// Whether the search of the installed packages for `ConfigStore` calls still runs. A query
+    /// then does not start that search, and says that its result can change.
+    #[default]
+    #[returns(copy)]
+    pub is_searching_packages: bool,
 }
 
 impl PythonConfig {
@@ -40,8 +49,19 @@ impl PythonConfig {
         workspace_root: SystemPathBuf,
         interpreter: Option<SystemPathBuf>,
     ) -> Self {
-        Self::builder(workspace_root, interpreter)
+        Self::with_config_store(db, workspace_root, interpreter, true)
+    }
+
+    /// [`Self::frozen`], with `ConfigStore` support on or off.
+    pub fn with_config_store(
+        db: &dyn salsa::Database,
+        workspace_root: SystemPathBuf,
+        interpreter: Option<SystemPathBuf>,
+        reads_config_store: bool,
+    ) -> Self {
+        Self::builder(workspace_root, interpreter, reads_config_store)
             .durability(Durability::NEVER_CHANGE)
+            .is_searching_packages_durability(Durability::LOW)
             .new(db)
     }
 }
@@ -114,6 +134,11 @@ pub(super) fn program_for_environment<'db>(
     environment: ResolverEnvironment<'db>,
 ) -> Program<'db> {
     Program::new(db, PythonPlatform::default(), environment)
+}
+
+/// The directories that have the installed packages.
+pub(crate) fn site_packages(db: &dyn ruff_db::Db, config: PythonConfig) -> &[SystemPathBuf] {
+    &discovered_environment(db, config).site_packages
 }
 
 pub(crate) fn python_version_with_source(
@@ -207,7 +232,7 @@ mod tests {
         let examples = get_simple_test_dir();
         // Mutable on purpose: production configs are frozen, but the queries
         // must still recompute if a config ever changes.
-        let config = PythonConfig::new(&db, system_path(&examples), None);
+        let config = PythonConfig::new(&db, system_path(&examples), None, true);
         let _ = discovered_environment(&db, config);
 
         // Changing the interpreter invalidates the memo: a nonexistent

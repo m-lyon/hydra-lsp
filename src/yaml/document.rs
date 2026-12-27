@@ -73,6 +73,11 @@ impl ParsedYaml {
         }
     }
 
+    /// The parse of a file that is not YAML.
+    pub(crate) fn empty() -> Self {
+        Self::new(parse(""))
+    }
+
     /// Get the parse result.
     pub fn result(&self) -> Result<&ParsedContent, &str> {
         self.inner.as_ref().as_ref().map_err(|e| e.as_str())

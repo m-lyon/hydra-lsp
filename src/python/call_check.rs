@@ -14,7 +14,7 @@ use super::environment::{PythonConfig, program};
 use super::model::DefinitionInfo;
 use super::value_type::{ContainerTypes, argument_value};
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{ConvertMode, HydraObject, InstantiateDefaults};
+use crate::yaml::{ConfigValue, ConvertMode, HydraObject, InstantiateDefaults};
 
 pub use super::value_type::ConfigContainer;
 
@@ -26,8 +26,8 @@ pub struct ArgumentTypeMismatch {
     pub parameter: Option<String>,
     pub expected: String,
     pub found: String,
-    /// The OmegaConf config the value is passed as, when passing it as a plain container
-    /// instead would fit the parameter.
+    /// The OmegaConf config the value is passed as, when another `_convert_` mode passes a
+    /// value that fits the parameter.
     pub config_container: Option<ConfigContainer>,
 }
 
@@ -91,7 +91,7 @@ pub(crate) fn check_calls(
     objects: &[HydraObject],
 ) -> DocumentCallChecks {
     let env = ProgramEnvironment::from_program(program(db, config));
-    let containers = ContainerTypes::new(db, &env);
+    let containers = ContainerTypes::new(db, &env, config);
 
     // A node's own index is always lower than its children's.
     let mut built = vec![Type::unknown(); objects.len()];
@@ -140,31 +140,43 @@ pub(crate) fn check_calls(
             .iter()
             .map(|error| {
                 let argument = order[error.argument_index];
-                // Whether the plain container `_convert_: all` passes instead would fit.
-                let plain_fits = || {
-                    let plain = argument_value(
+                let value = &object.parameters[argument].config;
+                // Whether what this `_convert_` mode passes instead would fit.
+                let fits = |mode: &ConvertMode| {
+                    let value = argument_value(
                         db,
                         &env,
                         &containers,
-                        &object.parameters[argument].config,
-                        Some(ConvertMode::All),
+                        value,
+                        Some(*mode),
                         recursive,
                         &built_type,
                     );
-                    literal_type(db, &env, &plain, Some(error.expected)).is_assignable_to(
+                    literal_type(db, &env, &value, Some(error.expected)).is_assignable_to(
                         db,
                         &env,
                         error.expected,
                     )
+                };
+                let container = containers.config_container(error.found);
+                let config_container = match value {
+                    ConfigValue::Mapping {
+                        dataclass: Some(_), ..
+                    } => container
+                        .and(
+                            [ConvertMode::Object, ConvertMode::All]
+                                .into_iter()
+                                .find(fits),
+                        )
+                        .map(ConfigContainer::Structured),
+                    _ => container.filter(|_| fits(&ConvertMode::All)),
                 };
                 ArgumentTypeMismatch {
                     argument,
                     parameter: error.parameter.clone(),
                     expected: display(db, &env, error.expected),
                     found: display(db, &env, error.found),
-                    config_container: containers
-                        .config_container(error.found)
-                        .filter(|_| plain_fits()),
+                    config_container,
                 }
             })
             .collect();

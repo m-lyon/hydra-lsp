@@ -1,3 +1,7 @@
+use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
+
+use salsa::Setter;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
@@ -143,26 +147,49 @@ impl HydraLspBackend {
         }
     }
 
-    /// Search the Python files of the workspace for Hydra calls before a config is opened.
-    /// Diagnostics that need the result earlier wait for this search in salsa. Retries a
-    /// cancelled search, because opening any document cancels it. The files that it has
-    /// read stay in the cache.
+    /// Search the Python files of the workspace for Hydra calls before a config is opened, and
+    /// the installed packages that they import. Diagnostics that need the first result wait for
+    /// it in salsa. Those that need the packages come with the refresh at the end.
     async fn start_python_search(&self) {
-        if self.worker_pool.get().is_none() {
-            return;
+        let found_packages = self.search_python_files().await;
+        self.with_session("start_python_search", |s| {
+            let mut db = s.db.lock();
+            if s.python_config.is_searching_packages(&*db) {
+                s.python_config
+                    .set_is_searching_packages(&mut *db)
+                    .to(false);
+            }
+        });
+        if found_packages || self.has_partial_diagnostics.load(Ordering::Relaxed) {
+            self.refresh_open_documents("start_python_search").await;
         }
+    }
+
+    /// Run the search on a thread of its own, because it can take long and the worker pool can
+    /// have one thread. Retries a cancelled search, because opening any document cancels it. The
+    /// files that it has read stay in the cache.
+    ///
+    /// Returns whether it searched installed packages.
+    async fn search_python_files(&self) -> bool {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "hydra-search".to_string())
+            .build();
+        let Ok(pool) = pool.map(OnceLock::from) else {
+            return true;
+        };
         while let Some(SessionSnapshot { db, python_config }) = self.snapshot() {
             let job = move |db: &HydraDatabase| search_python_files(db, python_config);
-            let outcome = spawn_on_pool(&self.worker_pool, db, job).await;
-            match PoolOutcome::from_received(outcome) {
-                PoolOutcome::Completed(()) => return,
+            match PoolOutcome::from_received(spawn_on_pool(&pool, db, job).await) {
+                PoolOutcome::Completed(needs_refresh) => return needs_refresh,
                 PoolOutcome::Cancelled => continue,
                 PoolOutcome::Panicked(msg) => {
                     tracing::error!(%msg, "the search of the Python files panicked");
-                    return;
+                    return true;
                 }
             }
         }
+        false
     }
 
     pub(super) async fn shutdown_response(&self) -> Result<()> {

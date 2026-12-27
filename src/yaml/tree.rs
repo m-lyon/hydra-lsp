@@ -9,7 +9,7 @@ use super::position::node_lsp_range;
 use super::scalar::Scalar;
 
 /// A node of the config tree.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigNode {
     /// Where the node is written, quotes and brackets included. A node that comes from an
     /// alias has the range of the nearest node that is written where it is used.
@@ -17,7 +17,7 @@ pub struct ConfigNode {
     pub kind: NodeKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeKind {
     Scalar(Scalar),
     Sequence(Vec<ConfigNode>),
@@ -27,7 +27,7 @@ pub enum NodeKind {
 }
 
 /// One `key: value` entry of a mapping.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigEntry {
     pub key: ConfigNode,
     pub value: ConfigNode,

@@ -11,6 +11,7 @@ pub(crate) mod modules;
 mod mro;
 pub(crate) mod reachable;
 mod resolve;
+pub(crate) mod structured_config;
 mod stub_mapping;
 pub(crate) mod typeshed;
 mod value_type;

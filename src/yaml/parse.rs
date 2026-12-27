@@ -410,6 +410,7 @@ fn extract_hydra_objects(
         ConfigValue::Mapping {
             entries: entries.into(),
             node: Some(obj_index),
+            dataclass: None,
         }
     } else if let Some(map) = node.data.as_mapping() {
         let options = options.with_keys_of(map, scalars);
@@ -423,6 +424,7 @@ fn extract_hydra_objects(
         ConfigValue::Mapping {
             entries,
             node: None,
+            dataclass: None,
         }
     } else if let Some(seq) = node.data.as_sequence() {
         ConfigValue::Sequence(
@@ -2245,7 +2247,8 @@ m:
 ",
         )
         .unwrap();
-        let ConfigValue::Mapping { entries, node } = &parsed.hydra_objects[0].parameters[0].config
+        let ConfigValue::Mapping { entries, node, .. } =
+            &parsed.hydra_objects[0].parameters[0].config
         else {
             panic!("expected a mapping");
         };

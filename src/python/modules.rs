@@ -32,6 +32,43 @@ pub(super) fn resolve_module_by_name<'db>(
     resolved_module_file(db, ModuleRef::new(db, module.to_string()), environment)
 }
 
+/// A module that an import can find.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportedModule {
+    /// A file of the workspace, of an editable package, or of the package `package`.
+    Own(File),
+    /// A file of another installed package.
+    Installed(File),
+    /// A module of the standard library, or a directory with no `__init__.py`.
+    NotRead,
+}
+
+/// What `import module` finds. `None` if no search path has the module.
+pub(crate) fn imported_module(
+    db: &dyn ty_module_resolver::Db,
+    config: PythonConfig,
+    module: &str,
+    package: Option<&str>,
+) -> Option<ImportedModule> {
+    let environment = resolver_environment(db, config);
+    let found = resolve_module_confident(db, environment, &ModuleName::new(module)?)?;
+    let is_installed = found
+        .search_path(db)
+        .is_some_and(|path| path.is_site_packages());
+    let is_own = found
+        .search_path(db)
+        .is_some_and(|path| path.is_first_party() || path.is_editable())
+        || is_installed && module.split('.').next() == package;
+    if !is_own && !is_installed {
+        return Some(ImportedModule::NotRead);
+    }
+    Some(match module_file_for_config(db, config, module) {
+        Some(file) if is_own => ImportedModule::Own(file),
+        Some(file) => ImportedModule::Installed(file),
+        None => ImportedModule::NotRead,
+    })
+}
+
 pub(crate) fn module_file_for_config(
     db: &dyn ty_module_resolver::Db,
     config: PythonConfig,
@@ -120,8 +157,17 @@ pub(super) fn vendored_module_name(
     environment: ResolverEnvironment<'_>,
 ) -> Option<String> {
     file.path(db).as_vendored_path()?;
+    module_name(db, file, environment).map(|name| name.to_string())
+}
+
+/// The dotted name that imports the file `file`.
+pub(super) fn module_name(
+    db: &dyn ty_module_resolver::Db,
+    file: File,
+    environment: ResolverEnvironment<'_>,
+) -> Option<ModuleName> {
     let module = file_to_module(db, ResolverFile::new(db, file, environment))?;
-    Some(module.name(db).to_string())
+    Some(module.name(db).clone())
 }
 
 /// Try to find a module file given a base package path

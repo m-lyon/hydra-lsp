@@ -16,9 +16,14 @@ use tower_lsp::lsp_types::*;
 
 use crate::common::*;
 
-const PRIMARY: &str = "# hydrust: run[-cp . -cn config db.port=7]\ndefaults:\n  - db: mysql\n";
+const PRIMARY: &str =
+    "# hydrust: run[--main launch:main -cp . -cn config db.port=7]\ndefaults:\n  - db: mysql\n";
 
 const NO_PORT: &str = "0: invalid-runtime-context: Hydra rejects the override `db.port=7`: Could not override `db.port`: the config has no such key. To add the key, use `+db.port=7`";
+
+/// Code that launches a config. hydrust does not read its `version_base`.
+const LAUNCHER: &str =
+    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
 
 fn write(root: &Path, path: &str, contents: &str) {
     let path = root.join(path);
@@ -39,6 +44,7 @@ fn write(root: &Path, path: &str, contents: &str) {
 /// A context whose workspace has the config root `conf`.
 fn context() -> TestContext {
     let ctx = TestContext::new(TestWorkspace::Simple);
+    write(ctx.workspace.path(), "launch.py", LAUNCHER);
     write(ctx.workspace.path(), "conf/config.yaml", PRIMARY);
     write(ctx.workspace.path(), "conf/db/mysql.yaml", "port: 3306\n");
     write(
@@ -123,7 +129,7 @@ async fn change(ctx: &mut TestContext, path: &str, version: i32, text: &str) {
 async fn test_a_run_directive_and_an_entry_get_the_errors_of_the_launch() {
     let mut ctx = context();
     ctx.initialize_with_pull_support().await;
-    let primary = "# hydrust: run[-cp . -cn config]\n# hydrust: run[-cp . -cn config +db=postgres]\n# hydrust: run[-cp . -cn config db=oracle]\n# hydrust: run[-cp . -cn config db.port=range(1,5)]\ndefaults:\n  - db: mysql\n  - override cache: redis\n";
+    let primary = "# hydrust: run[--main launch:main -cp . -cn config]\n# hydrust: run[--main launch:main -cp . -cn config +db=postgres]\n# hydrust: run[--main launch:main -cp . -cn config db=oracle]\n# hydrust: run[--main launch:main -cp . -cn config db.port=range(1,5)]\ndefaults:\n  - db: mysql\n  - override cache: redis\n";
     write(ctx.workspace.path(), "conf/cache/redis.yaml", "ttl: 60\n");
     ctx.open_document("conf/config.yaml", primary.to_string())
         .await;
@@ -143,7 +149,7 @@ async fn test_a_run_directive_and_an_entry_get_the_errors_of_the_launch() {
 async fn test_invalid_launch_is_an_error_and_unsupported_override_is_information() {
     let mut ctx = context();
     ctx.initialize().await;
-    let primary = "# hydrust: run[-cp . -cn config db=oracle]\n# hydrust: run[-cp . -cn config db=glob(*)]\ndefaults:\n  - db: mysql\n";
+    let primary = "# hydrust: run[--main launch:main -cp . -cn config db=oracle]\n# hydrust: run[--main launch:main -cp . -cn config db=glob(*)]\ndefaults:\n  - db: mysql\n";
     ctx.open_document("conf/config.yaml", primary.to_string())
         .await;
 
@@ -159,11 +165,11 @@ async fn test_invalid_launch_is_an_error_and_unsupported_override_is_information
         [
             (
                 Some(DiagnosticSeverity::ERROR),
-                Range::new(Position::new(0, 11), Position::new(0, 42))
+                Range::new(Position::new(0, 11), Position::new(0, 61))
             ),
             (
                 Some(DiagnosticSeverity::INFORMATION),
-                Range::new(Position::new(1, 11), Position::new(1, 43))
+                Range::new(Position::new(1, 11), Position::new(1, 62))
             ),
         ]
     );
@@ -175,7 +181,7 @@ async fn test_a_project_context_reports_at_the_start_of_the_document() {
     write(
         ctx.workspace.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"experiment=baseline\"]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"experiment=baseline\"]\n",
     );
     write(
         ctx.workspace.path(),
@@ -263,7 +269,7 @@ async fn test_a_wildcard_option_checks_the_experiment_file_that_is_opened() {
     write(
         ctx.workspace.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
     );
     write(
         ctx.workspace.path(),
@@ -299,7 +305,7 @@ async fn test_an_opened_experiment_file_is_checked_together_with_the_primary_con
     write(
         ctx.workspace.path(),
         "hydrust.toml",
-        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n",
+        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n",
     );
     write(ctx.workspace.path(), "conf/config.yaml", PRIMARY);
     write(ctx.workspace.path(), "conf/experiment/adds.yaml", ADDS);
@@ -315,8 +321,7 @@ async fn test_an_opened_experiment_file_is_checked_together_with_the_primary_con
     );
 }
 
-const MODEL_PRIMARY: &str =
-    "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\ndb:\n  name: main\n";
+const MODEL_PRIMARY: &str = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\ndb:\n  name: main\n";
 
 const MODEL_FRAGMENT: &str = "_target_: my_module.ClassWithInit\nvalue: 1\nsize: 2\n";
 
@@ -356,7 +361,7 @@ async fn test_a_missing_argument_of_a_fragment_is_reported_with_the_launch_that_
     let fragment = "# hydrust: fragment\n_target_: my_module.ClassWithInit\nvalue: 1\n";
     let missing =
         "missing-argument: Missing required parameter 'name' for 'ClassWithInit.__init__'";
-    let primary = "# hydrust: run[-cp . -cn config]\ndefaults:\n  - db: mysql\n";
+    let primary = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n";
     write(ctx.workspace.path(), "conf/db/mysql.yaml", fragment);
     ctx.initialize_with_pull_support().await;
 
@@ -594,7 +599,7 @@ async fn test_a_fragment_is_refreshed_when_another_fragment_drops_the_launch() {
     let launched = [format!("2: {UNKNOWN_SIZE}")];
     assert_ne!(alone, launched);
 
-    let side = "# hydrust: run[-cp . -cn config]\nside: 1\n";
+    let side = "# hydrust: run[--main launch:main -cp . -cn config]\nside: 1\n";
     ctx.open_document("conf/side.yaml", side.to_string()).await;
     wait_for_fragment(&mut ctx, &launched).await;
 
@@ -613,7 +618,7 @@ async fn test_the_incomplete_hint_moves_to_the_fragment_when_it_is_opened() {
     ctx.initialize_with_pull_support().await;
     ctx.open_document(
         "conf/config.yaml",
-        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - _self_\n  - exp: fast\nval: ${my_resolver:1}\n"
+        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - _self_\n  - exp: fast\nval: ${my_resolver:1}\n"
             .to_string(),
     )
     .await;

@@ -9,12 +9,13 @@ use ruff_db::source::source_text;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde::Deserialize;
 
+use super::entry::{EntryError, EntryPoint, NamedCode};
 use super::expand::expand_wildcards;
 use super::glob::{
     has_wildcard, matches_absolute, matches_path, matching_ancestors, normalize, relative_from,
 };
+use super::inferred::{can_find_primary_of, is_loaded_by_stored, leaves_out};
 use super::launch::{root_directory, search_path_root, strip_extension};
-use super::main_decorator::project_main;
 use super::overrides::{Override, expand_sweeps, is_group_key};
 use super::{CONFIG_EXTENSION, Context, ContextOrigin, FileContexts, FileStatus, WildcardOptions};
 use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, YML_EXTENSION};
@@ -44,6 +45,9 @@ pub struct ContextBlock {
     /// `module:function`, whose `@hydra.main` decorator gives the defaults of
     /// `config-path` and `config-name`.
     pub main: Option<String>,
+    /// `module` or `module:function`, whose `compose` call launches the block. It gives the
+    /// defaults of `config-path` and `config-name`.
+    pub compose: Option<String>,
     /// The directory or `pkg://` package of the primary config. Overrides the
     /// `config_path` of `main`.
     pub config_path: Option<String>,
@@ -62,6 +66,7 @@ pub struct ContextBlock {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawBlock {
     main: Option<String>,
+    compose: Option<String>,
     config_path: Option<String>,
     config_name: Option<OneOrMany>,
     config_dir: Option<String>,
@@ -110,13 +115,14 @@ impl ContextBlock {
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if raw.main.is_none() && raw.config_path.is_none() && raw.config_dir.is_none() {
-            return Err(
-                "a context needs one of `main`, `config-path` and `config-dir`".to_string(),
-            );
+        match (&raw.main, &raw.compose) {
+            (None, None) => return Err(EntryError::Missing.to_string()),
+            (Some(_), Some(_)) => return Err(EntryError::Both.to_string()),
+            _ => {}
         }
         Ok(Self {
             main: raw.main,
+            compose: raw.compose,
             config_path: raw.config_path,
             config_names,
             config_dir: raw.config_dir,
@@ -254,6 +260,8 @@ struct BlockMatch {
     inside: bool,
     /// Whether a `config-name` of the block with no wildcard names the file.
     named: bool,
+    /// Whether the search of the installed packages can find a launch that loads the file.
+    can_change: bool,
 }
 
 impl ProjectFile {
@@ -273,12 +281,14 @@ impl ProjectFile {
         path: &SystemPath,
     ) -> FileContexts {
         let mut inside = false;
+        let mut can_change = false;
         let mut contexts: Vec<Context> = Vec::new();
         let mut origins: Vec<ContextOrigin> = Vec::new();
         let mut seen: HashSet<Context> = HashSet::new();
         for block in &self.blocks {
-            let found = block.match_file(db, python, self.directory(), path);
+            let found = block.match_file(db, python, open, self.directory(), path);
             inside |= found.inside;
+            can_change |= found.can_change;
             for context in found.contexts {
                 let written = context.overrides.clone();
                 let launches = match wildcards {
@@ -287,6 +297,9 @@ impl ProjectFile {
                 };
                 let expanded = launches.len() != 1 || launches[0].overrides != written;
                 for launch in launches {
+                    if expanded && leaves_out(db, python, &launch, path) {
+                        continue;
+                    }
                     if seen.insert(launch.clone()) {
                         contexts.push(launch);
                         origins.push(ContextOrigin {
@@ -308,6 +321,7 @@ impl ProjectFile {
             status,
             origins,
             contexts,
+            can_change,
             ..FileContexts::unknown()
         }
     }
@@ -319,11 +333,14 @@ impl ProjectFile {
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
+        open: &dyn OpenDocuments,
         path: &SystemPath,
     ) -> bool {
-        self.blocks
-            .iter()
-            .any(|block| block.match_file(db, python, self.directory(), path).named)
+        self.blocks.iter().any(|block| {
+            block
+                .match_file(db, python, open, self.directory(), path)
+                .named
+        })
     }
 }
 
@@ -338,37 +355,41 @@ impl ContextBlock {
         })
     }
 
+    /// The code that launches the block. `None` if hydrust cannot read it, with a warning.
+    fn code(&self, db: &dyn ty_python_semantic::Db, python: PythonConfig) -> Option<NamedCode> {
+        let key = CodeKey::new(
+            db,
+            self.main.clone(),
+            self.compose.clone(),
+            self.config_path.is_some(),
+            !self.config_names.is_empty(),
+        );
+        block_code(db, python, key)
+    }
+
     fn match_file(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
+        open: &dyn OpenDocuments,
         directory: &SystemPath,
         path: &SystemPath,
     ) -> BlockMatch {
         if self.excludes(directory, path) {
             return BlockMatch::default();
         }
-        let main = match &self.main {
-            Some(main) => match project_main(db, python, main) {
-                Some(main) => Some(main),
-                None => return BlockMatch::default(),
-            },
-            None => None,
+        let Some(code) = self.code(db, python) else {
+            return BlockMatch::default();
         };
-        let version_base = main
-            .as_ref()
-            .map_or(VersionBase::Unknown, |main| main.version_base);
         let primary_root = match &self.config_path {
             Some(config_path) => Some(search_path_root(config_path, directory)),
-            None => main.as_ref().and_then(|main| main.config_root()),
+            None => code.config_root.clone(),
         };
         let primary_directory = primary_root
             .as_ref()
             .and_then(|root| root_directory(db, python, root, directory));
         let config_names: Vec<&str> = if self.config_names.is_empty() {
-            main.iter()
-                .filter_map(|main| main.config_name.as_deref())
-                .collect()
+            code.config_name.as_deref().into_iter().collect()
         } else {
             self.config_names.iter().map(String::as_str).collect()
         };
@@ -415,20 +436,61 @@ impl ContextBlock {
                 primary_directory: primary_directory.as_deref(),
                 extra_directory: extra_directory.as_deref(),
                 config_names: &config_names,
-                launches: &launches,
-                version_base,
+                version_base: code.version_base,
+                entry: &code.entry,
             };
             found.inside |= launch.holds(path);
             found.named |= launch.is_primary(path, |name| {
                 !has_wildcard(name) && self.config_names.iter().any(|written| written == name)
             });
-            for context in launch.contexts(path) {
-                if !found.contexts.contains(&context) {
-                    found.contexts.push(context);
+            for overrides in &launches {
+                let mut contexts = launch.contexts(path, overrides);
+                if contexts.is_empty() {
+                    contexts = launch.named_contexts(overrides);
+                    found.can_change |= contexts
+                        .iter()
+                        .any(|context| can_find_primary_of(db, python, open, context));
+                    contexts.retain(|context| is_loaded_by_stored(db, python, open, context, path));
+                }
+                for context in contexts {
+                    if !found.contexts.contains(&context) {
+                        found.contexts.push(context);
+                    }
                 }
             }
         }
         found
+    }
+}
+
+#[salsa::interned]
+struct CodeKey {
+    main: Option<String>,
+    compose: Option<String>,
+    has_path: bool,
+    has_name: bool,
+}
+
+/// A failure is logged here, in a salsa query, so it is logged once and not on each diagnostics
+/// run. It is logged again after the Python file changes.
+#[salsa::tracked(returns(clone))]
+fn block_code<'db>(
+    db: &'db dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    key: CodeKey<'db>,
+) -> Option<NamedCode> {
+    let (main, compose) = (key.main(db), key.compose(db));
+    let code = NamedCode::read(db, python, main.as_deref(), compose.as_deref()).and_then(|code| {
+        code.check(*key.has_path(db), *key.has_name(db))
+            .map(|()| code)
+    });
+    match code {
+        Ok(code) => Some(code),
+        Err(error) => {
+            let name = if main.is_some() { "main" } else { "compose" };
+            tracing::warn!("Ignoring a context of the project file: {name}: {error}");
+            None
+        }
     }
 }
 
@@ -439,8 +501,8 @@ struct BlockLaunch<'a> {
     primary_directory: Option<&'a SystemPath>,
     extra_directory: Option<&'a SystemPath>,
     config_names: &'a [&'a str],
-    launches: &'a [Vec<Override>],
     version_base: VersionBase,
+    entry: &'a EntryPoint,
 }
 
 impl BlockLaunch<'_> {
@@ -464,6 +526,7 @@ impl BlockLaunch<'_> {
             search_path: self.search_path.clone(),
             overrides,
             base_directory: self.base.to_path_buf(),
+            entry: self.entry.clone(),
             version_base: self.version_base,
             unexpanded_wildcards,
         }
@@ -493,9 +556,18 @@ impl BlockLaunch<'_> {
             })
     }
 
-    /// The contexts that make the config file `path` runnable: as a primary config, else
-    /// as the config that an override selects.
-    fn contexts(&self, path: &SystemPath) -> Vec<Context> {
+    /// The contexts with `launch` as the overrides, one for each config name with no wildcard.
+    fn named_contexts(&self, launch: &[Override]) -> Vec<Context> {
+        self.config_names
+            .iter()
+            .filter(|name| !has_wildcard(name))
+            .map(|name| self.context(Some(strip_extension(name).to_string()), launch.to_vec()))
+            .collect()
+    }
+
+    /// The contexts with `launch` as the overrides that make the config file `path` runnable: as
+    /// a primary config, else as the config that an override selects.
+    fn contexts(&self, path: &SystemPath, launch: &[Override]) -> Vec<Context> {
         let Some(stem) = self.stem(path) else {
             return Vec::new();
         };
@@ -504,62 +576,49 @@ impl BlockLaunch<'_> {
             && self.is_primary(path, |_| true)
         {
             let primary = relative_from(stem, primary_directory);
-            return self
-                .launches
-                .iter()
-                .map(|overrides| self.context(Some(primary.clone()), overrides.clone()))
-                .collect();
+            return vec![self.context(Some(primary), launch.to_vec())];
         }
 
-        let primaries: Vec<Option<String>> = {
-            let named: Vec<Option<String>> = self
-                .config_names
-                .iter()
-                .filter(|name| !has_wildcard(name))
-                .map(|name| Some(strip_extension(name).to_string()))
-                .collect();
-            if named.is_empty() { vec![None] } else { named }
-        };
         let mut contexts = Vec::new();
         for root in self.directories() {
             let Ok(relative) = stem.strip_prefix(root) else {
                 continue;
             };
             let config_path = relative.as_str().replace('\\', "/");
-            for launch in self.launches {
-                for (index, item) in launch.iter().enumerate() {
-                    let Some(pattern) = item.config_path() else {
-                        continue;
-                    };
-                    if !matches_path(&pattern, &config_path) {
-                        continue;
-                    }
-                    let group = item.key.trim_matches('/');
-                    let mut overrides = launch.clone();
-                    overrides[index] = if has_wildcard(group) {
-                        // The pattern does not say where the group ends, so the option
-                        // is the file name.
-                        let Some((group, option)) = config_path.rsplit_once('/') else {
-                            continue;
-                        };
-                        Override {
-                            key: group.to_string(),
-                            value: Some(option.to_string()),
-                            ..item.clone()
-                        }
-                    } else {
-                        let Some(option) = config_path
-                            .get(group.len() + 1..)
-                            .filter(|option| !option.is_empty())
-                        else {
-                            continue;
-                        };
-                        item.with_value(option)
-                    };
-                    for primary in &primaries {
-                        contexts.push(self.context(primary.clone(), overrides.clone()));
-                    }
+            for (index, item) in launch.iter().enumerate() {
+                let Some(pattern) = item.config_path() else {
+                    continue;
+                };
+                if !matches_path(&pattern, &config_path) {
+                    continue;
                 }
+                let group = item.key.trim_matches('/');
+                let mut overrides = launch.to_vec();
+                overrides[index] = if has_wildcard(group) {
+                    // The pattern does not say where the group ends, so the option
+                    // is the file name.
+                    let Some((group, option)) = config_path.rsplit_once('/') else {
+                        continue;
+                    };
+                    Override {
+                        key: group.to_string(),
+                        value: Some(option.to_string()),
+                        ..item.clone()
+                    }
+                } else {
+                    let Some(option) = config_path
+                        .get(group.len() + 1..)
+                        .filter(|option| !option.is_empty())
+                    else {
+                        continue;
+                    };
+                    item.with_value(option)
+                };
+                let named = self.named_contexts(&overrides);
+                if named.is_empty() {
+                    contexts.push(self.context(None, overrides));
+                }
+                contexts.extend(named);
             }
         }
         contexts
@@ -583,6 +642,7 @@ config-dir = "experiments/*/configs"
 overrides = ["+experiment=*"]
 
 [[tool.hydrust.context]]
+main = "launch:main"
 config-path = "pkg://my_app.conf.benchmark"
 config-name = ["*", "../full/benchmark/*"]
 overrides = [[], ["predictor=baseline"]]
@@ -629,7 +689,7 @@ overrides = [[], ["predictor=baseline"]]
     fn reads_the_same_keys_at_the_top_of_a_hydrust_toml() {
         let blocks = blocks(
             HYDRUST_TOML,
-            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n\n[[context]]\nconfig-dir = \"extra\"\noverrides = []\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n\n[[context]]\nmain = \"launch:main\"\nconfig-dir = \"extra\"\noverrides = []\n",
         );
 
         assert_eq!(blocks.len(), 2);
@@ -663,7 +723,7 @@ overrides = [[], ["predictor=baseline"]]
         assert_eq!(
             error(
                 HYDRUST_TOML,
-                "[[context]]\nconfig-path = \"conf\"\n\n[[tool.hydrust.context]]\nconfig-path = \"b\"\n"
+                "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\n\n[[tool.hydrust.context]]\nmain = \"launch:main\"\nconfig-path = \"b\"\n"
             ),
             expected
         );
@@ -677,10 +737,10 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn a_double_star_config_dir_matches_any_depth() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-dir = \"research/**/configs\"\noverrides = [\"+experiment=*\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-dir = \"research/**/configs\"\noverrides = [\"+experiment=*\"]\n",
         );
         let runnable = |path: &str, root: &str| {
             assert_eq!(
@@ -711,10 +771,10 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn a_double_star_at_the_end_gives_each_ancestor_as_a_root() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-dir = \"research/**\"\noverrides = [\"+experiment=*\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-dir = \"research/**\"\noverrides = [\"+experiment=*\"]\n",
         );
         // Only the root two levels above the file makes `experiment/e` the config.
         assert_eq!(
@@ -732,7 +792,7 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn a_wildcard_group_takes_the_group_of_the_file() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         for (pattern, path, expected) in [
             ("+*=*", "configs/experiment/e.yaml", "+experiment=e"),
             ("+exp*=*", "configs/experiment/e.yaml", "+experiment=e"),
@@ -750,7 +810,7 @@ overrides = [[], ["predictor=baseline"]]
         ] {
             fixture.write(
                 "hydrust.toml",
-                &format!("[[context]]\nconfig-dir = \"configs\"\noverrides = [\"{pattern}\"]\n"),
+                &format!("[[context]]\nmain = \"launch:main\"\nconfig-dir = \"configs\"\noverrides = [\"{pattern}\"]\n"),
             );
             assert_eq!(
                 contexts(&fixture, path),
@@ -766,7 +826,7 @@ overrides = [[], ["predictor=baseline"]]
         // `experiment.yaml`. It leaves no option, so the file is no selected config.
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-dir = \"configs\"\noverrides = [\"+experiment=**\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-dir = \"configs\"\noverrides = [\"+experiment=**\"]\n",
         );
         assert_eq!(
             contexts(&fixture, "configs/experiment.yaml"),
@@ -790,22 +850,38 @@ overrides = [[], ["predictor=baseline"]]
             unknown.starts_with("context 1: unknown field `config_path`"),
             "{unknown}"
         );
-        assert!(error(HYDRUST_TOML, "[[context]]\nconfig-path = 3\n").starts_with("context 1: "),);
+        assert!(
+            error(
+                HYDRUST_TOML,
+                "[[context]]\nmain = \"launch:main\"\nconfig-path = 3\n"
+            )
+            .starts_with("context 1: "),
+        );
         assert_eq!(
             error(
                 HYDRUST_TOML,
-                "[[context]]\nconfig-path = \"a\"\n\n[[context]]\nconfig-path = \"conf\"\noverrides = [\"db\"]\n"
+                "[[context]]\nmain = \"launch:main\"\nconfig-path = \"a\"\n\n[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\noverrides = [\"db\"]\n"
             ),
             "context 2: invalid override `db`: expected `key=value`"
         );
         assert_eq!(
-            error(HYDRUST_TOML, "[[context]]\nconfig-name = \"config\"\n"),
-            "context 1: a context needs one of `main`, `config-path` and `config-dir`"
+            error(
+                HYDRUST_TOML,
+                "[[context]]\nmain = \"launch:main\"\n\n[[context]]\nconfig-path = \"conf\"\n"
+            ),
+            "context 2: give the code that launches it, with `main` or `compose`"
+        );
+        assert_eq!(
+            error(
+                HYDRUST_TOML,
+                "[[context]]\nmain = \"launch:main\"\ncompose = \"launch\"\n"
+            ),
+            "context 1: give only one of `main` and `compose`"
         );
         assert!(
             error(
                 HYDRUST_TOML,
-                "[[context]]\nconfig-path = \"a\"\noverrides = [\"a=b\", [\"c=d\"]]\n"
+                "[[context]]\nmain = \"launch:main\"\nconfig-path = \"a\"\noverrides = [\"a=b\", [\"c=d\"]]\n"
             )
             .starts_with("context 1: ")
         );
@@ -823,13 +899,13 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn hydrust_toml_wins_over_pyproject() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         let (mut db, _) = env(&fixture);
         assert_eq!(load(&fixture, &db), Ok(None));
 
         let pyproject = fixture.write(
             "pyproject.toml",
-            "[[tool.hydrust.context]]\nconfig-path = \"from_pyproject\"\n",
+            "[[tool.hydrust.context]]\nmain = \"launch:main\"\nconfig-path = \"from_pyproject\"\n",
         );
         File::sync_path(&mut db, &pyproject);
         let project = load(&fixture, &db).unwrap().unwrap();
@@ -842,7 +918,7 @@ overrides = [[], ["predictor=baseline"]]
 
         let hydrust = fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-path = \"from_hydrust\"\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"from_hydrust\"\n",
         );
         File::sync_path(&mut db, &hydrust);
         let project = load(&fixture, &db).unwrap().unwrap();
@@ -863,8 +939,11 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn the_search_goes_up_from_the_root() {
-        let fixture = Fixture::new();
-        let parent = fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"conf\"\n");
+        let fixture = Fixture::with_launcher();
+        let parent = fixture.write(
+            "hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\n",
+        );
         fixture.write("app/main.py", "");
         let db = test_db();
 
@@ -878,12 +957,15 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn the_closest_project_file_wins() {
-        let fixture = Fixture::new();
-        fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"outer\"\n");
+        let fixture = Fixture::with_launcher();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"outer\"\n",
+        );
         // A `pyproject.toml` closer to the root wins over a `hydrust.toml` above it.
         let inner = fixture.write(
             "app/pyproject.toml",
-            "[[tool.hydrust.context]]\nconfig-path = \"inner\"\n",
+            "[[tool.hydrust.context]]\nmain = \"launch:main\"\nconfig-path = \"inner\"\n",
         );
         let db = test_db();
 
@@ -895,8 +977,11 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn a_pyproject_with_no_hydrust_table_does_not_stop_the_search() {
-        let fixture = Fixture::new();
-        let outer = fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"conf\"\n");
+        let fixture = Fixture::with_launcher();
+        let outer = fixture.write(
+            "hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\n",
+        );
         fixture.write("app/pyproject.toml", "[project]\nname = \"app\"\n");
         let db = test_db();
 
@@ -908,23 +993,32 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn a_project_file_below_the_root_is_not_read() {
-        let fixture = Fixture::new();
-        fixture.write("app/hydrust.toml", "[[context]]\nconfig-path = \"conf\"\n");
+        let fixture = Fixture::with_launcher();
+        fixture.write(
+            "app/hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\n",
+        );
         let (db, _) = env(&fixture);
         assert_eq!(load(&fixture, &db), Ok(None));
     }
 
     #[test]
     fn the_project_file_follows_the_disk() {
-        let fixture = Fixture::new();
-        let path = fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"one\"\n");
+        let fixture = Fixture::with_launcher();
+        let path = fixture.write(
+            "hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"one\"\n",
+        );
         let (mut db, _) = env(&fixture);
         let config_path = |db: &HydraDatabase| {
             load(&fixture, db).map(|project| project.unwrap().blocks[0].config_path.clone())
         };
         assert_eq!(config_path(&db), Ok(Some("one".to_string())));
 
-        fixture.write("hydrust.toml", "[[context]]\nconfig-path = \"two\"\n");
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"two\"\n",
+        );
         File::sync_path(&mut db, &path);
         assert_eq!(config_path(&db), Ok(Some("two".to_string())));
 
@@ -982,7 +1076,7 @@ overrides = [[], ["predictor=baseline"]]
     }
 
     fn issue_fixture() -> Fixture {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write("pyproject.toml", ISSUE_EXAMPLE);
         fixture.write("my_app/__init__.py", "");
         fixture.write(
@@ -1089,10 +1183,10 @@ overrides = [[], ["predictor=baseline"]]
     /// files that a wildcard option matches.
     #[test]
     fn a_skipped_wildcard_option_gives_a_launch_only_to_the_config_it_matches() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"db=*\", \"data.glob=*.csv\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"db=*\", \"data.glob=*.csv\"]\n",
         );
         fixture.write(
             "conf/config.yaml",
@@ -1142,10 +1236,10 @@ overrides = [[], ["predictor=baseline"]]
     #[test]
     fn only_the_option_of_a_config_group_is_a_pattern() {
         for (item, is_pattern) in [("data.glob=*.csv", false), ("db=*", true)] {
-            let fixture = Fixture::new();
+            let fixture = Fixture::with_launcher();
             fixture.write(
                 "hydrust.toml",
-                &format!("[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"{item}\"]\n"),
+                &format!("[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"{item}\"]\n"),
             );
             let (db, python) = env(&fixture);
             let project = load(&fixture, &db).unwrap().unwrap();
@@ -1223,10 +1317,10 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn every_block_that_matches_adds_its_contexts() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres,sqlite\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres,sqlite\"]\n\n[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n",
         );
 
         // The third block repeats the first, so its context is not added again.
@@ -1249,10 +1343,10 @@ overrides = [[], ["predictor=baseline"]]
     /// to a broad one. A glob that matches a directory excludes the files under it.
     #[test]
     fn exclude_takes_files_out_of_a_block() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres\"]\nexclude = \"conf/train.yaml\"\n\n[[context]]\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\"]\nexclude = [\"extra/experiment/old\", \"**/draft_*.yaml\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"train\"\noverrides = [\"db=mysql\"]\n\n[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"*\"\noverrides = [\"db=postgres\"]\nexclude = \"conf/train.yaml\"\n\n[[context]]\nmain = \"launch:main\"\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\"]\nexclude = [\"extra/experiment/old\", \"**/draft_*.yaml\"]\n",
         );
 
         assert_eq!(
@@ -1280,10 +1374,10 @@ overrides = [[], ["predictor=baseline"]]
 
     #[test]
     fn a_block_without_a_primary_name_still_gives_a_search_path() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_launcher();
         fixture.write(
             "hydrust.toml",
-            "[[context]]\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\", \"lr=0.1\"]\n",
+            "[[context]]\nmain = \"launch:main\"\nconfig-dir = \"extra\"\noverrides = [\"+experiment=*\", \"lr=0.1\"]\n",
         );
         assert_eq!(
             contexts(&fixture, "extra/experiment/a.yaml"),

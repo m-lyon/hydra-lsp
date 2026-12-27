@@ -212,7 +212,7 @@ mod tests {
         let workspace = get_simple_test_dir();
         // Mutable on purpose: production configs are frozen, but the queries
         // must still recompute if a config ever changes.
-        let config = PythonConfig::new(&db, system_path(&workspace), None);
+        let config = PythonConfig::new(&db, system_path(&workspace), None, true);
 
         let result1 = {
             let target = TargetString::new(&db, "my_module.DataLoader".to_string());

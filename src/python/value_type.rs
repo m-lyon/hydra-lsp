@@ -7,6 +7,9 @@ use ty_python_semantic::embed::{
 };
 use ty_python_semantic::types::Type;
 
+use super::environment::{PythonConfig, resolver_environment};
+use super::modules::module_name;
+use crate::compose::ClassRef;
 use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, is_interpolation};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
@@ -15,6 +18,7 @@ pub(super) struct ContainerTypes<'db> {
     /// resolve.
     list_config: Type<'db>,
     dict_config: Type<'db>,
+    python: PythonConfig,
 }
 
 /// A container Hydra passes as an OmegaConf config rather than a plain `list` or `dict`.
@@ -22,10 +26,16 @@ pub(super) struct ContainerTypes<'db> {
 pub enum ConfigContainer {
     ListConfig,
     DictConfig,
+    /// A structured config. This `_convert_` mode passes a value that fits.
+    Structured(ConvertMode),
 }
 
 impl<'db> ContainerTypes<'db> {
-    pub(super) fn new(db: &'db dyn ty_python_semantic::Db, env: &ProgramEnvironment<'db>) -> Self {
+    pub(super) fn new(
+        db: &'db dyn ty_python_semantic::Db,
+        env: &ProgramEnvironment<'db>,
+        python: PythonConfig,
+    ) -> Self {
         let config = |class| {
             let omegaconf = ModuleName::new_static("omegaconf")?;
             instance_of(db, env, module_member(db, env, &omegaconf, &[class])?)
@@ -33,7 +43,19 @@ impl<'db> ContainerTypes<'db> {
         ContainerTypes {
             list_config: config("ListConfig").unwrap_or_else(Type::unknown),
             dict_config: config("DictConfig").unwrap_or_else(Type::unknown),
+            python,
         }
+    }
+
+    /// An instance of the dataclass `class`.
+    fn instance(
+        &self,
+        db: &'db dyn ty_python_semantic::Db,
+        env: &ProgramEnvironment<'db>,
+        class: &ClassRef,
+    ) -> Option<Type<'db>> {
+        let module = module_name(db, class.file, resolver_environment(db, self.python))?;
+        instance_of(db, env, module_member(db, env, &module, &[&class.name])?)
     }
 
     pub(super) fn config_container(&self, ty: Type<'db>) -> Option<ConfigContainer> {
@@ -75,6 +97,16 @@ pub(super) fn argument_value<'db>(
         ConfigValue::Mapping { .. } | ConfigValue::Sequence(_) if convert.is_none() => {
             ArgValue::Type(Type::unknown())
         }
+        ConfigValue::Mapping {
+            dataclass: Some(class),
+            ..
+        } if convert == Some(ConvertMode::Object) => {
+            let instance = containers.instance(db, env, class);
+            ArgValue::Type(instance.unwrap_or_else(Type::unknown))
+        }
+        ConfigValue::Mapping {
+            dataclass: Some(_), ..
+        } if convert == Some(ConvertMode::Partial) => ArgValue::Type(containers.dict_config),
         ConfigValue::Mapping { .. } if convert == Some(ConvertMode::None) => {
             ArgValue::Type(containers.dict_config)
         }
@@ -120,7 +152,7 @@ mod tests {
 
     use super::*;
     use crate::database::HydraDatabase;
-    use crate::python::environment::{PythonConfig, program};
+    use crate::python::environment::program;
     use crate::python::test_support::{canonicalize, system_path, test_db, write_file};
     use crate::yaml::{Scalar, TARGET_KEY};
 
@@ -157,6 +189,7 @@ mod tests {
                 .map(|(key, value)| (key.to_string(), value))
                 .collect(),
             node,
+            dataclass: None,
         }
     }
 
@@ -173,7 +206,7 @@ mod tests {
         recursive: bool,
     ) -> String {
         let env = ProgramEnvironment::from_program(program(db, *config));
-        let containers = ContainerTypes::new(db, &env);
+        let containers = ContainerTypes::new(db, &env, *config);
         let child = |_| float_instance(db, &env);
         let (convert, recursive) = (Some(convert), Some(recursive));
         let value = argument_value(db, &env, &containers, value, convert, recursive, &child);
@@ -319,7 +352,7 @@ mod tests {
         let tmp = omegaconf_workspace();
         let (db, config) = database(&canonicalize(tmp.path()));
         let env = ProgramEnvironment::from_program(program(&db, config));
-        let containers = ContainerTypes::new(&db, &env);
+        let containers = ContainerTypes::new(&db, &env, config);
         assert_eq!(
             containers.config_container(containers.list_config),
             Some(ConfigContainer::ListConfig)
@@ -333,7 +366,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let (db, config) = database(&canonicalize(tmp.path()));
         let env = ProgramEnvironment::from_program(program(&db, config));
-        let containers = ContainerTypes::new(&db, &env);
+        let containers = ContainerTypes::new(&db, &env, config);
         assert_eq!(containers.config_container(Type::unknown()), None);
     }
 }

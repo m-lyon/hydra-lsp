@@ -115,6 +115,12 @@ impl HydraLspBackend {
         if synced == 0 {
             return;
         }
+        self.refresh_open_documents("did_change_watched_files")
+            .await;
+    }
+
+    /// Refresh the semantic tokens and the diagnostics of every open document.
+    pub(super) async fn refresh_open_documents(&self, caller: &'static str) {
         let negotiated = self.negotiated();
         if negotiated.semantic_tokens_refresh {
             self.outbox.semantic_tokens_refresh();
@@ -145,8 +151,7 @@ impl HydraLspBackend {
             return;
         }
 
-        self.publish_open_documents("did_change_watched_files")
-            .await;
+        self.publish_open_documents(caller).await;
     }
 }
 

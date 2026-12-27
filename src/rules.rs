@@ -74,6 +74,7 @@ diagnostic_rules! {
     ConflictingFragment => "conflicting-fragment", WARNING,
     MissingDefault => "missing-default", WARNING,
     IncompleteRuntimeContext => "incomplete-runtime-context", HINT,
+    UnclearImport => "unclear-import", INFORMATION,
 }
 
 impl fmt::Display for DiagnosticRule {

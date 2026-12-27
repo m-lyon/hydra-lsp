@@ -61,31 +61,51 @@ enum ContextSource<'a> {
     },
 }
 
-/// The primary config of `launch`, as the one file to check.
+/// The primary config of `hydrust check call`.
+enum Primary {
+    File(CheckTarget),
+    /// Only `ConfigStore` has it. The path and range are those of the `store` call.
+    Stored {
+        contexts: Vec<hydrust::Context>,
+        path: SystemPathBuf,
+        range: Range,
+    },
+}
+
+/// Find the primary config of `launch`.
 fn primary_target(
     launch: &Launch,
     db: &HydraDatabase,
     python_config: PythonConfig,
     base: &SystemPath,
-) -> anyhow::Result<CheckTarget> {
+) -> anyhow::Result<Primary> {
     let contexts = launch
         .contexts(db, python_config, base)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let context = contexts.first().expect("a launch has a context");
     let Some(primary) = &context.primary_config else {
-        anyhow::bail!("No primary config: give one with -cn or --main");
+        anyhow::bail!(
+            "No primary config: give one with -cn, or name code that gives `config_name`"
+        );
     };
     let search_path = context.resolve(db, python_config, &NoOpenDocuments);
     let Some(file) = context.primary_file(db, &NoOpenDocuments, &search_path) else {
+        if let Some((path, range)) = search_path.stored_at(primary) {
+            return Ok(Primary::Stored {
+                contexts,
+                path,
+                range,
+            });
+        }
         anyhow::bail!("Could not find the primary config `{primary}` on the config search path");
     };
     let path = file.path.as_std_path().to_path_buf();
     let bases: Vec<PathBuf> = vec![base.as_std_path().to_path_buf()];
-    Ok(CheckTarget {
+    Ok(Primary::File(CheckTarget {
         display: display_path(&path, &bases),
         path,
         explicit: true,
-    })
+    }))
 }
 
 /// What to check.
@@ -106,12 +126,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<i32> {
     let paths: &[PathBuf] = match input {
         Input::Paths { paths, .. } => paths,
-        Input::Launch(launch) => {
-            if launch.config_name.is_none() && launch.main.is_none() {
-                anyhow::bail!("No primary config: give one with -cn or --main");
-            }
-            &[]
-        }
+        Input::Launch(_) => &[],
     };
     let mut targets = collect_targets(paths)?;
     // Resolved before the empty check so that a bad `--workspace` is a usage
@@ -153,10 +168,11 @@ pub(crate) fn run(
     // can be `NEVER_CHANGE`.
     ruff_db::Db::files(&db).freeze();
     let workspace_path = SystemPathBuf::from(workspace_root.to_string_lossy().into_owned());
-    let python_config = PythonConfig::frozen(
+    let python_config = PythonConfig::with_config_store(
         &db,
         workspace_path.clone(),
         python_interpreter.clone().map(SystemPathBuf::from),
+        !args.no_config_store,
     );
     db.set_python_config(python_config);
 
@@ -166,6 +182,7 @@ pub(crate) fn run(
         anyhow::anyhow!("The current directory is not UTF-8: {}", path.display())
     })?;
     let project;
+    let mut stored = Vec::new();
     let source = match input {
         Input::Paths { wildcards, .. } => {
             project =
@@ -176,12 +193,19 @@ pub(crate) fn run(
             }
         }
         Input::Launch(launch) => {
-            targets.push(primary_target(
-                launch,
-                &db,
-                python_config,
-                &current_directory,
-            )?);
+            let primary = primary_target(launch, &db, python_config, &current_directory)?;
+            match primary {
+                Primary::File(target) => targets.push(target),
+                Primary::Stored {
+                    contexts,
+                    path,
+                    range,
+                } => stored.extend(
+                    contexts
+                        .into_iter()
+                        .map(|context| (context, path.clone(), range)),
+                ),
+            }
             ContextSource::CommandLine {
                 launch,
                 base: &current_directory,
@@ -203,7 +227,8 @@ pub(crate) fn run(
         }
     }
 
-    let mut launches = launch_diagnostics(&db, python_config, rule_levels, defaults, &files);
+    let mut launches =
+        launch_diagnostics(&db, python_config, rule_levels, defaults, &files, &stored);
     for file in &files {
         let path = file.doc.path(&db).map(|path| path.as_str().to_string());
         let file_launches = path
@@ -373,15 +398,31 @@ fn launch_diagnostics(
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     files: &[ReadFile<'_>],
+    stored: &[(hydrust::Context, SystemPathBuf, Range)],
 ) -> HashMap<String, DocumentLaunches> {
     let mut checks = Vec::new();
-    let mut declared: Vec<Vec<(Document, Range)>> = Vec::new();
+    let mut declared: Vec<Vec<(Option<Document>, SystemPathBuf, Range)>> = Vec::new();
+    for (context, path, range) in stored {
+        checks.push(check_launch(
+            db,
+            python_config,
+            context,
+            None,
+            defaults,
+            rule_levels,
+        ));
+        declared.push(vec![(None, path.clone(), *range)]);
+    }
     for file in files {
         let Some(contexts) = file.contexts.as_ref().filter(|c| c.is_runnable()) else {
             continue;
         };
         for (context, origin) in contexts.contexts.iter().zip(&contexts.origins) {
-            let declaration = (file.doc, origin.directive.unwrap_or_default());
+            let Some(path) = file.doc.path(db) else {
+                continue;
+            };
+            let directive = origin.directive.unwrap_or_default();
+            let declaration = (Some(file.doc), path.to_path_buf(), directive);
             if let Some(index) = checks.iter().position(|check: &LaunchCheck| {
                 check.context == *context && check.python_call == origin.python_call
             }) {
@@ -411,19 +452,23 @@ fn launch_diagnostics(
                 .composed
                 .extend(check.composed_targets(&config.path));
         }
+        for (_, path, _) in &declarations {
+            let launches = by_path.entry(path.as_str().to_string()).or_default();
+            launches.rejected |= !check.composition.errors.is_empty();
+        }
         for found in &check.diagnostics {
             if let Place::File { path, .. } = &found.place {
                 let launches = by_path.entry(path.as_str().to_string()).or_default();
                 launches.diagnostics.push(found.diagnostic.clone());
                 continue;
             }
-            for (doc, declared_at) in &declarations {
-                let Some(path) = doc.path(db) else {
-                    continue;
-                };
-                let header = parsed_yaml(db, *doc)
-                    .result()
-                    .map(|parsed| parsed.file_suppressions.clone())
+            for (doc, path, declared_at) in &declarations {
+                let header = doc
+                    .and_then(|doc| {
+                        let parsed = parsed_yaml(db, doc);
+                        let parsed = parsed.result().ok()?;
+                        Some(parsed.file_suppressions.clone())
+                    })
                     .unwrap_or_default();
                 if header.iter().any(|rule| {
                     found.diagnostic.code == Some(NumberOrString::String(rule.as_code().into()))

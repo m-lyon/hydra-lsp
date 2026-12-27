@@ -3,6 +3,7 @@ use parking_lot::RwLock;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 use tower_lsp::Client;
 use tower_lsp::lsp_types::Url;
 
@@ -70,6 +71,9 @@ pub struct HydraLspBackend {
     /// The job writes its entry while it holds its snapshot. An edit waits for
     /// that snapshot, so the search after the edit sees the entry.
     launch_files: Arc<DashMap<Document, HashSet<String>>>,
+    /// Whether a diagnostics job left out what the search of the installed packages can change.
+    /// The job sets it while it holds its snapshot, so the end of the search sees it.
+    has_partial_diagnostics: Arc<AtomicBool>,
     /// Rayon pool for requests on the interactive path: hover,
     /// signature_help, goto_definition and semantic_tokens.
     ///
@@ -116,6 +120,7 @@ impl HydraLspBackend {
             documents: RwLock::new(Arc::default()),
             push_rounds: DashMap::new(),
             launch_files: Arc::default(),
+            has_partial_diagnostics: Arc::default(),
             latency_pool: OnceLock::new(),
             worker_pool: OnceLock::new(),
             client_features: OnceLock::new(),

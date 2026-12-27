@@ -1,10 +1,14 @@
 //! The composed config as a tree. Every node records what supplied it: a range in a config
 //! file, or an override. The merge follows OmegaConf.
 
+use std::sync::Arc;
+
+use ruff_db::files::File;
 use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::Range;
 
 use super::interpolation::Interpolation;
+use super::schema::{ClassRef, TypeHint};
 use crate::yaml::{ConfigEntry, ConfigNode, ConfigScalar, NodeKind, Scalar, TARGET_KEY};
 
 /// One config that a composition loaded: an index into [`Composition::configs`].
@@ -26,6 +30,8 @@ impl ConfigId {
 pub enum Source {
     /// It is written at `range` in the file of the config `config`.
     File { config: ConfigId, range: Range },
+    /// It is written at `range` in a Python file, for a config that `ConfigStore` holds.
+    Python { file: File, range: Range },
     /// The override at this index of `Context::overrides` set it. It has no file position.
     Override(usize),
 }
@@ -34,14 +40,25 @@ impl Source {
     pub fn config(self) -> Option<ConfigId> {
         match self {
             Self::File { config, .. } => Some(config),
-            Self::Override(_) => None,
+            Self::Python { .. } | Self::Override(_) => None,
         }
     }
 
     pub fn range(self) -> Option<Range> {
         match self {
-            Self::File { range, .. } => Some(range),
+            Self::File { range, .. } | Self::Python { range, .. } => Some(range),
             Self::Override(_) => None,
+        }
+    }
+
+    pub(super) fn is_python(self) -> bool {
+        matches!(self, Self::Python { .. })
+    }
+
+    pub(crate) fn is_in_file_of(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Python { file, .. }, Self::Python { file: other, .. }) => file == other,
+            _ => !self.is_python() && !other.is_python() && self.config() == other.config(),
         }
     }
 }
@@ -53,6 +70,8 @@ pub struct ComposedNode {
     /// [`ComposedMapping::sources`] for everything that added keys.
     pub source: Source,
     pub kind: ComposedKind,
+    /// The type that a dataclass field declares for the value.
+    pub hint: Option<TypeHint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +81,7 @@ pub enum ComposedKind {
     Sequence(Vec<ComposedNode>),
     Mapping(ComposedMapping),
     /// A value hydrust does not read: a tagged YAML value, or an override value that
-    /// calls a function such as `int('3')`.
+    /// calls a function such as `int('3')`, or a Python value that is not a literal.
     Other,
 }
 
@@ -73,6 +92,8 @@ pub struct ComposedMapping {
     /// Everything that was merged into this mapping, in merge order. For a file, the
     /// range is that of the mapping in the file.
     pub sources: Vec<Source>,
+    /// The dataclass that gives the keys and their types.
+    pub class: Option<Arc<ClassRef>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,13 +106,23 @@ pub struct ComposedEntry {
 }
 
 impl ComposedNode {
-    pub(super) fn empty_mapping(source: Source) -> Self {
+    pub(crate) fn untyped(source: Source, kind: ComposedKind) -> Self {
+        Self {
+            source,
+            kind,
+            hint: None,
+        }
+    }
+
+    pub(crate) fn empty_mapping(source: Source) -> Self {
         Self {
             source,
             kind: ComposedKind::Mapping(ComposedMapping {
                 entries: Vec::new(),
                 sources: vec![source],
+                class: None,
             }),
+            hint: None,
         }
     }
 
@@ -113,6 +144,7 @@ impl ComposedNode {
                 let mut mapping = ComposedMapping {
                     entries: Vec::with_capacity(entries.len()),
                     sources: vec![source],
+                    class: None,
                 };
                 // As in PyYAML, merged entries come first, so a key written here replaces them.
                 let (merges, own): (Vec<_>, Vec<_>) = entries.iter().partition(|e| is_merge_key(e));
@@ -136,7 +168,7 @@ impl ComposedNode {
             }
             NodeKind::Other => ComposedKind::Other,
         };
-        Self { source, kind }
+        Self::untyped(source, kind)
     }
 
     /// This node under the keys of `package`, each a mapping that `source` creates.
@@ -150,7 +182,9 @@ impl ComposedNode {
                     value,
                 }],
                 sources: vec![source],
+                class: None,
             }),
+            hint: None,
         })
     }
 
@@ -175,7 +209,7 @@ impl ComposedNode {
         }
     }
 
-    pub(super) fn mapping_mut(&mut self) -> Option<&mut ComposedMapping> {
+    pub(crate) fn mapping_mut(&mut self) -> Option<&mut ComposedMapping> {
         match &mut self.kind {
             ComposedKind::Mapping(mapping) => Some(mapping),
             _ => None,
@@ -207,12 +241,52 @@ impl ComposedNode {
             .is_some_and(|scalar| matches!(scalar.config_value(), ConfigScalar::Null))
     }
 
+    /// Whether this is a Python value that hydrust does not read, and that can be a mapping.
+    pub(crate) fn is_unread(&self) -> bool {
+        matches!(self.kind, ComposedKind::Other)
+            && match &self.hint {
+                Some(hint) => !hint.is_scalar(),
+                None => self.source.is_python(),
+            }
+    }
+
     pub(super) fn is_missing(&self) -> bool {
         self.scalar().is_some_and(Scalar::is_missing)
     }
 
     pub(super) fn interpolation(&self) -> Option<Interpolation> {
         Interpolation::parse(&self.scalar()?.text)
+    }
+}
+
+/// `node` as a YAML file writes it.
+pub(crate) fn config_node(node: &ComposedNode) -> ConfigNode {
+    let kind = match &node.kind {
+        ComposedKind::Scalar(scalar) => NodeKind::Scalar(scalar.clone()),
+        ComposedKind::Sequence(items) => {
+            NodeKind::Sequence(items.iter().map(config_node).collect())
+        }
+        ComposedKind::Mapping(mapping) => NodeKind::Mapping(
+            mapping
+                .entries
+                .iter()
+                .map(|entry| ConfigEntry {
+                    key: ConfigNode {
+                        range: entry.key_source.range().unwrap_or_default(),
+                        kind: NodeKind::Scalar(Scalar {
+                            text: entry.key.clone(),
+                            style: ScalarStyle::SingleQuoted,
+                        }),
+                    },
+                    value: config_node(&entry.value),
+                })
+                .collect(),
+        ),
+        ComposedKind::Other => NodeKind::Other,
+    };
+    ConfigNode {
+        range: node.source.range().unwrap_or_default(),
+        kind,
     }
 }
 
@@ -242,7 +316,7 @@ impl ComposedMapping {
     }
 
     /// Add `entry`. A key that is there keeps its place and gets the new value, as in PyYAML.
-    pub(super) fn put(&mut self, entry: ComposedEntry) {
+    pub(crate) fn put(&mut self, entry: ComposedEntry) {
         match self.entry_mut(&entry.key) {
             Some(existing) => *existing = entry,
             None => self.entries.push(entry),
@@ -260,7 +334,7 @@ impl ComposedMapping {
         matches!(scalar.config_value(), ConfigScalar::Str(_)).then_some((entry, scalar))
     }
 
-    pub(super) fn entry_mut(&mut self, key: &str) -> Option<&mut ComposedEntry> {
+    pub(crate) fn entry_mut(&mut self, key: &str) -> Option<&mut ComposedEntry> {
         self.entries.iter_mut().find(|entry| entry.key == key)
     }
 

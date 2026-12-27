@@ -5,7 +5,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 use super::diagnostic_in;
 use crate::python::call_check::{ConfigContainer, TargetCallCheck};
 use crate::rules::DiagnosticRule;
-use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, HydraObject};
+use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, ConvertMode, HydraObject};
 
 /// Report the argument types `check` found wrong in `hydra_obj`'s call.
 ///
@@ -52,15 +52,28 @@ pub(super) fn argument_type_diagnostics(
             check.callable, mismatch.expected, mismatch.found
         );
         if let Some(container) = mismatch.config_container {
-            let (value, config, plain) = match container {
-                ConfigContainer::ListConfig => ("list", "ListConfig", "list"),
-                ConfigContainer::DictConfig => ("mapping", "DictConfig", "dict"),
+            let because_none = |value, config, plain| {
+                format!(
+                    ". Hydra passes this {value} as a '{config}' because '{CONVERT_KEY}' is 'none'. \
+                     Set '{CONVERT_KEY}: all' (or 'partial') on this node or a parent, or \
+                     '# hydrust: convert[all]' for the file, to pass a plain '{plain}'"
+                )
             };
-            message.push_str(&format!(
-                ". Hydra passes this {value} as a '{config}' because '{CONVERT_KEY}' is 'none'. \
-                 Set '{CONVERT_KEY}: all' (or 'partial') on this node or a parent, or \
-                 '# hydrust: convert[all]' for the file, to pass a plain '{plain}'"
-            ));
+            message.push_str(&match container {
+                ConfigContainer::ListConfig => because_none("list", "ListConfig", "list"),
+                ConfigContainer::DictConfig => because_none("mapping", "DictConfig", "dict"),
+                ConfigContainer::Structured(mode) => {
+                    let (mode, value) = match mode {
+                        ConvertMode::Object => ("object", "an instance of its dataclass"),
+                        _ => ("all", "a plain 'dict'"),
+                    };
+                    format!(
+                        ". Hydra passes this structured config as a 'DictConfig'. \
+                         Set '{CONVERT_KEY}: {mode}' on this node or a parent, or \
+                         '# hydrust: convert[{mode}]' for the file, to pass {value}"
+                    )
+                }
+            });
         }
         // A nested `_target_` mapping is underlined on its `_target_` line, which names what
         // it builds, rather than over every line of it.
