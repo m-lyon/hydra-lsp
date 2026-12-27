@@ -50,7 +50,7 @@ pub(super) fn unsupported_resolvers(
         .path(db)
         .map(SystemPath::to_path_buf)
         .unwrap_or_default();
-    let mut alone = Composition::of_document(doc, path, tree);
+    let mut alone = Composition::of_document(ConfigDocument::Open(doc), path, tree);
     if let Some(mapping) = alone.root.mapping_mut() {
         // Hydra takes this key out of the config of the job.
         mapping.remove(HYDRA_KEY);

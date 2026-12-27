@@ -91,6 +91,12 @@ impl HydraLspBackend {
             .with_session("did_change_watched_files", |s| {
                 let mut synced = 0usize;
                 let mut db = s.db.lock();
+                if tracked_paths
+                    .iter()
+                    .any(|(path, typ)| *typ != FileChangeType::CHANGED && !is_yaml_path(path))
+                {
+                    db.reload_python_files();
+                }
                 // The reported path is synced as is. ty canonicalizes
                 // site-packages roots, so a `.pth` change reported through a
                 // symlink (e.g. a symlinked `.venv`) does not invalidate the

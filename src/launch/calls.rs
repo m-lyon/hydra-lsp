@@ -13,9 +13,11 @@ use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::main_decorator::{ConfigPathArgument, config_root, is_hydra_main, read_decorator};
+use super::main_decorator::{
+    CONFIG_NAME, ConfigPathArgument, config_root, is_hydra_main, read_decorator,
+};
 use super::python_files::{mentions, python_files};
-use super::python_names::{OVERRIDES, PythonNames, argument};
+use super::python_names::{Literal, OVERRIDES, PythonNames, argument, lsp_range, ranged_text};
 use super::scope::{Scope, function_name, is_within};
 use crate::config::{
     ConfigSearchPath, Context, EntryCode, EntryPoint, Override, SearchPathRoot, VersionBase,
@@ -25,7 +27,7 @@ use crate::python::environment::PythonConfig;
 use crate::python::extract::has_unpacking;
 use crate::python::reachable::parsed_file_for_config;
 use crate::rules::DiagnosticRule;
-use crate::yaml::inline_suppressions;
+use crate::yaml::{RangedText, inline_suppressions};
 
 /// A call in a Python file that states a launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,27 @@ pub(crate) struct PythonLaunch {
     pub(crate) context: Context,
     pub(crate) call: PythonCall,
     pub(crate) problem: Option<Problem>,
+}
+
+/// Where a call writes its primary config and its overrides.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LaunchTexts {
+    pub(crate) config_name: Option<RangedText>,
+    pub(crate) overrides: Vec<RangedText>,
+}
+
+/// Every launch of the Python files of the workspace, with its texts.
+pub(crate) fn launch_texts(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+) -> Vec<(File, PythonLaunch, LaunchTexts)> {
+    let files = python_files(db, python);
+    let found = files.iter().flat_map(|file| {
+        let (found, texts) = find_launches(db, python, *file);
+        let launches = found.launches.into_iter().zip(texts);
+        launches.map(|(launch, texts)| (*file, launch, texts))
+    });
+    found.collect()
 }
 
 /// The launches of every Python file of the workspace, by the file name of the primary
@@ -98,11 +121,20 @@ pub(crate) fn file_launches(
     python: PythonConfig,
     file: File,
 ) -> Arc<FileLaunches> {
+    Arc::new(find_launches(db, python, file).0)
+}
+
+/// The launches of `file`, and the texts of each one.
+fn find_launches(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
+) -> (FileLaunches, Vec<LaunchTexts>) {
     let Some(path) = file.path(db).as_system_path() else {
-        return Arc::default();
+        return Default::default();
     };
     if !mentions(db, file, "hydra") {
-        return Arc::default();
+        return Default::default();
     }
     let parsed = parsed_file_for_config(db, python, file);
     let mut finder = LaunchFinder {
@@ -114,9 +146,10 @@ pub(crate) fn file_launches(
         initialized: None,
         scopes: Vec::new(),
         found: FileLaunches::default(),
+        texts: Vec::new(),
     };
     finder.visit_body(parsed.suite());
-    Arc::new(finder.found)
+    (finder.found, finder.texts)
 }
 
 /// What an `initialize*` call gives to the `compose` calls after it.
@@ -181,6 +214,8 @@ struct LaunchFinder<'a> {
     initialized: Option<Initialized>,
     scopes: Vec<Scope<'a>>,
     found: FileLaunches,
+    /// The texts of each launch of `found`.
+    texts: Vec<LaunchTexts>,
 }
 
 impl<'a> LaunchFinder<'a> {
@@ -191,7 +226,9 @@ impl<'a> LaunchFinder<'a> {
         overrides: Result<Vec<Override>, Problem>,
         call: PythonCall,
         code: EntryCode,
+        texts: LaunchTexts,
     ) {
+        self.texts.push(texts);
         let (overrides, problem) = match overrides {
             Ok(overrides) => (overrides, None),
             Err(problem) => (Vec::new(), Some(problem)),
@@ -231,6 +268,17 @@ impl<'a> LaunchFinder<'a> {
             line: first as u32 + 1,
             is_main,
             ignored,
+        }
+    }
+
+    fn ranged_text(&self, literal: &ast::ExprStringLiteral) -> RangedText {
+        ranged_text(literal, |range| lsp_range(range, &self.lines, &self.text))
+    }
+
+    fn config_name(&self, call: &'a ast::ExprCall, position: usize) -> Option<RangedText> {
+        match self.names.literal(argument(call, CONFIG_NAME, position)?)? {
+            Literal::Text(literal) => Some(self.ranged_text(literal)),
+            Literal::None => None,
         }
     }
 
@@ -291,26 +339,49 @@ impl<'a> LaunchFinder<'a> {
         if let Some(initialized) = self.initialized.clone()
             && let Some(config_name) = config_name
         {
+            let texts = LaunchTexts {
+                config_name: self.config_name(call, 0),
+                overrides: self
+                    .override_literals(call)
+                    .iter()
+                    .flatten()
+                    .map(|literal| self.ranged_text(literal))
+                    .collect(),
+            };
             let overrides = self.overrides(call);
             let python_call = self.python_call(call.range(), false);
             let code = EntryCode::Compose(function);
-            self.push(initialized, config_name, overrides, python_call, code);
+            self.push(
+                initialized,
+                config_name,
+                overrides,
+                python_call,
+                code,
+                texts,
+            );
         }
     }
 
-    fn overrides(&self, call: &'a ast::ExprCall) -> Result<Vec<Override>, Problem> {
+    fn override_literals(
+        &self,
+        call: &'a ast::ExprCall,
+    ) -> Result<Vec<&'a ast::ExprStringLiteral>, Problem> {
         if has_unpacking(call) {
             return Err(Problem::Skipped(
                 "the call unpacks its arguments with `*` or `**`".to_string(),
             ));
         }
-        let texts = match argument(call, OVERRIDES, 1) {
-            None | Some(Expr::NoneLiteral(_)) => return Ok(Vec::new()),
-            Some(value) => self.names.strings(value).map_err(Problem::Skipped)?,
-        };
-        texts
+        match argument(call, OVERRIDES, 1) {
+            None | Some(Expr::NoneLiteral(_)) => Ok(Vec::new()),
+            Some(value) => self.names.strings(value).map_err(Problem::Skipped),
+        }
+    }
+
+    fn overrides(&self, call: &'a ast::ExprCall) -> Result<Vec<Override>, Problem> {
+        self.override_literals(call)?
             .into_iter()
-            .map(|text| {
+            .map(|literal| {
+                let text = literal.value.to_str();
                 let reason = match Override::parse(text) {
                     Ok(item) if !item.is_sweep() => return Ok(item),
                     Ok(_) => "it is a sweep, which `compose` does not accept",
@@ -336,10 +407,12 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
                     .map(|decorator| {
                         let name = function.name.as_str();
                         let main = read_decorator(&self.names, self.path, name, decorator);
-                        (main, decorator.range())
+                        let call = decorator.expression.as_call_expr();
+                        let config_name = call.and_then(|call| self.config_name(call, 1));
+                        (main, decorator.range(), config_name)
                     });
                 self.found.has_main |= main.is_some();
-                if let Some((main, range)) = main
+                if let Some((main, range, text)) = main
                     && main.unread.is_empty()
                     && let Some(config_name) = &main.config_name
                 {
@@ -354,6 +427,10 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
                         Ok(Vec::new()),
                         python_call,
                         EntryCode::Main,
+                        LaunchTexts {
+                            config_name: text,
+                            overrides: Vec::new(),
+                        },
                     );
                 }
                 // The function can run after another `initialize*` call.

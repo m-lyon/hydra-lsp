@@ -1,0 +1,473 @@
+mod common;
+
+use tower_lsp::lsp_types::*;
+
+use crate::common::files::{LAUNCHER, PROJECT, write_venv};
+use crate::common::rename::{rename, shown, start, start_with, with_files, workspace};
+use crate::common::*;
+
+/// `(path, cursor, new name)`, and the changes.
+type Case<'a> = ((&'a str, &'a str, &'a str), &'a [&'a str]);
+
+async fn check(ctx: &mut TestContext, cases: &[Case<'_>]) {
+    for ((path, cursor, new_name), expected) in cases {
+        let found = rename(ctx, path, cursor, new_name).await;
+        assert_eq!(found.unwrap(), *expected, "{path} {cursor}");
+    }
+}
+
+async fn check_error(ctx: &mut TestContext, path: &str, cursor: &str, new_name: &str, text: &str) {
+    let error = rename(ctx, path, cursor, new_name).await.expect_err(cursor);
+    assert!(error.contains(text), "{cursor}: {error}");
+}
+
+const MODELS: &str = "\
+class Net:
+    def __init__(self, lr, size=1):
+        self.lr = lr
+        self.size = size
+
+    @classmethod
+    def create(cls, lr):
+        return cls(lr=lr)
+
+
+class Deep(Net):
+    @classmethod
+    def create(cls, lr):
+        return super().create(lr)
+
+
+def build(depth):
+    return depth
+";
+
+#[tokio::test]
+async fn a_target_changes_with_the_code() {
+    let mut ctx = workspace(
+        &[
+            ("my_app/__init__.py", "from .models import Net as Net, build\n\n__all__ = [\"Net\", \"build\"]\n"),
+            ("my_app/models.py", MODELS),
+            (
+                "my_app/use.py",
+                "from my_app import Net\nfrom my_app.models import Net as Alias, build\n\nnet: \"Net\" = Net(lr=1)\nother = Alias(1)\npath = \"my_app.models.Net\"\nconfig = {\"_target_\": \"my_app.Net\"}\n\ndef run(net, text: str):\n    net.create(1)\n    text.create(1)\n    net.build(2)\n",
+            ),
+            ("a.yaml", "net:\n  _target_: my_app.models.Net\n  lr: 1\n"),
+            (
+                "b.yaml",
+                "x:\n  _target_: \"my_app.Net.create\"\n  lr: 1\ny:\n  _target_: hydra.utils.get_class\n  path: my_app.Net\nz: my_app.Net\n",
+            ),
+            ("c.yaml", "_target_: my_app.models.Deep.create\nlr: 2\n"),
+            ("d.yaml", "_target_: my_app.use.Alias\nlr: 2\n"),
+            ("e.yaml", "_target_: my_app.build\ndepth: 2\n"),
+        ],
+        true,
+    )
+    .await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("a.yaml", "models.N|et", "Model"),
+                &[
+                    "a.yaml:2: _target_: my_app.models.Model",
+                    "b.yaml:2: _target_: \"my_app.Model.create\"",
+                    "b.yaml:6: path: my_app.Model",
+                    "b.yaml:7: z: my_app.Model (?)",
+                    "my_app/__init__.py:1: from .models import Model as Model, build",
+                    "my_app/__init__.py:3: __all__ = [\"Model\", \"build\"]",
+                    "my_app/models.py:1: class Model:",
+                    "my_app/models.py:11: class Deep(Model):",
+                    "my_app/use.py:1: from my_app import Model",
+                    "my_app/use.py:2: from my_app.models import Model as Alias, build",
+                    "my_app/use.py:4: net: \"Model\" = Model(lr=1)",
+                    "my_app/use.py:6: path = \"my_app.models.Model\" (?)",
+                    "my_app/use.py:7: config = {\"_target_\": \"my_app.Model\"}",
+                ],
+            ),
+            (
+                ("d.yaml", "Al|ias", "Other"),
+                &[
+                    "d.yaml:1: _target_: my_app.use.Other",
+                    "my_app/use.py:2: from my_app.models import Net as Other, build",
+                    "my_app/use.py:5: other = Other(1)",
+                ],
+            ),
+            (
+                ("c.yaml", "crea|te", "make"),
+                &[
+                    "b.yaml:2: _target_: \"my_app.Net.make\"",
+                    "c.yaml:1: _target_: my_app.models.Deep.make",
+                    "my_app/models.py:7: def make(cls, lr):",
+                    "my_app/models.py:13: def make(cls, lr):",
+                    "my_app/models.py:14: return super().make(lr)",
+                    "my_app/use.py:10: net.make(1) (?)",
+                ],
+            ),
+            (
+                ("e.yaml", "dep|th", "size"),
+                &[
+                    "e.yaml:2: size: 2",
+                    "my_app/models.py:17: def build(size):",
+                    "my_app/models.py:18: return size",
+                ],
+            ),
+        ],
+    )
+    .await;
+    // The import and `__all__` give the name to other modules.
+    let found = rename(&mut ctx, "b.yaml", "my_app.N|et.create", "Model").await;
+    assert_eq!(found.unwrap().len(), 13);
+    for (path, cursor, new_name, message) in [
+        (
+            "a.yaml",
+            "mod|els",
+            "nets",
+            "hydrust does not rename modules",
+        ),
+        (
+            "a.yaml",
+            "models.N|et",
+            "my-net",
+            "`my-net` is not a valid name in Python",
+        ),
+        (
+            "a.yaml",
+            "models.N|et",
+            "class",
+            "`class` is not a valid name in Python",
+        ),
+        (
+            "a.yaml",
+            "models.N|et",
+            "Deep",
+            "my_app/models.py:1 already uses the name `Deep`",
+        ),
+        (
+            "a.yaml",
+            "|lr",
+            "size",
+            "my_app/models.py:4 already uses the name `size`",
+        ),
+    ] {
+        check_error(&mut ctx, path, cursor, new_name, message).await;
+    }
+}
+
+#[tokio::test]
+async fn an_argument_changes_in_the_code_and_in_each_config_that_gives_it() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let mut ctx = workspace(
+        &[
+            ("launch.py", &launcher),
+            ("hydrust.toml", PROJECT),
+            ("my_app/__init__.py", ""),
+            ("my_app/models.py", MODELS),
+            (
+                "my_app/base.py",
+                "from my_app.models import Net\n\nclass Wide(Net):\n    def __init__(self, width, **kwargs):\n        super().__init__(**kwargs)\n\nWide(1, lr=2)\nNet(lr=2)\n",
+            ),
+            (
+                "conf/config.yaml",
+                "defaults:\n  - net: small\n  - _self_\nlr: 3\nname: ${net.lr}-${lr}\n",
+            ),
+            ("conf/net/small.yaml", "_target_: my_app.models.Net\nlr: 1\n"),
+            ("conf/net/wide.yaml", "_target_: my_app.base.Wide\nwidth: 1\nlr: 1\n"),
+            ("other.yaml", "a:\n  _target_: my_app.models.Net\n  lr: 5\nb:\n  lr: 6\n"),
+        ],
+        true,
+    )
+    .await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("conf/net/small.yaml", "|lr", "rate"),
+                &[
+                    "conf/config.yaml:5: name: ${net.rate}-${lr}",
+                    "conf/net/small.yaml:2: rate: 1",
+                    "conf/net/wide.yaml:3: rate: 1",
+                    "my_app/base.py:7: Wide(1, rate=2) (?)",
+                    "my_app/base.py:8: Net(rate=2)",
+                    "my_app/models.py:2: def __init__(self, rate, size=1):",
+                    "my_app/models.py:3: self.lr = rate",
+                    "my_app/models.py:8: return cls(rate=lr)",
+                    "other.yaml:3: rate: 5",
+                ],
+            ),
+            (("other.yaml", "|lr: 6", "rate"), &["other.yaml:5: rate: 6"]),
+        ],
+    )
+    .await;
+}
+
+const STORED: &str = "\
+from dataclasses import dataclass, field
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+
+@dataclass
+class Db:
+    port: int = 1
+
+
+@dataclass
+class MySQL(Db):
+    port: int = 3306
+
+
+@dataclass
+class Config:
+    defaults: list = field(default_factory=lambda: [{\"db\": \"mysql\"}])
+    db: Db = field(default_factory=Db)
+
+
+cs = ConfigStore.instance()
+cs.store(name=\"config\", node=Config)
+cs.store(group=\"db\", name=\"mysql\", node=MySQL(port=1))
+cs.store(\"plain\", {\"port\": 2}, group=\"db\")
+
+
+@hydra.main(version_base=None, config_path=\"conf\", config_name=\"config\")
+def main(cfg: Config):
+    print(cfg.db.port, cfg.db)
+    untyped(cfg)
+
+
+def untyped(cfg):
+    print(cfg.db.port, cfg[\"db\"][\"port\"], cfg.server.port, getattr(cfg.db, \"port\"))
+    print(f\"db.port={cfg}\", {\"port\": 1})
+    OmegaConf.update(cfg, \"db.port\", OmegaConf.create({\"db\": {\"port\": 1}}))
+";
+
+#[tokio::test]
+async fn the_names_of_a_stored_config_change() {
+    let mut ctx = workspace(
+        &[
+            ("app.py", STORED),
+            (
+                "test_app.py",
+                "import app\nfrom hydra import compose, initialize\n\ndef test():\n    with initialize(version_base=None, config_path=\"conf\"):\n        compose(\"config\", overrides=[\"db=plain\"])\n        compose(\"config\", overrides=[\"db.port=1\"])\n",
+            ),
+            ("conf/extra.yaml", "defaults:\n  - config\n  - _self_\nserver:\n  port: 80\nurl: ${db.port}\n"),
+        ],
+        true,
+    )
+    .await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("conf/extra.yaml", "db.po|rt", "number"),
+                &[
+                    "app.py:9: number: int = 1",
+                    "app.py:14: number: int = 3306",
+                    "app.py:25: cs.store(group=\"db\", name=\"mysql\", node=MySQL(number=1))",
+                    "app.py:26: cs.store(\"plain\", {\"number\": 2}, group=\"db\")",
+                    "app.py:31: print(cfg.db.number, cfg.db)",
+                    "app.py:36: print(cfg.db.number, cfg[\"db\"][\"number\"], cfg.server.port, getattr(cfg.db, \"number\")) (?)",
+                    "app.py:37: print(f\"db.number={cfg}\", {\"port\": 1}) (?)",
+                    "app.py:38: OmegaConf.update(cfg, \"db.number\", OmegaConf.create({\"db\": {\"number\": 1}})) (?)",
+                    "conf/extra.yaml:6: url: ${db.number}",
+                    "test_app.py:7: compose(\"config\", overrides=[\"db.number=1\"])",
+                ],
+            ),
+            (
+                ("conf/extra.yaml", "- con|fig", "main"),
+                &[
+                    "app.py:24: cs.store(name=\"main\", node=Config)",
+                    "app.py:29: @hydra.main(version_base=None, config_path=\"conf\", config_name=\"main\")",
+                    "conf/extra.yaml:2: - main",
+                    "test_app.py:6: compose(\"main\", overrides=[\"db=plain\"])",
+                    "test_app.py:7: compose(\"main\", overrides=[\"db.port=1\"])",
+                ],
+            ),
+            (
+                ("conf/extra.yaml", "d|b.port", "database"),
+                &[
+                    "app.py:19: defaults: list = field(default_factory=lambda: [{\"database\": \"mysql\"}])",
+                    "app.py:20: database: Db = field(default_factory=Db)",
+                    "app.py:25: cs.store(group=\"database\", name=\"mysql\", node=MySQL(port=1))",
+                    "app.py:26: cs.store(\"plain\", {\"port\": 2}, group=\"database\")",
+                    "app.py:31: print(cfg.database.port, cfg.database)",
+                    "app.py:36: print(cfg.database.port, cfg[\"database\"][\"port\"], cfg.server.port, getattr(cfg.database, \"port\")) (?)",
+                    "app.py:37: print(f\"database.port={cfg}\", {\"port\": 1}) (?)",
+                    "app.py:38: OmegaConf.update(cfg, \"database.port\", OmegaConf.create({\"database\": {\"port\": 1}})) (?)",
+                    "conf/extra.yaml:6: url: ${database.port}",
+                    "test_app.py:6: compose(\"config\", overrides=[\"database=plain\"])",
+                    "test_app.py:7: compose(\"config\", overrides=[\"database.port=1\"])",
+                ],
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_name_of_an_installed_package_stays() {
+    let mut ctx = with_files(&[
+        (
+            "my_app.py",
+            "from lib.nn import Linear\n\nclass Head(Linear): ...\n",
+        ),
+        ("a.yaml", "_target_: lib.nn.Linear\nbias: 1\n"),
+        ("b.yaml", "_target_: my_app.Head\nbias: 1\n"),
+        ("c.yaml", "_target_: my_app.Linear\n"),
+    ]);
+    let package = [
+        ("lib/__init__.py", ""),
+        (
+            "lib/nn.py",
+            "class Linear:\n    def __init__(self, bias): ...\n",
+        ),
+    ];
+    write_venv(ctx.workspace.path(), ".venv", &package);
+    start(&mut ctx, true).await;
+    for (path, cursor) in [
+        ("a.yaml", "Lin|ear"),
+        ("a.yaml", "bi|as"),
+        ("b.yaml", "bi|as"),
+        ("c.yaml", "Lin|ear"),
+    ] {
+        check_error(
+            &mut ctx,
+            path,
+            cursor,
+            "new",
+            "is not a file of the workspace",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_target_that_names_nothing_changes_in_the_configs() {
+    let files = [
+        ("my_app.py", "class Model: ...\n"),
+        ("a.yaml", "_target_: my_app.Net\n"),
+        (
+            "b.yaml",
+            "x:\n  _target_: my_app.Net\ny:\n  _target_: my_app.Net2\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let expected = [
+        "a.yaml:1: _target_: my_app.Model",
+        "b.yaml:2: _target_: my_app.Model",
+    ];
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    assert_eq!(found.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_python_file_with_unsaved_changes_stops_the_rename() {
+    let files = [
+        ("my_app.py", "class Net: ...\n"),
+        ("a.yaml", "_target_: my_app.Net\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    ctx.open_document("my_app.py", "class Net: ...\n\n").await;
+    check_error(
+        &mut ctx,
+        "a.yaml",
+        "N|et",
+        "Model",
+        "Save `my_app.py` first",
+    )
+    .await;
+
+    ctx.close_document("my_app.py").await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    let expected = [
+        "a.yaml:1: _target_: my_app.Model",
+        "my_app.py:1: class Model: ...",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_new_python_file_changes() {
+    let files = [
+        ("my_app.py", "class Net: ...\n"),
+        ("a.yaml", "_target_: my_app.Net\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    assert_eq!(found.unwrap().len(), 2);
+    ctx.write("use.py", "from my_app import Net\n");
+    ctx.notify_watched("use.py", FileChangeType::CREATED).await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    assert_eq!(found.unwrap()[2], "use.py:1: from my_app import Model");
+}
+
+#[tokio::test]
+async fn a_message_lists_what_the_user_has_to_check() {
+    let mut ctx = with_files(&[
+        (
+            "my_app.py",
+            "class Net:\n    def __init__(self, **kwargs): ...\n\nclass Head:\n    def __init__(self, lr): ...\n\ndef run(cfg):\n    print(cfg.net.lr)\n",
+        ),
+        (
+            "a.yaml",
+            "net:\n  _target_: my_app.Net\n  lr: 1\nurl: ${net.lr}\n",
+        ),
+    ]);
+    start_with(&mut ctx, true, false).await;
+    let found = rename(&mut ctx, "a.yaml", "|lr: 1", "rate").await;
+    assert_eq!(
+        found.unwrap(),
+        ["a.yaml:3: rate: 1", "a.yaml:4: url: ${net.rate}"]
+    );
+    let message = "The `**kwargs` of `my_app.Net` take `lr`. Check the code that reads them. \
+                   hydrust did not change `lr` at my_app.py:8, because it does not know what it names there.";
+    assert_eq!(shown(&mut ctx).await, [message]);
+}
+
+#[tokio::test]
+async fn a_dataclass_changes_with_its_base_class_and_its_interpolations() {
+    let mut ctx = workspace(
+        &[
+            ("my_app/__init__.py", ""),
+            (
+                "my_app/base.py",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Base:\n    lr: float = 0.1\n    name: str = \"a\"\n",
+            ),
+            (
+                "my_app/conf.py",
+                "from dataclasses import dataclass\nfrom hydra.core.config_store import ConfigStore\nimport my_app.base as base\n\n@dataclass\nclass Own(base.Base):\n    lr: float = 0.5\n    title: str = \"${name}-${.lr}\"\n\nConfigStore.instance().store(name=\"own\", node=Own)\n",
+            ),
+            (
+                "launch.py",
+                "import hydra\nimport my_app.conf\n\n@hydra.main(version_base=None, config_path=\"conf\", config_name=\"config\")\ndef main(cfg): ...\n",
+            ),
+            ("conf/config.yaml", "defaults:\n  - own\n  - _self_\nlr: 1\nname: b\n"),
+        ],
+        true,
+    )
+    .await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("conf/config.yaml", "|lr: 1", "rate"),
+                &[
+                    "conf/config.yaml:4: rate: 1",
+                    "my_app/base.py:5: rate: float = 0.1",
+                    "my_app/conf.py:7: rate: float = 0.5",
+                    "my_app/conf.py:8: title: str = \"${name}-${.rate}\"",
+                ],
+            ),
+            (
+                ("conf/config.yaml", "|name: b", "label"),
+                &[
+                    "conf/config.yaml:5: label: b",
+                    "my_app/base.py:6: label: str = \"a\"",
+                    "my_app/conf.py:8: title: str = \"${label}-${.lr}\"",
+                ],
+            ),
+        ],
+    )
+    .await;
+}

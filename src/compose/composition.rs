@@ -20,7 +20,7 @@ use crate::config::{
 };
 use crate::launch::ConfigStore;
 use crate::python::environment::PythonConfig;
-use crate::yaml::document::{Document, ParsedYaml};
+use crate::yaml::document::ParsedYaml;
 use crate::yaml::{ConfigNode, DEFAULTS_KEY, HYDRA_KEYWORDS, MAX_DEPTH, TARGET_KEY};
 
 /// Why a launch is not composed.
@@ -70,7 +70,11 @@ impl Composition {
     }
 
     /// The config `tree` of `doc`, the file `path`, with no other config.
-    pub(crate) fn of_document(doc: Document, path: SystemPathBuf, tree: &ConfigNode) -> Self {
+    pub(crate) fn of_document(
+        document: ConfigDocument,
+        path: SystemPathBuf,
+        tree: &ConfigNode,
+    ) -> Self {
         let mut root = ComposedNode::from_config(tree, ConfigId(0));
         if let Some(mapping) = root.mapping_mut() {
             mapping.remove(DEFAULTS_KEY);
@@ -79,7 +83,7 @@ impl Composition {
             root,
             configs: vec![ComposedConfig {
                 path,
-                document: ConfigDocument::Open(doc),
+                document,
                 stored: None,
                 config_path: String::new(),
                 package: String::new(),
@@ -572,6 +576,7 @@ mod tests {
         Fixture, app, composed, context, errors, json, loaded_paths, supplier, unknown,
     };
     use crate::config::add_editor_document;
+    use crate::yaml::document::Document;
     use crate::yaml::test_support::range;
 
     #[test]

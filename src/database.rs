@@ -1,10 +1,14 @@
-use std::sync::LazyLock;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files};
 use ruff_db::system::{OsSystem, System, SystemPath};
 use ruff_db::vendored::VendoredFileSystem;
+use salsa::Database as _;
+use ty_project::{Db as _, Project, ProjectMetadata, UvEnvironments};
 use ty_python_core::ProgramFile;
+use ty_python_core::program::UseDefaultStrategy;
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::{AnalysisSettings, PythonVersionWithSource, default_lint_registry};
@@ -30,6 +34,9 @@ pub struct HydraDatabase {
     system: OsSystem,
     vendored: VendoredFileSystem,
     python_config: Option<PythonConfig>,
+    /// The Python files that a rename searches. The first rename creates it.
+    project: Arc<OnceLock<Project>>,
+    uv: UvEnvironments,
 }
 
 impl HydraDatabase {
@@ -41,6 +48,8 @@ impl HydraDatabase {
             system: OsSystem::new(cwd),
             vendored: vendored_typeshed(),
             python_config: None,
+            project: Arc::default(),
+            uv: UvEnvironments::default(),
         };
         // Before any query, so a query that finds no open document depends on it.
         create_editor_documents(&db);
@@ -51,6 +60,35 @@ impl HydraDatabase {
     /// this field, so set it once, before the first of those queries.
     pub fn set_python_config(&mut self, config: PythonConfig) {
         self.python_config = Some(config);
+    }
+
+    /// Search the workspace for Python files, unless the database has them. The threads of the
+    /// search replace the payload of a cancellation with their own, so give it again.
+    pub(crate) fn index_python_files(&self) {
+        let search = AssertUnwindSafe(|| drop(self.project().files(self)));
+        if let Err(payload) = std::panic::catch_unwind(search) {
+            self.unwind_if_revision_cancelled();
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    /// Search the workspace again for Python files, before the next rename.
+    pub(crate) fn reload_python_files(&mut self) {
+        if let Some(project) = self.project.get().copied() {
+            project.set_included_paths(self, Vec::new());
+        }
+    }
+
+    fn create_project(&self) -> Project {
+        let config = self.python_config.expect(NO_PYTHON_CONFIG);
+        let root = config.workspace_root(self).clone();
+        let metadata = ProjectMetadata::new("workspace", root);
+        let options = metadata.to_merged_options();
+        let Ok((program, _)) =
+            options.to_program_settings(&self.system, &self.vendored, &UseDefaultStrategy);
+        let Ok((settings, _)) = options.to_settings(self, &UseDefaultStrategy);
+        drop(options);
+        Project::builder(Box::new(metadata), Box::new(settings), program, Vec::new()).new(self)
     }
 }
 
@@ -150,6 +188,21 @@ impl ruff_db::Db for HydraDatabase {
 impl ty_module_resolver::Db for HydraDatabase {}
 
 impl_semantic_db!(HydraDatabase);
+
+#[salsa::db]
+impl ty_project::Db for HydraDatabase {
+    fn project(&self) -> Project {
+        *self.project.get_or_init(|| self.create_project())
+    }
+
+    fn uv_environments(&self) -> &UvEnvironments {
+        &self.uv
+    }
+
+    fn dyn_clone(&self) -> Box<dyn ty_project::Db> {
+        Box::new(self.clone())
+    }
+}
 
 #[salsa::db]
 impl salsa::Database for HydraDatabase {}

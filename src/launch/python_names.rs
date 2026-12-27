@@ -5,25 +5,29 @@ use std::collections::HashMap;
 use ruff_python_ast as ast;
 use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{Expr, Stmt, visitor};
+use ruff_source_file::{LineIndex, PositionEncoding};
+use ruff_text_size::TextRange;
+use tower_lsp::lsp_types::{Position, Range};
 
 use crate::config::VersionBase;
+use crate::yaml::RangedText;
 
 const HYDRA_MODULE: &str = "hydra";
 const VERSION_BASE: &str = "version_base";
 pub(super) const OVERRIDES: &str = "overrides";
 
 /// A string literal or `None`, written in place or through a constant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Literal<'a> {
     None,
-    Text(&'a str),
+    Text(&'a ast::ExprStringLiteral),
 }
 
 impl<'a> Literal<'a> {
     fn of(expr: &'a Expr) -> Option<Self> {
         match expr {
             Expr::NoneLiteral(_) => Some(Self::None),
-            Expr::StringLiteral(literal) => Some(Self::Text(literal.value.to_str())),
+            Expr::StringLiteral(literal) => Some(Self::Text(literal)),
             _ => None,
         }
     }
@@ -31,8 +35,35 @@ impl<'a> Literal<'a> {
     pub(super) fn text(self) -> Option<&'a str> {
         match self {
             Self::None => None,
-            Self::Text(text) => Some(text),
+            Self::Text(literal) => Some(literal.value.to_str()),
         }
+    }
+}
+
+pub(crate) fn lsp_range(range: TextRange, lines: &LineIndex, text: &str) -> Range {
+    let position = |offset| {
+        let place = lines.source_location(offset, text, PositionEncoding::Utf16);
+        Position::new(
+            place.line.to_zero_indexed() as u32,
+            place.character_offset.to_zero_indexed() as u32,
+        )
+    };
+    Range::new(position(range.start()), position(range.end()))
+}
+
+/// The text of `literal`, at its range with no quotes. A literal in several parts keeps its whole
+/// range.
+pub(super) fn ranged_text(
+    literal: &ast::ExprStringLiteral,
+    range: impl Fn(TextRange) -> Range,
+) -> RangedText {
+    let place = match literal.value.as_slice() {
+        [part] => part.content_range(),
+        _ => literal.range,
+    };
+    RangedText {
+        text: literal.value.to_str().to_string(),
+        range: range(place),
     }
 }
 
@@ -149,7 +180,10 @@ impl<'a> PythonNames<'a> {
 
     /// The strings of `value`, a list or a tuple of strings, or a name that the module binds
     /// once to one. `Err` says why it cannot be read.
-    pub(super) fn strings(&self, value: &'a Expr) -> Result<Vec<&'a str>, String> {
+    pub(super) fn strings(
+        &self,
+        value: &'a Expr,
+    ) -> Result<Vec<&'a ast::ExprStringLiteral>, String> {
         let items = match value {
             Expr::Name(name) => self.sequence(name.id.as_str())?,
             _ => sequence_items(value).ok_or("they are not a list of plain strings")?,
@@ -158,13 +192,14 @@ impl<'a> PythonNames<'a> {
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                self.literal(item).and_then(Literal::text).ok_or_else(|| {
-                    let reason = match item {
-                        Expr::Name(name) => self.unknown_name(name.id.as_str()),
-                        _ => None,
-                    };
-                    reason.unwrap_or_else(|| format!("item {} is not a plain string", index + 1))
-                })
+                if let Some(Literal::Text(literal)) = self.literal(item) {
+                    return Ok(literal);
+                }
+                let reason = match item {
+                    Expr::Name(name) => self.unknown_name(name.id.as_str()),
+                    _ => None,
+                };
+                Err(reason.unwrap_or_else(|| format!("item {} is not a plain string", index + 1)))
             })
             .collect()
     }

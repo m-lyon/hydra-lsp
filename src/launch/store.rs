@@ -217,14 +217,30 @@ impl ConfigStore {
                 .is_some_and(|workspace| workspace.can_have_group(group))
     }
 
-    /// A config that an imported call stores in `group` or below it.
-    pub(crate) fn config_below(&self, group: &str) -> Option<&Arc<StoredConfig>> {
-        let prefix = format!("{group}/");
-        let mut configs = self.configs.iter();
-        configs.find_map(|(path, candidates)| {
-            let found = candidates.iter().find(|found| found.is_imported)?;
-            path.starts_with(&prefix).then_some(&found.config)
-        })
+    /// Every call that hydrust knows, with its group if hydrust can read it.
+    pub(crate) fn calls(&self) -> Vec<(&StoreCall, Option<&str>)> {
+        let read = self.configs.values().flatten().map(|candidate| {
+            let config = &candidate.config;
+            (&config.call, Some(parent_group(&config.config_path)))
+        });
+        let unread = self.unread.iter();
+        let unread = unread.map(|unread| (&unread.call, unread.group.as_deref()));
+        let mut calls: Vec<_> = read.chain(unread).collect();
+        calls.extend(self.workspace.iter().flat_map(|store| store.calls()));
+        calls
+    }
+
+    /// The calls with a group or a name that hydrust cannot read, which can be `path` or, with
+    /// `is_group`, a part of the group `path`.
+    pub(crate) fn unread_calls(&self, path: &str, is_group: bool) -> Vec<&StoreCall> {
+        let unread = self.unread.iter().filter(|call| match is_group {
+            true => call.group.is_none(),
+            false => call.can_store(path),
+        });
+        let mut calls: Vec<_> = unread.map(|unread| &unread.call).collect();
+        let workspace = self.workspace.iter();
+        calls.extend(workspace.flat_map(|store| store.unread_calls(path, is_group)));
+        calls
     }
 
     /// The names of the configs of `group`.

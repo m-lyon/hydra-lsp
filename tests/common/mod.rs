@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod files;
+pub mod rename;
 
 use std::fmt::Debug;
 use std::fs;

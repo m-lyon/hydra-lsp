@@ -1,3 +1,7 @@
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::{Error, ErrorCode, Result};
 use tower_lsp::lsp_types::{
     MessageType, Position, PrepareRenameResponse, RenameParams, TextDocumentPositionParams,
@@ -9,7 +13,7 @@ use crate::backend::HydraLspBackend;
 use crate::backend::session::open_set;
 use crate::config::OpenSet;
 use crate::database::HydraDatabase;
-use crate::ide::rename::{ClientEdits, RenameError, prepare_rename_at, rename_at};
+use crate::ide::rename::{ClientEdits, OpenFiles, RenameError, prepare_rename_at, rename_at};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 
@@ -18,8 +22,14 @@ impl HydraLspBackend {
         &self,
         params: TextDocumentPositionParams,
     ) -> Result<Option<PrepareRenameResponse>> {
-        self.rename_job(&params, "prepare_rename", prepare_rename_at)
-            .await
+        let job = |db: &HydraDatabase, python, configs: &OpenSet, doc, position, client| {
+            let open = OpenFiles {
+                configs,
+                unsaved: &BTreeSet::new(),
+            };
+            prepare_rename_at(db, python, open, doc, position, client)
+        };
+        self.rename_job(&params, "prepare_rename", job).await
     }
 
     pub(super) async fn rename_response(
@@ -31,7 +41,13 @@ impl HydraLspBackend {
             new_name,
             ..
         } = params;
-        let job = move |db: &HydraDatabase, python, open: &OpenSet, doc, position, client| {
+        let others = self.other_files.read().clone();
+        let job = move |db: &HydraDatabase, python, configs: &OpenSet, doc, position, client| {
+            let unsaved = unsaved_files(&others);
+            let open = OpenFiles {
+                configs,
+                unsaved: &unsaved,
+            };
             rename_at(db, python, open, doc, position, &new_name, client)
         };
         let Some(rename) = self.rename_job(&cursor, "rename", job).await? else {
@@ -80,6 +96,19 @@ impl HydraLspBackend {
             None => Ok(None),
         }
     }
+}
+
+/// The files of `texts`, the open files, whose text is not on disk.
+fn unsaved_files(texts: &HashMap<PathBuf, String>) -> BTreeSet<SystemPathBuf> {
+    let without_mark = |text: &str| text.trim_start_matches('\u{feff}').to_string();
+    texts
+        .iter()
+        .filter(|(path, text)| {
+            let saved = std::fs::read_to_string(path);
+            !saved.is_ok_and(|saved| without_mark(&saved) == without_mark(text))
+        })
+        .filter_map(|(path, _)| SystemPathBuf::from_path_buf(path.clone()).ok())
+        .collect()
 }
 
 /// LSP `RequestFailed`: the client shows the message to the user.

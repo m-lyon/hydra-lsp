@@ -1,30 +1,38 @@
-//! Rename of the keys, the groups and the options of a Hydra config, in every file that names them.
+//! Rename of the names in a Hydra config, in every file that has them.
 
+mod conflicts;
+mod graph;
 mod mentions;
+mod python;
 mod scopes;
+mod uses;
 mod written;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_python_stdlib::identifiers::is_identifier;
 use tower_lsp::lsp_types::{
-    DocumentChangeOperation, DocumentChanges, OneOf, OptionalVersionedTextDocumentIdentifier,
-    Position, PrepareRenameResponse, Range, RenameFile, ResourceOp, TextDocumentEdit, TextEdit,
-    Url, WorkspaceEdit,
+    AnnotatedTextEdit, ChangeAnnotation, DocumentChangeOperation, DocumentChanges, OneOf,
+    OptionalVersionedTextDocumentIdentifier, Position, PrepareRenameResponse, Range, RenameFile,
+    ResourceOp, TextDocumentEdit, TextEdit, Url, WorkspaceEdit,
 };
 
-use self::mentions::{Mentions, Name};
-use self::scopes::{document_scope, loads, visit_scopes};
-use self::written::Site;
+use self::conflicts::conflict;
+use self::graph::{Connected, connected};
+use self::mentions::{EVERY_APP, Mentions, Name};
+use self::python::{PythonPlaces, is_own};
+use self::scopes::{config_files, declared_launches, document_scope, loads, visit_scopes};
+use self::uses::{Changed, uses};
+use self::written::{Site, text_in};
 use crate::config::{ConfigDocument, HYDRA_KEY, OpenDocuments, OpenSet, YML_EXTENSION};
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::python::environment::{PythonConfig, site_packages};
+use crate::python::environment::PythonConfig;
+use crate::python::names::Symbol;
 use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
-use crate::yaml::{
-    ConfigScalar, DEFAULTS_KEY, HYDRA_KEYWORDS, Scalar, contains, utf16_col_to_byte_offset,
-};
+use crate::yaml::{ConfigScalar, DEFAULTS_KEY, HYDRA_KEYWORDS, Scalar, contains};
 
 /// The names that Hydra reads in a config, a package or a defaults list.
 const HYDRA_NAMES: [&str; 7] = [
@@ -36,6 +44,11 @@ const HYDRA_NAMES: [&str; 7] = [
     "_here_",
     "_name_",
 ];
+
+/// The label of the changes that the user has to confirm.
+const UNCERTAIN: &str = "hydrust-uncertain";
+/// A message lists at most this many places.
+const MAX_SHOWN: usize = 10;
 
 /// Why hydrust does not rename a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +66,16 @@ pub(crate) struct ClientEdits {
     /// It takes the version of a document with its changes.
     pub(crate) document_changes: bool,
     pub(crate) rename_files: bool,
+    /// It asks the user to confirm some of the changes.
+    pub(crate) annotations: bool,
+}
+
+/// The files that are open in the editor.
+#[derive(Clone, Copy)]
+pub(crate) struct OpenFiles<'a> {
+    pub(crate) configs: &'a OpenSet,
+    /// The other files with changes that are not on disk.
+    pub(crate) unsaved: &'a BTreeSet<SystemPathBuf>,
 }
 
 #[derive(Debug)]
@@ -68,8 +91,12 @@ struct Occurrences {
     name: String,
     names: HashSet<Name>,
     sites: BTreeSet<Place>,
+    /// The places that can have the name.
+    uncertain: BTreeSet<Place>,
     calls: BTreeSet<String>,
     dependents: BTreeSet<String>,
+    /// The `_target_` values whose calls take the name with their `**kwargs`.
+    variadic: BTreeSet<String>,
     is_complete: bool,
 }
 
@@ -80,11 +107,32 @@ enum Place {
     Directory(SystemPathBuf),
 }
 
+impl Place {
+    fn of(site: &Site) -> Option<Self> {
+        match site {
+            Site::Text {
+                path,
+                line,
+                start,
+                end,
+            } => Some(Self::Text(path.clone(), (*line, *start, *end))),
+            Site::File(path) => Some(Self::File(path.clone())),
+            Site::Directory(path) => Some(Self::Directory(path.clone())),
+            _ => None,
+        }
+    }
+
+    fn path(&self) -> &SystemPath {
+        let (Self::Text(path, _) | Self::File(path) | Self::Directory(path)) = self;
+        path
+    }
+}
+
 /// The range of the name at `position`. `Ok(None)` if there is no name.
 pub(crate) fn prepare_rename_at(
     db: &HydraDatabase,
     python: PythonConfig,
-    open: &OpenSet,
+    open: OpenFiles<'_>,
     doc: Document,
     position: Position,
     client: ClientEdits,
@@ -103,7 +151,7 @@ pub(crate) fn prepare_rename_at(
 pub(crate) fn rename_at(
     db: &HydraDatabase,
     python: PythonConfig,
-    open: &OpenSet,
+    open: OpenFiles<'_>,
     doc: Document,
     position: Position,
     new_name: &str,
@@ -119,14 +167,48 @@ pub(crate) fn rename_at(
     }
     check_files(db, python, &found, client)?;
     check_name(new_name, &found.names)?;
-    let edit = workspace_edit(db, open, &found, new_name, client)?;
+    for place in found.sites.iter().chain(&found.uncertain) {
+        if open.unsaved.contains(place.path()) {
+            let path = shown_path(db, python, place.path());
+            return error(format!("Save `{path}` first"));
+        }
+    }
+    let edit = workspace_edit(db, open.configs, &found, new_name, client)?;
     let mut note = Vec::new();
+    let list = |places: &BTreeSet<String>| {
+        let mut shown: Vec<&str> = places.iter().map(String::as_str).collect();
+        shown.truncate(MAX_SHOWN);
+        let more = places.len() - shown.len();
+        let more = (more > 0).then(|| format!(" and {more} more places"));
+        shown.join(", ") + &more.unwrap_or_default()
+    };
     if !found.calls.is_empty() {
-        let calls: Vec<&str> = found.calls.iter().map(String::as_str).collect();
         note.push(format!(
-            "hydrust does not change Python code. Change `{}` to `{new_name}` in the Hydra calls at {}.",
+            "hydrust cannot read the `ConfigStore` calls at {}. Check if they use `{}`.",
+            list(&found.calls),
+            found.name
+        ));
+    }
+    if !found.variadic.is_empty() {
+        let targets = found.variadic.iter().map(|target| format!("`{target}`"));
+        note.push(format!(
+            "The `**kwargs` of {} take `{}`. Check the code that reads them.",
+            list(&targets.collect()),
+            found.name
+        ));
+    }
+    if !found.uncertain.is_empty() && !(client.annotations && client.document_changes) {
+        let places = found.uncertain.iter().map(|place| {
+            let path = shown_path(db, python, place.path());
+            match place {
+                Place::Text(_, (line, ..)) => format!("{path}:{}", line + 1),
+                Place::File(_) | Place::Directory(_) => path,
+            }
+        });
+        note.push(format!(
+            "hydrust did not change `{}` at {}, because it does not know what it names there.",
             found.name,
-            calls.join(", ")
+            list(&places.collect())
         ));
     }
     if !found.dependents.is_empty() {
@@ -154,7 +236,7 @@ fn error<T>(message: impl Into<String>) -> Result<T, RenameError> {
 fn occurrences(
     db: &HydraDatabase,
     python: PythonConfig,
-    open: &OpenSet,
+    open: OpenFiles<'_>,
     doc: Document,
     position: Position,
     new_name: Option<&str>,
@@ -167,78 +249,100 @@ fn occurrences(
         || content.defaults.is_some()
         || content.package.is_some()
         || !content.context_directives.runs.is_empty();
-    let Some(document) = document_scope(db, python, doc) else {
+    let own = ConfigDocument::Open(doc);
+    let Some(document) = document_scope(db, python, path, own, EVERY_APP - 1) else {
         return Ok(None);
     };
     let mut in_document = Mentions::new(db, python, None, None);
     in_document.add_scope(&document);
+    in_document.targets(path, own);
     let at_cursor = in_document.found.into_iter().find_map(|mention| {
         let range = text_range(&mention.site)?;
-        contains(range, position).then_some((mention.site, range))
+        contains(range, position).then_some((mention.site, range, mention.app == EVERY_APP))
     });
-    let Some((cursor, range)) = at_cursor else {
+    let Some((cursor, range, is_target)) = at_cursor else {
         let defaults = content.defaults.as_ref();
         if defaults.is_some_and(|defaults| contains(defaults.key_range, position)) {
             return error("Hydra defines `defaults`");
-        }
-        if is_hydra && content.target_at_position(position).is_some() {
-            return error("`_target_` names Python code, and hydrust does not change Python code");
         }
         return Ok(None);
     };
     let Some(name) = text_in(doc.text(db), range) else {
         return Ok(None);
     };
-    if is_hydra && is_hydra_name(name) {
+    if is_hydra && !is_target && is_hydra_name(name) {
         return error(format!("Hydra defines `{name}`"));
     }
 
     let mut mentions = Mentions::new(db, python, Some(name), new_name);
-    let mut is_loaded = false;
-    let mut waits = false;
-    let visited = visit_scopes(db, python, open, doc, name, &mut |scope| {
-        is_loaded |= loads(scope, path);
-        waits |= scope.composition.waits_for_packages();
-        mentions.add_scope(scope);
-    });
-    if waits && python.is_searching_packages(db) {
-        return error("hydrust still searches the installed packages. Try again soon");
-    }
-    if !is_loaded {
-        if !is_hydra {
+    let files = config_files(db, python, open.configs);
+    let mut is_complete = true;
+    if is_target {
+        for (path, document) in &files {
+            if document.text(db).contains(name) {
+                mentions.targets(path, *document);
+            }
+        }
+        for (_, texts) in declared_launches(db, python, open.configs, &files) {
+            for text in &texts {
+                mentions.override_targets(text);
+            }
+        }
+    } else {
+        let mut loaded = HashSet::new();
+        let mut is_loaded = false;
+        let mut waits = false;
+        let visited = visit_scopes(db, python, open.configs, doc, name, &mut |scope| {
+            is_loaded |= loads(scope, path);
+            waits |= scope.composition.waits_for_packages();
+            loaded.extend(scope.composition.configs.iter().map(|it| it.path.clone()));
+            mentions.add_scope(scope);
+        });
+        is_complete = visited.is_continue();
+        if waits && python.is_searching_packages(db) {
+            return error("hydrust still searches the installed packages. Try again soon");
+        }
+        if !is_loaded && !is_hydra {
             return Ok(None);
         }
-        mentions.add_scope(&document);
+        // Python code can join the keys of a file that no launch loads.
+        let others = files.iter().filter(|(own, document)| {
+            !loaded.contains(own)
+                && document.text(db).contains(name)
+                && (own.as_path() != path || !is_loaded)
+        });
+        for (index, (path, document)) in others.enumerate() {
+            let app = EVERY_APP - 1 - index;
+            if let Some(scope) = document_scope(db, python, path, *document, app) {
+                mentions.add_scope(&scope);
+            }
+        }
     }
 
+    let mut python_places = PythonPlaces::new(db, python, name);
+    while find_python_places(
+        &mut mentions,
+        &mut python_places,
+        &cursor,
+        new_name.is_some(),
+    ) {}
+    let connected = connected(&mentions.found, &cursor);
+
+    let names: HashSet<Name> = connected.names.iter().copied().cloned().collect();
     let mut found = Occurrences {
         range,
         name: name.to_string(),
-        names: HashSet::new(),
+        names,
         sites: BTreeSet::new(),
+        uncertain: BTreeSet::new(),
         calls: BTreeSet::new(),
         dependents: BTreeSet::new(),
-        is_complete: visited.is_continue(),
+        variadic: BTreeSet::new(),
+        is_complete,
     };
     let mut blocked = BTreeSet::new();
-    for (name, site) in connected(&mentions, &cursor) {
-        found.names.extend(name.cloned());
+    for site in &connected.sites {
         match site {
-            Site::Text {
-                path,
-                line,
-                start,
-                end,
-            } => {
-                let place = (*line, *start, *end);
-                found.sites.insert(Place::Text(path.clone(), place));
-            }
-            Site::Directory(path) => {
-                found.sites.insert(Place::Directory(path.clone()));
-            }
-            Site::File(path) => {
-                found.sites.insert(Place::File(path.clone()));
-            }
             Site::Blocked(reason) => {
                 blocked.insert(reason.clone());
             }
@@ -248,15 +352,35 @@ fn occurrences(
             Site::Dependent(place) => {
                 found.dependents.insert(place.clone());
             }
-            Site::Link(..) => {}
+            Site::Variadic(target) => {
+                found.variadic.insert(target.clone());
+            }
+            _ => found.sites.extend(Place::of(site)),
         }
     }
+    let uncertain = connected.uncertain_sites.iter();
+    found.uncertain = uncertain.filter_map(|site| Place::of(site)).collect();
     if let Some(reason) = blocked.first() {
         return error(format!("Cannot rename `{name}`. {reason}"));
     }
     if found.names.is_empty() {
         return error(format!("hydrust does not know what `{name}` names here"));
     }
+    if let Some(new_name) = new_name {
+        let changed = changed_names(&mentions, &connected, &python_places);
+        let place = |symbol: &Symbol| Place::of(&python_places.site(symbol.file, symbol.range));
+        let uses = uses(db, python, name, &changed);
+        found.sites.extend(uses.certain.iter().filter_map(place));
+        found
+            .uncertain
+            .extend(uses.uncertain.iter().filter_map(place));
+        if let Some(taken) = conflict(db, python, &changed.places, name, new_name) {
+            return error(format!(
+                "Cannot rename `{name}`. The code at {taken} already uses the name `{new_name}`"
+            ));
+        }
+    }
+    found.uncertain = &found.uncertain - &found.sites;
     for place in &found.sites {
         if let Place::Directory(directory) = place
             && let Some(root) = mentions
@@ -274,44 +398,57 @@ fn occurrences(
     Ok(Some(found))
 }
 
-/// The mentions that change together with the text at `start`: a place joins the names that it
-/// has in all launches, and a name joins its places.
-fn connected<'a>(mentions: &'a Mentions<'_>, start: &'a Site) -> Vec<(Option<&'a Name>, &'a Site)> {
-    let mut by_name: HashMap<(usize, &Name), Vec<usize>> = HashMap::new();
-    let mut by_site: HashMap<&Site, Vec<usize>> = HashMap::new();
-    for (index, mention) in mentions.found.iter().enumerate() {
-        by_site.entry(&mention.site).or_default().push(index);
-        if let Some(name) = &mention.name {
-            by_name.entry((mention.app, name)).or_default().push(index);
+/// Add the places of the Python names that change with `cursor`. Returns whether there is a new
+/// name.
+fn find_python_places(
+    mentions: &mut Mentions<'_>,
+    places: &mut PythonPlaces<'_>,
+    cursor: &Site,
+    is_search: bool,
+) -> bool {
+    let connected = connected(&mentions.found, cursor);
+    let names = connected.names.iter().chain(&connected.uncertain_names);
+    let symbols: Vec<Symbol> = names
+        .filter_map(|name| match name {
+            Name::Python(symbol) => Some(*symbol),
+            _ => None,
+        })
+        .collect();
+    let mut is_new = false;
+    for symbol in symbols {
+        is_new |= places.expand(mentions, symbol, is_search);
+    }
+    is_new
+}
+
+fn changed_names(
+    mentions: &Mentions<'_>,
+    connected: &Connected<'_>,
+    python: &PythonPlaces<'_>,
+) -> Changed {
+    let mut changed = Changed::default();
+    for name in &connected.names {
+        match name {
+            Name::Key(path) => drop(changed.keys.insert(path.clone())),
+            Name::Group(path) => drop(changed.groups.insert(path.clone())),
+            Name::Option(path) => drop(changed.options.insert(path.clone())),
+            Name::Unresolved(path) => drop(changed.unresolved.insert(path.clone())),
+            Name::Python(_) => {}
         }
     }
-    let mut seen_sites: HashSet<&Site> = HashSet::from([start]);
-    let mut seen_names: HashSet<(usize, &Name)> = HashSet::new();
-    let mut pending = vec![start];
-    let mut found = vec![(None, start)];
-    while let Some(site) = pending.pop() {
-        for index in by_site.get(site).into_iter().flatten() {
-            let mention = &mentions.found[*index];
-            let Some(name) = &mention.name else {
-                continue;
-            };
-            let name = (mention.app, name);
-            if !seen_names.insert(name) {
-                continue;
-            }
-            for index in &by_name[&name] {
-                let site = &mentions.found[*index].site;
-                found.push((Some(name.1), site));
-                // The same reason, call and entry can be about other names.
-                let is_place =
-                    !matches!(site, Site::Blocked(_) | Site::Call(_) | Site::Dependent(_));
-                if seen_sites.insert(site) && is_place {
-                    pending.push(site);
-                }
-            }
+    let places = connected.sites.iter();
+    changed.places = places
+        .filter_map(|site| python.places.get(*site).copied())
+        .collect();
+    for mention in &mentions.found {
+        if let Some(Name::Key(path)) = &mention.name
+            && let [.., parent, _] = path.as_slice()
+            && !changed.keys.contains(path)
+        {
+            changed.other_parents.insert(parent.clone());
         }
     }
-    found
+    changed
 }
 
 fn text_range(site: &Site) -> Option<Range> {
@@ -326,12 +463,6 @@ fn text_range(site: &Site) -> Option<Range> {
     }
 }
 
-fn text_in(text: &str, range: Range) -> Option<&str> {
-    let line = text.lines().nth(range.start.line as usize)?;
-    let byte = |column: u32| utf16_col_to_byte_offset(line, column as usize);
-    line.get(byte(range.start.character)..byte(range.end.character))
-}
-
 fn is_hydra_name(name: &str) -> bool {
     HYDRA_KEYWORDS.contains(&name) || HYDRA_NAMES.contains(&name)
 }
@@ -343,12 +474,9 @@ fn check_files(
     found: &Occurrences,
     client: ClientEdits,
 ) -> Result<(), RenameError> {
-    let workspace = python.workspace_root(db);
-    let packages = site_packages(db, python);
     for place in &found.sites {
-        let (Place::Text(path, _) | Place::File(path) | Place::Directory(path)) = place;
-        let is_installed = packages.iter().any(|root| path.starts_with(root));
-        if !path.starts_with(workspace) || is_installed {
+        let path = place.path();
+        if !is_own(db, python, path) {
             return error(format!(
                 "Cannot rename `{}`. `{path}` is not a file of the workspace",
                 found.name
@@ -366,6 +494,13 @@ fn check_files(
 
 /// Check that the files can write `new_name` for each of `names`.
 fn check_name(new_name: &str, names: &HashSet<Name>) -> Result<(), RenameError> {
+    let is_python = |name: &Name| matches!(name, Name::Python(_) | Name::Unresolved(_));
+    if names.iter().any(is_python) && !is_identifier(new_name) {
+        return error(format!("`{new_name}` is not a valid name in Python"));
+    }
+    if names.iter().all(is_python) {
+        return Ok(());
+    }
     if is_hydra_name(new_name) {
         return error(format!("Hydra defines `{new_name}`"));
     }
@@ -394,6 +529,9 @@ fn check_name(new_name: &str, names: &HashSet<Name>) -> Result<(), RenameError> 
     Ok(())
 }
 
+/// The version of an open document, and each change of the file with whether it is certain.
+type FileEdits = (Url, Option<i32>, Vec<(TextEdit, bool)>);
+
 fn workspace_edit(
     db: &HydraDatabase,
     open: &OpenSet,
@@ -401,19 +539,22 @@ fn workspace_edit(
     new_name: &str,
     client: ClientEdits,
 ) -> Result<WorkspaceEdit, RenameError> {
-    let mut texts: BTreeMap<&SystemPath, Vec<Range>> = BTreeMap::new();
+    let mut texts: BTreeMap<&SystemPath, Vec<(Range, bool)>> = BTreeMap::new();
     let mut files = Vec::new();
-    for place in &found.sites {
+    let has_annotations = client.annotations && client.document_changes;
+    let uncertain = found.uncertain.iter().filter(|_| has_annotations);
+    let certain = found.sites.iter().map(|place| (place, true));
+    for (place, is_certain) in certain.chain(uncertain.map(|place| (place, false))) {
         match place {
             Place::Text(path, (line, start, end)) => {
                 let range = Range::new(Position::new(*line, *start), Position::new(*line, *end));
-                texts.entry(path).or_default().push(range);
+                texts.entry(path).or_default().push((range, is_certain));
             }
             Place::File(path) | Place::Directory(path) => files.push(path.as_path()),
         }
     }
 
-    let mut edits: Vec<(Url, Option<i32>, Vec<TextEdit>)> = Vec::new();
+    let mut edits: Vec<FileEdits> = Vec::new();
     for (path, ranges) in texts {
         let doc = open.open_document(path);
         let document = match doc {
@@ -426,23 +567,35 @@ fn workspace_edit(
         let text = document.text(db);
         if ranges
             .iter()
-            .any(|range| text_in(&text, *range) != Some(found.name.as_str()))
+            .any(|(range, _)| text_in(&text, *range) != Some(found.name.as_str()))
         {
             return error(format!("`{path}` changed. Try again"));
         }
-        let edit = |range| TextEdit::new(range, new_name.to_string());
+        let edit = |(range, is_certain)| (TextEdit::new(range, new_name.to_string()), is_certain);
         let edits_here = ranges.into_iter().map(edit).collect();
         edits.push((url(path)?, doc.map(|doc| doc.version(db)), edits_here));
     }
     if !client.document_changes {
-        let changes = edits.into_iter().map(|(url, _, edits)| (url, edits));
+        let changes = edits.into_iter().map(|(url, _, edits)| {
+            let edits = edits.into_iter().map(|(edit, _)| edit);
+            (url, edits.collect())
+        });
         return Ok(WorkspaceEdit::new(changes.collect()));
     }
 
     let edits = edits.into_iter().map(|(uri, version, edits)| {
         DocumentChangeOperation::Edit(TextDocumentEdit {
             text_document: OptionalVersionedTextDocumentIdentifier { uri, version },
-            edits: edits.into_iter().map(OneOf::Left).collect(),
+            edits: edits
+                .into_iter()
+                .map(|(text_edit, is_certain)| match is_certain {
+                    true => OneOf::Left(text_edit),
+                    false => OneOf::Right(AnnotatedTextEdit {
+                        text_edit,
+                        annotation_id: UNCERTAIN.to_string(),
+                    }),
+                })
+                .collect(),
         })
     });
     let mut operations: Vec<DocumentChangeOperation> = edits.collect();
@@ -466,9 +619,17 @@ fn workspace_edit(
             },
         )));
     }
+    let annotation = ChangeAnnotation {
+        label: "Places that hydrust cannot confirm".to_string(),
+        needs_confirmation: Some(true),
+        description: Some("Only the running code knows what these names are".to_string()),
+    };
+    let has_uncertain = has_annotations && !found.uncertain.is_empty();
     Ok(WorkspaceEdit {
+        changes: None,
         document_changes: Some(DocumentChanges::Operations(operations)),
-        ..WorkspaceEdit::default()
+        change_annotations: has_uncertain
+            .then(|| [(UNCERTAIN.to_string(), annotation)].into_iter().collect()),
     })
 }
 

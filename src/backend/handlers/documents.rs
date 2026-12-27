@@ -1,6 +1,51 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use tower_lsp::lsp_types::*;
 
+use super::watched_files::ancestor_project_file_glob;
 use crate::backend::HydraLspBackend;
+use crate::context::is_project_file_name;
+
+const SYNC_METHODS: [&str; 3] = [
+    "textDocument/didOpen",
+    "textDocument/didChange",
+    "textDocument/didClose",
+];
+
+/// The path of `uri` if it is a Python file or a project file.
+fn other_file(uri: &Url) -> Option<PathBuf> {
+    let path = uri.to_file_path().ok()?;
+    let name = path.file_name()?.to_str()?;
+    (name.ends_with(".py") || is_project_file_name(name)).then_some(path)
+}
+
+/// What asks the client for the text of the files of [`other_file`].
+pub(super) fn sync_registrations() -> Vec<Registration> {
+    let options = TextDocumentChangeRegistrationOptions {
+        document_selector: Some(
+            [
+                "**/*.py".to_string(),
+                format!("**/{}", ancestor_project_file_glob()),
+            ]
+            .map(|pattern| DocumentFilter {
+                language: None,
+                scheme: Some("file".to_string()),
+                pattern: Some(pattern),
+            })
+            .to_vec(),
+        ),
+        // `TextDocumentSyncKind::FULL`
+        sync_kind: 1,
+    };
+    let options = serde_json::to_value(options).expect("the options serialize");
+    let registration = |method: &str| Registration {
+        id: format!("hydrust-{method}"),
+        method: method.to_string(),
+        register_options: Some(options.clone()),
+    };
+    SYNC_METHODS.map(registration).to_vec()
+}
 
 impl HydraLspBackend {
     pub(super) async fn did_open_notification(&self, params: DidOpenTextDocumentParams) {
@@ -8,6 +53,10 @@ impl HydraLspBackend {
         let text = params.text_document.text;
         let version = params.text_document.version;
 
+        if let Some(path) = other_file(&uri) {
+            Arc::make_mut(&mut *self.other_files.write()).insert(path, text);
+            return;
+        }
         if self
             .get_or_create_document(&uri, &text, version, "did_open")
             .is_none()
@@ -26,6 +75,10 @@ impl HydraLspBackend {
         let Some(change) = params.content_changes.into_iter().next() else {
             return;
         };
+        if let Some(path) = other_file(&uri) {
+            Arc::make_mut(&mut *self.other_files.write()).insert(path, change.text);
+            return;
+        }
         if self
             .get_or_create_document(&uri, &change.text, version, "did_change")
             .is_none()
@@ -46,6 +99,10 @@ impl HydraLspBackend {
 
     pub(super) async fn did_close_notification(&self, params: DidCloseTextDocumentParams) {
         let uri = params.text_document.uri;
+        if let Some(path) = other_file(&uri) {
+            Arc::make_mut(&mut *self.other_files.write()).remove(&path);
+            return;
+        }
 
         // Soft-close the salsa input: clear the source text so salsa drops
         // the per-document `String` while the input slot is retained for

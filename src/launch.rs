@@ -14,10 +14,12 @@ mod store;
 mod store_object;
 
 pub use calls::PythonCall;
-pub(crate) use calls::{Problem, PythonLaunch, workspace_launches};
+pub(crate) use calls::{Problem, PythonLaunch, launch_texts, workspace_launches};
 pub(crate) use entry::{EntryError, NamedCode};
 pub(crate) use execution::launch_store;
-pub(crate) use python_files::yaml_files;
+pub(crate) use python_files::{python_files as workspace_python_files, yaml_files};
+pub(crate) use python_names::lsp_range;
 pub(crate) use scope::is_within;
 pub(crate) use search::search_python_files;
-pub(crate) use store::{ConfigStore, Stored, StoredConfig};
+pub(crate) use steps::{StoreTexts, store_texts};
+pub(crate) use store::{ConfigStore, StoreCall, Stored, StoredConfig};

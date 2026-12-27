@@ -159,7 +159,7 @@ async fn drain(client: Client, mut rx: mpsc::UnboundedReceiver<ClientCall>) {
                     client
                         .log_message(
                             MessageType::WARNING,
-                            format!("Failed to register file watchers: {error}"),
+                            format!("Failed to register for files: {error}"),
                         )
                         .await;
                 }

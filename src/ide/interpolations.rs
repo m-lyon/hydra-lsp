@@ -9,7 +9,7 @@ use tower_lsp::lsp_types::{
 };
 
 use crate::compose::{Composition, NamedKey};
-use crate::config::{ComposedKind, ComposedNode, ConfigId, Source, select};
+use crate::config::{ComposedKind, ComposedNode, ConfigDocument, ConfigId, Source, select};
 use crate::ide::composed_calls::{ConfigPlace, DocumentCompositions, without_repeats};
 use crate::ide::launches::shown_path;
 use crate::python::environment::PythonConfig;
@@ -67,7 +67,7 @@ impl Scopes {
             None => {
                 let parsed = parsed_yaml(db, doc);
                 let tree = parsed.result().ok()?.tree.as_ref()?;
-                let alone = Composition::of_document(doc, path.clone(), tree);
+                let alone = Composition::of_document(ConfigDocument::Open(doc), path.clone(), tree);
                 vec![(String::new(), Arc::new(alone))]
             }
         };

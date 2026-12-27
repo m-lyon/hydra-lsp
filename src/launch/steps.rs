@@ -11,7 +11,7 @@ use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_text_size::{Ranged, TextSize};
 use tower_lsp::lsp_types::Range;
 
-use super::python_names::{Literal, PythonNames, argument};
+use super::python_names::{Literal, PythonNames, argument, ranged_text};
 use super::scope::{Scope, function_name};
 use super::store::{StoreCall, StoredConfig, Time, UnreadCall};
 use super::store_object::{is_store_call, module_at};
@@ -21,7 +21,7 @@ use crate::python::extract::has_unpacking;
 use crate::python::location::PythonLocation;
 use crate::python::reachable::parsed_file_for_config;
 use crate::structured_config::PythonModule;
-use crate::yaml::{DEFAULTS_KEY, PackageHeader, defaults_list, normalize_config_path};
+use crate::yaml::{DEFAULTS_KEY, PackageHeader, RangedText, defaults_list, normalize_config_path};
 
 pub(super) fn shown_path(
     db: &dyn ty_python_semantic::Db,
@@ -113,9 +113,35 @@ pub(super) fn file_steps(
     python: PythonConfig,
     file: File,
 ) -> Arc<Vec<Step>> {
+    Arc::new(find_steps(db, python, file).0)
+}
+
+/// Where a `store` call writes its arguments. `None` for one that hydrust cannot read.
+#[derive(Debug, Clone)]
+pub(crate) struct StoreTexts {
+    pub(crate) call: StoreCall,
+    pub(crate) name: Option<RangedText>,
+    pub(crate) group: Option<RangedText>,
+    pub(crate) package: Option<RangedText>,
+}
+
+/// The texts of each `store` call of `file`.
+pub(crate) fn store_texts(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
+) -> Vec<StoreTexts> {
+    find_steps(db, python, file).1
+}
+
+fn find_steps(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
+) -> (Vec<Step>, Vec<StoreTexts>) {
     let parsed = parsed_file_for_config(db, python, file);
     let Some(path) = file.path(db).as_system_path() else {
-        return Arc::default();
+        return Default::default();
     };
     let shown_path = shown_path(db, python, path);
     let mut finder = StepFinder {
@@ -137,9 +163,10 @@ pub(super) fn file_steps(
         is_conditional: false,
         is_script_only: false,
         steps: Vec::new(),
+        texts: Vec::new(),
     };
     finder.visit_body(parsed.suite());
-    Arc::new(finder.steps)
+    (finder.steps, finder.texts)
 }
 
 struct StepFinder<'a, 'db, C> {
@@ -156,6 +183,7 @@ struct StepFinder<'a, 'db, C> {
     is_conditional: bool,
     is_script_only: bool,
     steps: Vec<Step>,
+    texts: Vec<StoreTexts>,
 }
 
 impl<'a, C: Fn(Range) -> StoreCall> StepFinder<'a, '_, C> {
@@ -221,6 +249,16 @@ impl<'a, C: Fn(Range) -> StoreCall> StepFinder<'a, '_, C> {
             self.names.literal(value)
         };
         let store_call = (self.call)(module.range(call.range()));
+        let ranged = |name, position| match text(name, position)? {
+            Literal::Text(literal) => Some(ranged_text(literal, |range| module.range(range))),
+            Literal::None => None,
+        };
+        self.texts.push(StoreTexts {
+            call: store_call.clone(),
+            name: ranged("name", 0),
+            group: ranged("group", 2),
+            package: ranged("package", 3),
+        });
         let name = text("name", 0)
             .and_then(Literal::text)
             .map(|name| strip_extension(name).to_string());

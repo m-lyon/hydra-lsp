@@ -223,6 +223,8 @@ pub(crate) struct ClientFeatures {
     pub(crate) related_information: bool,
     /// The client asks whether it can rename a name before it asks for the new one.
     pub(crate) prepare_rename: bool,
+    /// Whether the server can ask for the text of files that are not YAML.
+    pub(crate) document_registration: bool,
     /// What the edit of a rename can hold.
     pub(crate) edits: ClientEdits,
 }
@@ -271,8 +273,18 @@ impl ClientFeatures {
                 .and_then(|t| t.rename.as_ref())
                 .and_then(|r| r.prepare_support)
                 .unwrap_or(false),
+            document_registration: capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.synchronization.as_ref())
+                .and_then(|s| s.dynamic_registration)
+                .unwrap_or(false),
             edits: ClientEdits {
                 document_changes,
+                annotations: document_changes
+                    && edits
+                        .and_then(|e| e.change_annotation_support.as_ref())
+                        .is_some(),
                 rename_files: document_changes
                     && edits
                         .and_then(|e| e.resource_operations.as_ref())

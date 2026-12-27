@@ -22,10 +22,10 @@ use crate::context::{
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::launch::{workspace_launches, yaml_files};
+use crate::launch::{launch_texts, yaml_files};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
-use crate::yaml::{ContextDirectives, DefaultKind, RunDirective, utf16_len};
+use crate::yaml::{ContextDirectives, DefaultKind, RangedText, RunDirective, utf16_len};
 
 /// The search stops here.
 const MAX_SCOPES: usize = 5_000;
@@ -117,21 +117,22 @@ pub(super) fn loads(scope: &Scope, path: &SystemPath) -> bool {
     scope.composition.loads(path) || scope.fragments.iter().any(|(own, _)| own.as_path() == path)
 }
 
-/// `doc` with no other config, for a file that no launch loads.
+/// The file `path` with no other config, for a file that no launch loads.
 pub(super) fn document_scope(
     db: &HydraDatabase,
     python: PythonConfig,
-    doc: Document,
+    path: &SystemPath,
+    document: ConfigDocument,
+    app: usize,
 ) -> Option<Scope> {
-    let path = doc.path(db)?;
-    let document = ConfigDocument::Open(doc);
     let parsed = document.parsed(db);
     let content = parsed.result().ok()?;
-    let composition = Composition::of_document(doc, path.to_path_buf(), content.tree.as_ref()?);
+    let composition =
+        Composition::of_document(document, path.to_path_buf(), content.tree.as_ref()?);
     let runs = content.context_directives.runs.iter();
     let shown = shown_path(db, python, path);
     Some(Scope {
-        app: usize::MAX,
+        app,
         context: None,
         composition: Arc::new(composition),
         search_path: ResolvedSearchPath::from_directories([]),
@@ -141,7 +142,7 @@ pub(super) fn document_scope(
 }
 
 /// The open YAML files, then those of the workspace.
-fn config_files(
+pub(super) fn config_files(
     db: &HydraDatabase,
     python: PythonConfig,
     open: &OpenSet,
@@ -162,7 +163,7 @@ fn config_files(
 
 /// Every launch that the config files, the project file and the Python files declare, with the
 /// texts that declare it.
-fn declared_launches(
+pub(super) fn declared_launches(
     db: &HydraDatabase,
     python: PythonConfig,
     open: &OpenSet,
@@ -215,25 +216,13 @@ fn declared_launches(
         }
     }
 
-    for launch in workspace_launches(db, python).values().flatten() {
-        let call = launch.call.to_string();
-        let written = |text: String| Written::in_call(text, call.clone());
+    for (file, launch, texts) in launch_texts(db, python) {
+        let written = |text: &RangedText| Written::in_python(db, python, file, text);
         let text = LaunchText {
-            config_names: launch
-                .context
-                .primary_config
-                .clone()
-                .map(written)
-                .into_iter()
-                .collect(),
-            overrides: launch
-                .context
-                .overrides
-                .iter()
-                .map(|item| written(item.to_string()))
-                .collect(),
+            config_names: texts.config_name.iter().map(written).collect(),
+            overrides: texts.overrides.iter().map(written).collect(),
         };
-        add(launch.context.clone(), text);
+        add(launch.context, text);
     }
     launches
 }
