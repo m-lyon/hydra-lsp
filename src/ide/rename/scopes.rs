@@ -457,6 +457,7 @@ impl Explorer<'_> {
             let choice = &self.choices[next];
             next += 1;
             let search_path = choice.context.resolve(self.db, self.python, &self.open);
+            let is_wanted_group = choice.group.split('/').any(|part| part == self.wanted);
             let mut launches = Vec::new();
             for option in options_of(self.db, &search_path, &choice.group) {
                 let config_path = format!("{}/{option}", choice.group);
@@ -464,7 +465,9 @@ impl Explorer<'_> {
                     continue;
                 };
                 let chosen = (choice.base, choice.key.clone(), path_key(&file.path));
-                if self.chosen.contains(&chosen) || !self.is_relevant(file.document) {
+                let is_wanted = is_wanted_group || option == self.wanted;
+                if self.chosen.contains(&chosen) || !(is_wanted || self.is_relevant(file.document))
+                {
                     continue;
                 }
                 let mut context = choice.context.clone();

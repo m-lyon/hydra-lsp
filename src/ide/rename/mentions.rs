@@ -686,7 +686,7 @@ impl ScopeReader<'_, '_> {
                     let text = &entry.path.text;
                     if text.contains("${") {
                         let site = place(&entry.path);
-                        self.option_interpolations(text, &dependent(&entry.path), &site);
+                        self.dynamic_path(holder, text, &dependent(&entry.path), &site);
                     } else if !is_dynamic(text) {
                         self.config_path(holder, text, 0..text.len(), true, &place(&entry.path));
                     }
@@ -723,7 +723,7 @@ impl ScopeReader<'_, '_> {
                         let span = 0..option.text.len();
                         if option.text.contains("${") {
                             let entry = dependent(option);
-                            self.option_interpolations(&option.text, &entry, &place(option));
+                            self.dynamic_path(&group, &option.text, &entry, &place(option));
                         } else if !is_dynamic(&option.text) && !is_dynamic(text) {
                             self.config_path(&group, &option.text, span, true, &place(option));
                         }
@@ -762,15 +762,21 @@ impl ScopeReader<'_, '_> {
         }
     }
 
-    /// The groups that `text`, the option or the path of a defaults list, names: `${db}` is the
-    /// option of the group `db`, and `${db@backup}` is its option at the package `backup`.
-    /// `entry` is where the entry is.
-    fn option_interpolations(
+    /// The groups that `text`, an option or a path with interpolations in a defaults list, names:
+    /// those before the first interpolation, which start in the group `holder`, and those in the
+    /// interpolations. `${db}` is the option of the group `db`, and `${db@backup}` is its option at
+    /// the package `backup`. `entry` is where the entry is.
+    fn dynamic_path(
         &mut self,
+        holder: &str,
         text: &str,
         entry: &str,
         site: &dyn Fn(Span<usize>) -> Site,
     ) {
+        let fixed = text.split("${").next().unwrap_or_default();
+        if let Some(end) = fixed.rfind('/') {
+            self.config_path(holder, text, 0..end, false, site);
+        }
         for found in interpolations(text) {
             if let Some(names) = found.key_path()
                 && let [(_, span)] = names.keys.as_slice()

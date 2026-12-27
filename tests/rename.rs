@@ -583,6 +583,58 @@ async fn an_interpolation_of_a_defaults_list_changes_with_each_part_of_its_group
 }
 
 #[tokio::test]
+async fn a_group_changes_with_its_key_if_no_launch_selects_an_option() {
+    for option in ["???", "null"] {
+        let config = format!("defaults:\n  - db: {option}\n  - _self_\nurl: ${{db.port}}\n");
+        let mut ctx = launched(&[("config.yaml", &config), ("db/mysql.yaml", "port: 1\n")]).await;
+        let entry = format!("conf/config.yaml:2: - database: {option}");
+        let expected: &[&str] = &[
+            &entry,
+            "conf/config.yaml:4: url: ${database.port}",
+            "conf/db -> conf/database",
+        ];
+        let renames = [
+            ("conf/config.yaml", "- d|b", "database", expected),
+            ("conf/config.yaml", "{d|b.port", "database", expected),
+        ];
+        check(&mut ctx, &renames).await;
+    }
+}
+
+#[tokio::test]
+async fn a_group_changes_before_an_interpolation_of_a_defaults_list() {
+    let mut ctx = launched(&[
+        (
+            "config.yaml",
+            "defaults:\n  - dataset: imagenet\n  - model: resnet\n  - model/${dataset}_head\n  - db: engine/${dataset}\n  - ${dataset}_${model}\n",
+        ),
+        ("dataset/imagenet.yaml", "size: 1\n"),
+        ("model/resnet.yaml", "depth: 1\n"),
+        ("model/imagenet_head.yaml", "width: 1\n"),
+        ("db/engine/imagenet.yaml", "port: 1\n"),
+        ("imagenet_resnet.yaml", "lr: 1\n"),
+    ])
+    .await;
+    let config = "conf/config.yaml";
+    let model: &[&str] = &[
+        "conf/config.yaml:3: - net: resnet",
+        "conf/config.yaml:4: - net/${dataset}_head",
+        "conf/config.yaml:6: - ${dataset}_${net}",
+        "conf/model -> conf/net",
+    ];
+    let engine: &[&str] = &[
+        "conf/config.yaml:5: - db: motor/${dataset}",
+        "conf/db/engine -> conf/db/motor",
+    ];
+    let renames = [
+        (config, "mod|el: resnet", "net", model),
+        (config, "mod|el/", "net", model),
+        (config, "engi|ne", "motor", engine),
+    ];
+    check(&mut ctx, &renames).await;
+}
+
+#[tokio::test]
 async fn an_option_changes_with_the_key_that_a_name_package_gives_only_below_1_2() {
     for (version, is_linked) in [("'1.1'", true), ("'1.2'", false)] {
         let launcher = LAUNCHER.replace("VERSION", version);
