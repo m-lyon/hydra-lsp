@@ -372,7 +372,7 @@ fn extract_docstring(body: &[Stmt]) -> Option<String> {
 }
 
 /// Convert an expression to a string representation
-fn expr_to_string(expr: &Expr) -> String {
+pub(super) fn expr_to_string(expr: &Expr) -> String {
     match expr {
         Expr::Name(name) => name.id.to_string(),
         Expr::Attribute(attr) => {
