@@ -281,7 +281,7 @@ async fn an_argument_in_a_dictionary_with_a_target_needs_confirmation() {
     let files = [
         (
             "my_app.py",
-            "from hydra.utils import instantiate\n\nclass Net:\n    def __init__(self, lr): ...\n\ninstantiate({\"_target_\": \"my_app.Net\", \"lr\": 1})\nother = {\"lr\": 1}\n",
+            "from hydra.utils import instantiate\n\nclass Net:\n    def __init__(self, lr): ...\n\ninstantiate({\"_target_\": \"my_app.Net\", \"lr\": 1})\nother = {\"lr\": 1}\ninstantiate(dict(_target_=\"my_app.Net\", lr=1))\nplain = dict(lr=1)\n",
         ),
         ("a.yaml", "_target_: my_app.Net\nlr: 1\n"),
     ];
@@ -291,6 +291,7 @@ async fn an_argument_in_a_dictionary_with_a_target_needs_confirmation() {
         "a.yaml:2: rate: 1",
         "my_app.py:4: def __init__(self, rate): ...",
         "my_app.py:6: instantiate({\"_target_\": \"my_app.Net\", \"rate\": 1}) (?)",
+        "my_app.py:8: instantiate(dict(_target_=\"my_app.Net\", rate=1)) (?)",
     ];
     assert_eq!(found.unwrap(), expected);
 }
@@ -945,6 +946,69 @@ async fn a_dataclass_changes_with_its_base_class_and_its_interpolations() {
         ],
     )
     .await;
+}
+
+#[tokio::test]
+async fn the_key_of_an_interpolation_helper_changes() {
+    let code = "\
+from dataclasses import dataclass
+from hydra.core.config_store import ConfigStore
+from omegaconf import II
+
+@dataclass
+class Db:
+    port: int = 1
+    copy: int = II(\".port\")
+
+@dataclass
+class Config:
+    lr: float = 0.1
+    raw: int = 1
+    url: str = II(\"db.port\")
+    rate: float = II(\"lr\")
+    size: int = II(r\"raw\")
+
+cs = ConfigStore.instance()
+cs.store(name=\"own\", node=Config)
+cs.store(group=\"db\", name=\"one\", node=Db)
+";
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let launcher = format!("import app\n{launcher}");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", PROJECT),
+        ("app.py", code),
+        (
+            "conf/config.yaml",
+            "defaults:\n  - own\n  - db: one\n  - _self_\nlr: 1\nraw: 2\nport: ${db.port}\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("conf/config.yaml", "db.po|rt", "number"),
+                &[
+                    "app.py:7: number: int = 1",
+                    "app.py:8: copy: int = II(\".number\")",
+                    "app.py:14: url: str = II(\"db.number\")",
+                    "conf/config.yaml:7: port: ${db.number}",
+                ],
+            ),
+            (
+                ("conf/config.yaml", "|lr: 1", "speed"),
+                &[
+                    "app.py:12: speed: float = 0.1",
+                    "app.py:15: rate: float = II(\"speed\")",
+                    "conf/config.yaml:5: speed: 1",
+                ],
+            ),
+        ],
+    )
+    .await;
+    let quotes = "hydrust cannot change `raw` at app.py:16, because of its quotes or escapes";
+    check_error(&mut ctx, "conf/config.yaml", "|raw", "width", quotes).await;
 }
 
 #[tokio::test]

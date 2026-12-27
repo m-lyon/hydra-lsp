@@ -1,5 +1,4 @@
-//! Finds the text in Python code that can name a part of a config, where only the running code
-//! knows if it does.
+//! Finds the text in Python code that can name a part of a config.
 
 use std::collections::HashSet;
 use std::ops::Range as Span;
@@ -430,6 +429,8 @@ impl UseFinder<'_> {
                 self.dict_keys(argument.value());
             }
         }
+        let has_target = call.arguments.find_keyword(TARGET_KEY).is_some();
+        let gives_argument = has_target && self.owned.has_parameters || self.forwards(&call.func);
         for keyword in &call.arguments.keywords {
             let Some(name) = &keyword.arg else {
                 continue;
@@ -437,7 +438,7 @@ impl UseFinder<'_> {
             if name.as_str() == TARGET_KEY {
                 self.literal(&keyword.value, false, true);
             }
-            if name.as_str() == self.wanted && self.forwards(&call.func) {
+            if name.as_str() == self.wanted && gives_argument {
                 self.add(name.range(), false);
             }
         }

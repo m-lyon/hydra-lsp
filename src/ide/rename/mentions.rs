@@ -592,14 +592,30 @@ impl ScopeReader<'_, '_> {
         if !scalar.text.contains("${") || !scalar.text.contains(wanted) {
             return;
         }
-        let text = RangedText {
+        let (db, python) = (self.mentions.db, self.mentions.python);
+        let mut text = RangedText {
             text: scalar.text.clone(),
             range: scalar.text_range(range).unwrap_or(range),
         };
-        let (db, python) = (self.mentions.db, self.mentions.python);
+        let mut added = 0;
+        // `II("key")` adds the `${` and the `}`.
+        let unquoted = Range::new(
+            Position::new(range.start.line, range.start.character + 1),
+            Position::new(range.end.line, range.end.character.saturating_sub(1)),
+        );
+        let inner = scalar.text.strip_prefix("${");
+        if let Some(inner) = inner.and_then(|text| text.strip_suffix('}'))
+            && text_in(source_text(db, file).as_str(), unquoted) == Some(inner)
+        {
+            text = RangedText {
+                text: inner.to_string(),
+                range: unquoted,
+            };
+            added = "${".len();
+        }
         let written = Written::in_python(db, python, file, &text);
-        self.text_interpolations(path, &text.text, 0..text.text.len(), &|span| {
-            written.site(span)
+        self.text_interpolations(path, &scalar.text, 0..scalar.text.len(), &|span| {
+            written.site(span.start - added..span.end - added)
         });
     }
 
