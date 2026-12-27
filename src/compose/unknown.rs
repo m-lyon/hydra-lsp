@@ -91,6 +91,11 @@ impl Unknown {
         }
     }
 
+    /// Whether any part of the config can be unknown.
+    pub(super) fn affects_all(&self) -> bool {
+        self.path().is_none()
+    }
+
     /// Whether a defaults-list entry at `range` of the file `path` selects a config that no
     /// root has.
     pub fn is_default_not_found(&self, path: &SystemPath, range: Range) -> bool {
@@ -192,7 +197,8 @@ impl Unknown {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compose::test_support::{app, composed, range, unknown};
+    use crate::compose::test_support::{app, composed, unknown};
+    use crate::yaml::test_support::range;
 
     #[test]
     fn each_part_that_is_not_read_has_a_reason() {

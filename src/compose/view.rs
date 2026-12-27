@@ -46,6 +46,15 @@ pub(crate) struct NamedMissing {
     pub(crate) key: Vec<String>,
 }
 
+/// The path of the container that an interpolation with `dots` leading dots, in the value at
+/// `path`, starts in. `None` if it is above the root.
+fn container_path(path: &[String], dots: usize) -> Option<&[String]> {
+    match dots {
+        0 => Some(&[]),
+        _ => Some(&path[..path.len().checked_sub(dots)?]),
+    }
+}
+
 /// A config, and what is not known about it.
 #[derive(Clone, Copy)]
 pub(crate) struct ConfigView<'a> {
@@ -94,9 +103,8 @@ impl<'a> ConfigView<'a> {
         match interpolation {
             Interpolation::Text => Lookup::Found(path.to_vec()),
             Interpolation::Unsupported => Lookup::Unresolved,
-            Interpolation::Path { dots: 0, keys } => self.lookup_within(&[], keys, left),
-            Interpolation::Path { dots, keys } => match path.len().checked_sub(*dots) {
-                Some(end) => self.lookup_within(&path[..end], keys, left),
+            Interpolation::Path { dots, keys } => match container_path(path, *dots) {
+                Some(base) => self.lookup_within(base, keys, left),
                 None => Lookup::Absent,
             },
         }
@@ -153,12 +161,8 @@ impl<'a> ConfigView<'a> {
         dots: usize,
         keys: &[T],
     ) -> NamedKey {
-        let base = match dots {
-            0 => &[],
-            _ => match path.len().checked_sub(dots) {
-                Some(end) => &path[..end],
-                None => return NamedKey::AboveRoot,
-            },
+        let Some(base) = container_path(path, dots) else {
+            return NamedKey::AboveRoot;
         };
         if select(self.root, base).is_none() {
             return NamedKey::Unknown;
@@ -205,7 +209,7 @@ impl<'a> ConfigView<'a> {
             let Some(names) = interpolation.key_path() else {
                 continue;
             };
-            let is_whole = interpolation.span == (0..text.len());
+            let is_whole = interpolation.is_all_of(text);
             let mut missing = Vec::new();
             self.missing_from(path, names, "", is_whole, &mut seen, &mut missing);
             let written = &text[interpolation.span.clone()];
@@ -259,7 +263,7 @@ impl<'a> ConfigView<'a> {
             ComposedKind::Scalar(scalar) => {
                 for interpolation in interpolations(&scalar.text) {
                     if let Some(names) = interpolation.key_path() {
-                        let is_whole = is_whole && interpolation.span == (0..scalar.text.len());
+                        let is_whole = is_whole && interpolation.is_all_of(&scalar.text);
                         self.missing_from(&key, names, below, is_whole, seen, found);
                     }
                 }
@@ -288,10 +292,7 @@ impl<'a> ConfigView<'a> {
         dots: usize,
         keys: &[String],
     ) -> Option<&'a ComposedNode> {
-        let base = match dots {
-            0 => &[],
-            _ => &path[..path.len().checked_sub(dots)?],
-        };
+        let base = container_path(path, dots)?;
         match self.lookup(base, keys) {
             Lookup::Found(target) => select(self.root, &target),
             _ => None,

@@ -40,6 +40,14 @@ macro_rules! diagnostic_rules {
                 }
             }
 
+            /// The rule that reports `diagnostic`.
+            pub fn of(diagnostic: &Diagnostic) -> Option<Self> {
+                match &diagnostic.code {
+                    Some(NumberOrString::String(code)) => Self::from_code(code),
+                    _ => None,
+                }
+            }
+
             /// Return all diagnostic rules.
             pub fn all() -> &'static [DiagnosticRule] {
                 &[$(DiagnosticRule::$variant,)+]
@@ -179,11 +187,7 @@ impl RuleSeverities {
         diagnostics
             .into_iter()
             .filter_map(|mut diagnostic| {
-                let rule = match &diagnostic.code {
-                    Some(NumberOrString::String(code)) => DiagnosticRule::from_code(code),
-                    _ => None,
-                };
-                if let Some(rule) = rule {
+                if let Some(rule) = DiagnosticRule::of(&diagnostic) {
                     diagnostic.severity = Some(self.severity(rule)?);
                 }
                 Some(diagnostic)

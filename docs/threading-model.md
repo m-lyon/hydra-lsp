@@ -89,7 +89,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics, or tokens if diagnostics are off (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`run_cursor_job` (which `cursor_job` and `composed_lookup` wrap) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document` and `refresh_dependents` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`cursor_job` (which `composed_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document` and `refresh_dependents` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
@@ -167,7 +167,7 @@ Worth stating explicitly because getting it wrong is silent and affects everybod
 
 ### Cursor requests run as one job on the latency pool
 
-Hover, signature help, go to definition and completion each run as one job: `run_cursor_job` in `src/backend/handlers/lookup.rs` takes a snapshot and hands the job the document input and the position. The job runs `parsed_yaml`, finds the object under the cursor, and resolves the Python, all on that one snapshot. Go to definition also tries its module and definition prefixes in the same job.
+Hover, signature help, go to definition and completion each run as one job: `cursor_job` in `src/backend/handlers/lookup.rs` takes a snapshot and hands the job the document input and the position. The job runs `parsed_yaml`, finds the object under the cursor, and resolves the Python, all on that one snapshot. Go to definition also tries its module and definition prefixes in the same job.
 
 Only the feature toggle stays on the runtime thread. The job checks `is_hydra_file`: see *The diagnostics job decides whether a document is a Hydra file* below.
 

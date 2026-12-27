@@ -74,11 +74,7 @@ fn read_class<'db>(
     let module = PythonModule::new(db, python, class.file)?;
     let definition = module.class_definition(&class.name)?;
     let source = module.source(definition.name.range());
-    let mut fields = ComposedMapping {
-        entries: Vec::new(),
-        sources: vec![source],
-        class: None,
-    };
+    let mut fields = ComposedMapping::new(source);
     let mut attributes = fields.clone();
     let mut ancestors = vec![class.clone()];
     let mut is_frozen = is_frozen_dataclass(definition);

@@ -271,7 +271,6 @@ async fn test_refresh_features_are_gated_on_their_toggles() {
 /// watched-files handler arrives before the request's own log message. The
 /// outbox then waits for the client's reply, so stop reading at the refresh.
 async fn watched_py_change_sends_tokens_refresh(semantic_tokens_refresh: bool) -> bool {
-    use tower_lsp::lsp_types::notification::DidChangeWatchedFiles;
     use tower_lsp::lsp_types::request::SemanticTokensFullRequest;
     use tower_lsp::lsp_types::*;
 
@@ -283,7 +282,7 @@ async fn watched_py_change_sends_tokens_refresh(semantic_tokens_refresh: bool) -
     .await;
     ctx.open_document(
         "config.yaml",
-        "# @hydra\nmodel:\n  _target_: my_module.DataLoader\n".to_string(),
+        "# @hydra\nmodel:\n  _target_: my_module.DataLoader\n",
     )
     .await;
 
@@ -292,13 +291,8 @@ async fn watched_py_change_sends_tokens_refresh(semantic_tokens_refresh: bool) -
         "def DataLoader():\n    pass\n",
     )
     .unwrap();
-    ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
-        changes: vec![FileEvent {
-            uri: ctx.doc_uri("my_module.py"),
-            typ: FileChangeType::CHANGED,
-        }],
-    })
-    .await;
+    ctx.notify_watched("my_module.py", FileChangeType::CHANGED)
+        .await;
 
     let request =
         tower_lsp::jsonrpc::Request::build(<SemanticTokensFullRequest as request::Request>::METHOD)

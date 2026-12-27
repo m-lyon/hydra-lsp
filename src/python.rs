@@ -24,7 +24,7 @@ pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
     use ty_module_resolver::ResolverEnvironment;
 
-    use super::environment::resolver_environment_from_parts;
+    use super::environment::{PythonConfig, resolver_environment_from_parts};
     use super::model::{
         ClassInfo, DefinitionInfo, FunctionSignature, MethodInfo, ParameterInfo, ParameterKind,
         SourceRange,
@@ -156,6 +156,15 @@ pub(crate) mod test_support {
     /// tests don't share salsa caches.
     pub(crate) fn test_db() -> HydraDatabase {
         HydraDatabase::new(&filesystem_root())
+    }
+
+    /// A database whose Python config has `workspace` and no interpreter.
+    pub(crate) fn database(workspace: &Path) -> (HydraDatabase, PythonConfig) {
+        let mut db = test_db();
+        let interpreter = Some("/nonexistent/python".into());
+        let config = PythonConfig::frozen(&db, system_path(workspace), interpreter);
+        db.set_python_config(config);
+        (db, config)
     }
 
     /// A parameter with no annotation or default.

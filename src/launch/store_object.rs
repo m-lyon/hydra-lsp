@@ -10,6 +10,7 @@ use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
+use super::python_names::module_binding;
 use super::scope::Scope;
 use crate::python::environment::PythonConfig;
 use crate::python::modules::{ImportedModule, imported_module};
@@ -297,12 +298,7 @@ impl<'a> Visitor<'a> for NameFinder<'a> {
         match statement {
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    let name = alias.name.as_str();
-                    let top_level = name.split('.').next().unwrap_or(name);
-                    let (bound, module) = match &alias.asname {
-                        Some(bound) => (bound.as_str(), name),
-                        None => (top_level, top_level),
-                    };
+                    let (bound, module) = module_binding(alias);
                     let module = Object::Import {
                         level: 0,
                         module: module.to_string(),

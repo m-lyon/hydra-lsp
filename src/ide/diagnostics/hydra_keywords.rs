@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::create_diagnostic;
+use super::diagnostic::rule_diagnostic;
 use crate::rules::DiagnosticRule;
 use crate::yaml::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, HydraObject, HydraParameter, InstantiateDirectives,
-    RECURSIVE_KEY,
+    RECURSIVE_KEY, line_range,
 };
 
 /// Validate Hydra keyword values (_partial_, _recursive_, _convert_, _args_).
@@ -21,14 +21,11 @@ pub(super) fn validate_hydra_keywords(
     hydra_obj
         .keywords()
         .into_iter()
-        .filter_map(|(keyword, hp)| Some((keyword, hp.filter(|hp| hp.invalid)?)))
+        .filter_map(|(keyword, hp)| Some((keyword, hp.filter(HydraParameter::is_invalid)?)))
         .map(|(keyword, hp)| {
-            create_diagnostic(
-                hp.line,
-                hp.key_start,
-                hp.key_start + keyword.len() as u32,
-                DiagnosticSeverity::ERROR,
-                Some(DiagnosticRule::InvalidHydraParameter),
+            rule_diagnostic(
+                line_range(hp.line, hp.key_start, hp.key_start + keyword.len() as u32),
+                DiagnosticRule::InvalidHydraParameter,
                 format!(
                     "Invalid value for '{}': must be {}",
                     keyword,
@@ -41,7 +38,7 @@ pub(super) fn validate_hydra_keywords(
 
 fn expected_hydra_keyword_value(keyword: &str) -> String {
     match keyword {
-        CONVERT_KEY => format!("one of: {}", ConvertMode::variants().join(", ")),
+        CONVERT_KEY => format!("one of: {}", ConvertMode::NAMES.join(", ")),
         ARGS_KEY => "a list".to_string(),
         // _partial_ and _recursive_
         _ => "a boolean (true or false)".to_string(),
@@ -77,14 +74,11 @@ pub(super) fn validate_instantiate_directives(
         ),
     ]
     .into_iter()
-    .filter_map(|(name, keyword, hp)| Some((name, keyword, hp.filter(|hp| hp.invalid)?)))
+    .filter_map(|(name, keyword, hp)| Some((name, keyword, hp.filter(HydraParameter::is_invalid)?)))
     .map(|(name, keyword, hp)| {
-        create_diagnostic(
-            hp.line,
-            hp.value_start,
-            hp.value_end,
-            DiagnosticSeverity::ERROR,
-            Some(rule),
+        rule_diagnostic(
+            line_range(hp.line, hp.value_start, hp.value_end),
+            rule,
             format!(
                 "Invalid value for the '{name}' directive: must be {}",
                 expected_hydra_keyword_value(keyword)
@@ -93,11 +87,12 @@ pub(super) fn validate_instantiate_directives(
     })
     .collect()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ide::diagnostics::test_support::build_hydra_object;
-    use crate::yaml::parse;
+    use crate::yaml::{KeywordValue, parse};
 
     #[test]
     fn test_invalid_instantiate_directives_are_reported() {
@@ -155,9 +150,8 @@ a:
     fn test_invalid_recursive_value_diagnostic() {
         let mut hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 0, 0, 0, false);
         hydra_object.recursive = Some(HydraParameter {
-            value: false,
+            value: KeywordValue::Invalid,
             line: 1,
-            invalid: true,
             key_start: 0,
             value_start: 0,
             value_end: 0,
@@ -181,9 +175,8 @@ a:
     fn test_invalid_convert_value_diagnostic() {
         let mut hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 0, 0, 0, false);
         hydra_object.convert = Some(HydraParameter {
-            value: ConvertMode::None,
+            value: KeywordValue::Invalid,
             line: 1,
-            invalid: true,
             key_start: 0,
             value_start: 0,
             value_end: 0,
@@ -211,9 +204,8 @@ a:
     fn test_invalid_args_value_diagnostic() {
         let mut hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 0, 0, 0, false);
         hydra_object.args = Some(HydraParameter {
-            value: None,
+            value: KeywordValue::Invalid,
             line: 1,
-            invalid: true,
             key_start: 0,
             value_start: 0,
             value_end: 0,
@@ -231,25 +223,22 @@ a:
     fn test_valid_keywords_no_diagnostics() {
         let mut hydra_object = build_hydra_object("InvalidTarget", Vec::new(), 0, 0, 0, false);
         hydra_object.recursive = Some(HydraParameter {
-            value: true,
+            value: KeywordValue::Known(true),
             line: 1,
-            invalid: false,
             key_start: 0,
             value_start: 0,
             value_end: 0,
         });
         hydra_object.convert = Some(HydraParameter {
-            value: ConvertMode::All,
+            value: KeywordValue::Known(ConvertMode::All),
             line: 2,
-            invalid: false,
             key_start: 0,
             value_start: 0,
             value_end: 0,
         });
         hydra_object.args = Some(HydraParameter {
-            value: None,
+            value: KeywordValue::Known(None),
             line: 3,
-            invalid: false,
             key_start: 0,
             value_start: 0,
             value_end: 0,

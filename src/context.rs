@@ -12,15 +12,15 @@ use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
 use crate::config::{Context, EntryCode, OpenDocuments, Override, VersionBase};
-use crate::launch::{Problem, PythonCall, PythonLaunch, is_within, launch_store};
+use crate::launch::{Problem, PythonCall, PythonLaunch, is_within};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;
 pub(crate) use inferred::can_find_primary;
 use inferred::python_launches;
-pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
-pub use project::{ContextBlock, ProjectFile, load_project_file};
+pub use launch::{Launch, LaunchError, is_launch_flag, is_override_argument, long_flag};
 pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
+pub use project::{ProjectFile, load_project_file};
 pub use reach::{Reach, reach};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,8 +55,7 @@ pub struct DirectiveError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileContexts {
     pub status: FileStatus,
-    pub contexts: Vec<Context>,
-    pub origins: Vec<ContextOrigin>,
+    pub contexts: Vec<FileContext>,
     pub errors: Vec<DirectiveError>,
     /// Why each Python call that names the file as its primary config, and that hydrust cannot
     /// read, gives no context.
@@ -66,6 +65,13 @@ pub struct FileContexts {
     pub has_rejected_call: bool,
     /// Whether the search of the installed packages decides if a `run` directive is valid.
     pub can_change: bool,
+}
+
+/// One context of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileContext {
+    pub context: Context,
+    pub origin: ContextOrigin,
 }
 
 /// Where a context of a file comes from.
@@ -85,7 +91,6 @@ impl FileContexts {
         Self {
             status: FileStatus::Unknown,
             contexts: Vec::new(),
-            origins: Vec::new(),
             errors: Vec::new(),
             skipped_calls: Vec::new(),
             has_rejected_call: false,
@@ -97,9 +102,31 @@ impl FileContexts {
     pub fn explicit(contexts: Vec<Context>) -> Self {
         Self {
             status: FileStatus::Runnable,
-            origins: vec![ContextOrigin::default(); contexts.len()],
-            contexts,
+            contexts: contexts
+                .into_iter()
+                .map(|context| FileContext {
+                    context,
+                    origin: ContextOrigin::default(),
+                })
+                .collect(),
             ..Self::unknown()
+        }
+    }
+
+    /// Add `context`, which the `run` directive at `directive` declares.
+    fn add_declared(&mut self, context: Context, directive: Range) {
+        let mut known = self.contexts.iter_mut();
+        match known.find(|known| known.context == context) {
+            Some(known) => {
+                known.origin.directive.get_or_insert(directive);
+            }
+            None => self.contexts.push(FileContext {
+                context,
+                origin: ContextOrigin {
+                    directive: Some(directive),
+                    ..ContextOrigin::default()
+                },
+            }),
         }
     }
 
@@ -121,38 +148,14 @@ pub fn file_contexts(
     path: &SystemPath,
     directives: &ContextDirectives,
 ) -> FileContexts {
-    let conflict = |range: Range| DirectiveError {
-        rule: DiagnosticRule::InvalidHydraParameter,
-        range,
-        message: "A file cannot have both a 'run' and a 'fragment' directive".to_string(),
-    };
-    let run_is_first = |fragment: Range| {
-        directives
+    if let Some(fragment) = directives.fragment
+        && directives
             .runs
             .first()
-            .is_some_and(|run| run.range.start < fragment.start)
-    };
-    if let Some(fragment) = directives.fragment
-        && !run_is_first(fragment)
+            .is_none_or(|run| run.range.start >= fragment.start)
     {
-        let named = project
-            .filter(|project| project.names(db, python, open, path))
-            .map(|project| DirectiveError {
-                rule: DiagnosticRule::ConflictingFragment,
-                range: fragment,
-                message: format!(
-                    "A `config-name` in {} names this file, but the 'fragment' directive keeps it from running",
-                    project.path.file_name().unwrap_or("the project file")
-                ),
-            });
-        return FileContexts {
-            status: FileStatus::Fragment,
-            errors: named
-                .into_iter()
-                .chain(directives.runs.iter().map(|run| conflict(run.range)))
-                .collect(),
-            ..FileContexts::unknown()
-        };
+        let project = project.filter(|project| project.names(db, python, open, path));
+        return fragment_contexts(fragment, project, directives);
     }
     let mut found = match project {
         Some(project) => project.file_contexts(db, python, open, wildcards, path),
@@ -164,20 +167,7 @@ pub fn file_contexts(
             Ok(None) => found.can_change = true,
             Ok(Some(contexts)) => {
                 for context in contexts {
-                    match found.contexts.iter().position(|known| *known == context) {
-                        Some(index) => {
-                            found.origins[index]
-                                .directive
-                                .get_or_insert(directive.range);
-                        }
-                        None => {
-                            found.contexts.push(context);
-                            found.origins.push(ContextOrigin {
-                                directive: Some(directive.range),
-                                ..ContextOrigin::default()
-                            });
-                        }
-                    }
+                    found.add_declared(context, directive.range);
                 }
             }
             Err(message) => found.errors.push(DirectiveError {
@@ -193,8 +183,8 @@ pub fn file_contexts(
         // is a launch of its own.
         launches.retain(|launch| {
             let is_declared = found.contexts.iter().any(|declared| match launch.problem {
-                None => declares(db, python, declared, &launch.context),
-                Some(Problem::Skipped(_)) => names_call(declared, &launch.context),
+                None => declares(db, python, &declared.context, &launch.context),
+                Some(Problem::Skipped(_)) => names_call(&declared.context, &launch.context),
                 Some(Problem::Rejected(_)) => false,
             });
             !launch.call.is_main && !is_declared
@@ -206,6 +196,38 @@ pub fn file_contexts(
     }
     found.errors.extend(directives.fragment.map(conflict));
     found
+}
+
+/// What a file with the `fragment` directive at `fragment` has: no contexts, and an error for
+/// each declaration that names it. `project` is the project file if it names the file.
+fn fragment_contexts(
+    fragment: Range,
+    project: Option<&ProjectFile>,
+    directives: &ContextDirectives,
+) -> FileContexts {
+    let named = project.map(|project| DirectiveError {
+        rule: DiagnosticRule::ConflictingFragment,
+        range: fragment,
+        message: format!(
+            "A `config-name` in {} names this file, but the 'fragment' directive keeps it from running",
+            project.path.file_name().unwrap_or("the project file")
+        ),
+    });
+    let runs = directives.runs.iter().map(|run| conflict(run.range));
+    FileContexts {
+        status: FileStatus::Fragment,
+        errors: named.into_iter().chain(runs).collect(),
+        ..FileContexts::unknown()
+    }
+}
+
+/// The error of the directive at `range` in a file with both directives.
+fn conflict(range: Range) -> DirectiveError {
+    DirectiveError {
+        rule: DiagnosticRule::InvalidHydraParameter,
+        range,
+        message: "A file cannot have both a 'run' and a 'fragment' directive".to_string(),
+    }
 }
 
 /// Whether `declared` states the launch `call`.
@@ -242,13 +264,13 @@ fn add_python_launches(found: &mut FileContexts, launches: Vec<PythonLaunch>) {
     for launch in launches {
         let call = launch.call;
         match launch.problem {
-            None => {
-                found.contexts.push(launch.context);
-                found.origins.push(ContextOrigin {
+            None => found.contexts.push(FileContext {
+                context: launch.context,
+                origin: ContextOrigin {
                     python_call: Some(call),
                     ..ContextOrigin::default()
-                });
-            }
+                },
+            }),
             Some(Problem::Skipped(reason)) => found.skipped_calls.push(format!(
                 "The `compose` call at {call} is skipped, because hydrust cannot read its overrides: {reason}"
             )),
@@ -283,7 +305,7 @@ fn directive_contexts(
         // a directive does not give.
         context.base_directory = python.workspace_root(db).clone();
         match reach(db, python, open, context, path) {
-            Reach::Uncertain if launch_store(db, python, &context.entry).can_change() => {
+            Reach::Uncertain if context.can_change(db, python) => {
                 return Ok(None);
             }
             Reach::Reached | Reach::Uncertain => {}
@@ -311,6 +333,7 @@ fn directive_contexts(
     }
     Ok(Some(contexts))
 }
+
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::Position;
@@ -319,19 +342,11 @@ mod tests {
     use crate::compose::compose;
     use crate::compose::test_support::Fixture;
     use crate::config::NoOpenDocuments;
-    use crate::database::HydraDatabase;
-    use crate::python::test_support::test_db;
     use crate::yaml::parse;
-
-    fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        (db, python)
-    }
 
     /// Read the file at `path` from disk and find its contexts, with no project file.
     fn contexts_of(fixture: &Fixture, path: &str) -> FileContexts {
-        let (db, python) = env(fixture);
+        let (db, python) = fixture.env();
         let path = fixture.path(path);
         let content = std::fs::read_to_string(path.as_std_path()).unwrap();
         let parsed = parse(&content).unwrap();
@@ -408,9 +423,9 @@ mod tests {
         assert_eq!(found.contexts.len(), 2);
         assert_eq!(
             found
-                .origins
+                .contexts
                 .iter()
-                .map(|origin| origin.directive)
+                .map(|found| found.origin.directive)
                 .collect::<Vec<_>>(),
             [
                 Some(Range::new(Position::new(0, 11), Position::new(0, 80))),
@@ -418,27 +433,27 @@ mod tests {
             ]
         );
         assert_eq!(
-            found.contexts[0].primary_config.as_deref(),
+            found.contexts[0].context.primary_config.as_deref(),
             Some("../full/benchmark/sbc")
         );
         assert_eq!(
-            found.contexts[0].search_path.roots(),
+            found.contexts[0].context.search_path.roots,
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/benchmark")
             )]
         );
         assert_eq!(
-            found.contexts[1].primary_config.as_deref(),
+            found.contexts[1].context.primary_config.as_deref(),
             Some("benchmark/sbc")
         );
         assert_eq!(
-            found.contexts[1].search_path.roots(),
+            found.contexts[1].context.search_path.roots,
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/full")
             )]
         );
         assert_eq!(
-            found.contexts[1].overrides[0].to_string(),
+            found.contexts[1].context.overrides[0].to_string(),
             "predictor=baseline"
         );
     }
@@ -455,7 +470,7 @@ mod tests {
             "conf/config.yaml",
             "# hydrust: run[--main launch:main -cp . -cn config db=postgres]\na: 1\n",
         );
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let project = load_project_file(&db, &fixture.path(".")).unwrap().unwrap();
         let contexts = |path: &str| {
             let path = fixture.path(path);
@@ -474,7 +489,7 @@ mod tests {
         let from_project = contexts("conf/plain.yaml");
         assert_eq!(from_project.contexts.len(), 1);
         assert_eq!(
-            from_project.contexts[0].overrides[0].to_string(),
+            from_project.contexts[0].context.overrides[0].to_string(),
             "db=mysql"
         );
 
@@ -483,12 +498,12 @@ mod tests {
         let overrides: Vec<String> = both
             .contexts
             .iter()
-            .map(|context| context.overrides[0].to_string())
+            .map(|found| found.context.overrides[0].to_string())
             .collect();
         assert_eq!(overrides, ["db=mysql", "db=postgres"]);
-        assert_eq!(both.origins[0], ContextOrigin::default());
+        assert_eq!(both.contexts[0].origin, ContextOrigin::default());
         assert_eq!(
-            both.origins[1].directive.map(|range| range.start),
+            both.contexts[1].origin.directive.map(|range| range.start),
             Some(Position::new(0, 11))
         );
     }
@@ -502,7 +517,7 @@ mod tests {
         );
         fixture.write("conf/base.yaml", "# hydrust: fragment\na: 1\n");
         fixture.write("other/base.yaml", "# hydrust: fragment\na: 1\n");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let project = load_project_file(&db, &fixture.path(".")).unwrap().unwrap();
         for path in ["conf/base.yaml", "other/base.yaml"] {
             let path = fixture.path(path);
@@ -756,9 +771,12 @@ mod tests {
         let found = contexts_of(&fixture, "app/conf/db/mysql.yaml");
 
         assert_eq!(messages(&found), Vec::<&str>::new());
-        assert_eq!(found.contexts[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
-            found.contexts[0].search_path.roots(),
+            found.contexts[0].context.primary_config.as_deref(),
+            Some("config")
+        );
+        assert_eq!(
+            found.contexts[0].context.search_path.roots,
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("app/conf")
             )]
@@ -769,7 +787,7 @@ mod tests {
     fn the_primary_file_is_found_on_the_search_path() {
         let fixture = Fixture::with_launcher();
         fixture.write("conf/config.yaml", "a: 1\n");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let primary_file = |text: &str| {
             let context = Launch::parse_line(&format!("--main launch:main {text}"))
                 .unwrap()
@@ -798,9 +816,9 @@ mod tests {
             "# hydrust: run[--main launch:main -cp . -cn config]\nhydra:\n  searchpath:\n    - file://shared\n",
         );
         fixture.write("shared/db/mysql.yaml", "");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let found = contexts_of(&fixture, "conf/config.yaml");
-        let context = &found.contexts[0];
+        let context = &found.contexts[0].context;
 
         let resolved = context.resolve(&db, python, &NoOpenDocuments);
 
@@ -845,7 +863,7 @@ mod tests {
             "conf/config.yaml",
             "# hydrust: run[--main launch:main -cp . -cn config +experiment=*]\ndefaults:\n  - db: mysql\n",
         );
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let path = fixture.path("conf/config.yaml");
         let parsed = parse(&std::fs::read_to_string(path.as_std_path()).unwrap()).unwrap();
 
@@ -865,9 +883,12 @@ mod tests {
 
         for found in [directive, command_line] {
             assert_eq!(found.contexts.len(), 1);
-            assert_eq!(found.contexts[0].overrides[0].to_string(), "+experiment=*");
-            assert!(!found.contexts[0].unexpanded_wildcards);
-            let composition = compose(&db, python, &found.contexts[0]);
+            assert_eq!(
+                found.contexts[0].context.overrides[0].to_string(),
+                "+experiment=*"
+            );
+            assert!(!found.contexts[0].context.unexpanded_wildcards);
+            let composition = compose(&db, python, &found.contexts[0].context);
             assert_eq!(composition.errors, []);
             assert!(!composition.is_complete());
         }

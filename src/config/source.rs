@@ -1,7 +1,7 @@
 //! Where the text of a config comes from: an open editor buffer, or the file on disk.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use ruff_db::files::File;
@@ -10,7 +10,9 @@ use ruff_db::system::SystemPath;
 use salsa::Setter;
 
 use super::path::path_key;
+use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, ParsedYaml, parsed_yaml, parsed_yaml_file};
+use crate::yaml::inline_suppressions;
 
 /// The text of a config: an open editor buffer, or a file on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,13 +32,21 @@ impl ConfigDocument {
         }
     }
 
-    /// The text of the line `line`, 0-based.
-    pub fn line(self, db: &dyn ruff_db::Db, line: u32) -> Option<String> {
-        let nth = |text: &str| text.lines().nth(line as usize).map(str::to_string);
+    /// The rules that an `ignore` comment on the line `line`, 0-based, turns off.
+    pub(crate) fn ignored_rules(self, db: &dyn ruff_db::Db, line: u32) -> HashSet<DiagnosticRule> {
+        let rules = |text: &str| {
+            let line = text.lines().nth(line as usize);
+            line.map(inline_suppressions).unwrap_or_default()
+        };
         match self {
-            Self::Open(doc) => nth(doc.text(db)),
-            Self::Disk(file) | Self::Python(file) => nth(source_text(db, file).as_str()),
+            Self::Open(doc) => rules(doc.text(db)),
+            Self::Disk(file) | Self::Python(file) => rules(source_text(db, file).as_str()),
         }
+    }
+
+    /// Whether an `ignore` comment on the line `line`, 0-based, turns off `rule`.
+    pub(crate) fn ignores(self, db: &dyn ruff_db::Db, line: u32, rule: DiagnosticRule) -> bool {
+        self.ignored_rules(db, line).contains(&rule)
     }
 }
 
@@ -75,7 +85,7 @@ impl OpenSet {
         let by_path = documents
             .into_iter()
             .filter(|doc| !doc.text(db).is_empty())
-            .filter_map(|doc| Some((path_key(doc.path(db)?.as_str(), cfg!(windows)), doc)))
+            .filter_map(|doc| Some((path_key(doc.path(db)?), doc)))
             .collect();
         Self {
             by_path: Arc::new(by_path),
@@ -93,9 +103,7 @@ impl OpenSet {
 
 impl OpenDocuments for OpenSet {
     fn open_document(&self, path: &SystemPath) -> Option<Document> {
-        self.by_path
-            .get(&path_key(path.as_str(), cfg!(windows)))
-            .copied()
+        self.by_path.get(&path_key(path)).copied()
     }
 }
 
@@ -122,7 +130,7 @@ pub fn add_editor_document(db: &mut dyn salsa::Database, doc: Document) {
     let Some(path) = doc.path(db) else {
         return;
     };
-    let key = path_key(path.as_str(), cfg!(windows));
+    let key = path_key(path);
     let documents = EditorDocuments::get(db);
     let mut by_path = documents.by_path(db).clone();
     by_path.insert(key, doc);
@@ -165,14 +173,16 @@ impl<'a> EditorOpen<'a> {
 
 impl OpenDocuments for EditorOpen<'_> {
     fn open_document(&self, path: &SystemPath) -> Option<Document> {
-        let key = path_key(path.as_str(), cfg!(windows));
+        let key = path_key(path);
         self.read.borrow_mut().push(key.clone());
         editor_document(self.db, EditorPath::new(self.db, key))
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::path::path_text_key;
     use crate::database::HydraDatabase;
     use crate::python::test_support::filesystem_root;
 
@@ -197,7 +207,7 @@ mod tests {
 
     #[test]
     fn path_key_joins_the_windows_forms_of_one_path() {
-        let key = |path: &str| path_key(path, true);
+        let key = |path: &str| path_text_key(path, true);
         assert_eq!(
             key(r"c:\Users\me\conf\db\new.yaml"),
             r"C:\Users\me\conf\db\new.yaml"
@@ -208,6 +218,6 @@ mod tests {
         );
         assert_eq!(key(r"\\server\share\a.yaml"), r"\\server\share\a.yaml");
         // Elsewhere a `\` is a file name character, and the case of a name counts.
-        assert_eq!(path_key(r"/c:/a\b.yaml", false), r"/c:/a\b.yaml");
+        assert_eq!(path_text_key(r"/c:/a\b.yaml", false), r"/c:/a\b.yaml");
     }
 }

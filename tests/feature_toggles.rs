@@ -28,20 +28,7 @@ async fn test_hover_disabled_returns_none() {
         .unwrap();
 
     let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
+        .hover("config.yaml", Position::new(target_line as u32, 13))
         .await;
 
     assert!(res.is_none(), "Hover should return None when disabled");
@@ -65,23 +52,7 @@ async fn test_goto_definition_disabled_returns_none() {
         .unwrap();
 
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("config.yaml", Position::new(target_line as u32, 13))
         .await;
 
     assert!(
@@ -108,21 +79,7 @@ async fn test_signature_help_disabled_returns_none() {
         .unwrap();
 
     let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
+        .signature_help("config.yaml", Position::new(target_line as u32, 13))
         .await;
 
     assert!(
@@ -141,19 +98,7 @@ async fn test_semantic_tokens_disabled_returns_none() {
     let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
     ctx.open_document("config.yaml", content.clone()).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("config.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("config.yaml").await;
 
     assert!(
         res.is_none(),
@@ -176,22 +121,7 @@ async fn test_diagnostics_disabled_produces_no_diagnostics() {
     // published they would appear in the response stream before the hover reply.
     // The response() helper already skips diagnostic notifications, so if we
     // reach here without hanging the test passes.
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 0,
-                    character: 0,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.hover("config.yaml", Position::new(0, 0)).await;
 
     // The hover at line 0, char 0 (a comment) should return None
     assert!(res.is_none());
@@ -217,20 +147,7 @@ async fn test_defaults_all_features_enabled() {
 
     // Hover should work when all defaults are enabled
     let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
+        .hover("config.yaml", Position::new(target_line as u32, 13))
         .await;
 
     assert!(

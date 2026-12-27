@@ -3,7 +3,7 @@
 use super::error::{Cause, OverrideFix};
 use super::loaded_config::Inclusion;
 use crate::config::{option_list, parent_group, unquote};
-use crate::yaml::{PackageHeader, normalize_config_path};
+use crate::yaml::{PackageHeader, normalize_config_path, resolve_config_path};
 
 const GLOBAL: &str = "_global_";
 
@@ -56,6 +56,30 @@ pub(super) struct ListedDefault {
 }
 
 impl ListedDefault {
+    /// A default that no config holds: the primary config, or a `+group=option` override.
+    pub(super) fn at_root(target: Target, included_by: Inclusion, cause: Cause) -> Self {
+        Self {
+            target,
+            package: None,
+            optional: false,
+            parent_group: String::new(),
+            parent_package: String::new(),
+            included_by,
+            cause,
+            choice: None,
+        }
+    }
+
+    /// The override key of a group default. A config default has none.
+    pub(super) fn choice_key(&self, legacy: bool) -> Option<String> {
+        matches!(self.target, Target::Group { .. }).then(|| self.override_key(legacy))
+    }
+
+    /// What selects the config: a choice for the group, else the default itself.
+    pub(super) fn choice_cause(&self) -> Cause {
+        self.choice.as_ref().unwrap_or(&self.cause).clone()
+    }
+
     pub(super) fn written_path(&self) -> &str {
         match &self.target {
             Target::Group { group, .. } => group,
@@ -65,7 +89,7 @@ impl ListedDefault {
 
     pub(super) fn group_path(&self) -> String {
         match &self.target {
-            Target::Group { group, .. } => absolute(&self.parent_group, group),
+            Target::Group { group, .. } => resolve_config_path(&self.parent_group, group),
             Target::Config { .. } => {
                 let config_path = self.config_path();
                 parent_group(&config_path).to_string()
@@ -87,7 +111,7 @@ impl ListedDefault {
                 self.group_path(),
                 option.as_deref().unwrap_or_default()
             )),
-            Target::Config { path } => absolute(&self.parent_group, path),
+            Target::Config { path } => resolve_config_path(&self.parent_group, path),
         }
     }
 
@@ -202,15 +226,6 @@ impl ListedDefault {
                 }
             })
             .collect()
-    }
-}
-
-/// `path` from the root of the search path: relative to `parent_group` unless it starts
-/// with `/`.
-fn absolute(parent_group: &str, path: &str) -> String {
-    match path.strip_prefix('/') {
-        Some(absolute) => normalize_config_path(absolute),
-        None => normalize_config_path(&format!("{parent_group}/{path}")),
     }
 }
 

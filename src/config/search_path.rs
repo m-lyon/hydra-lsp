@@ -4,7 +4,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::glob::normalize;
 use super::overrides::{Override, OverrideKind};
-use super::tree::Source;
+use super::tree::{HYDRA_KEY, Source};
 use super::value::parse_value;
 use crate::yaml::ConfigNode;
 
@@ -38,7 +38,7 @@ impl SearchPathRoot {
 /// The roots of the `hydra.searchpath` key of the config `tree`, in order.
 pub fn hydra_searchpath(tree: &ConfigNode) -> Vec<SearchPathRoot> {
     let Some(items) = tree
-        .get_path(&["hydra", "searchpath"])
+        .get_path(&[HYDRA_KEY, "searchpath"])
         .and_then(ConfigNode::items)
     else {
         return Vec::new();
@@ -91,14 +91,6 @@ impl ConfigSearchPath {
         Self { roots }
     }
 
-    pub fn roots(&self) -> &[SearchPathRoot] {
-        &self.roots
-    }
-
-    pub fn push(&mut self, root: SearchPathRoot) {
-        self.roots.push(root);
-    }
-
     pub fn extend(&mut self, roots: Vec<SearchPathRoot>) {
         self.roots.extend(roots);
     }
@@ -118,6 +110,7 @@ pub(crate) fn search_path_root(text: &str, base: &SystemPath) -> SearchPathRoot 
         other => other,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,8 +162,8 @@ mod tests {
 
         let mut search_path = ConfigSearchPath::new(vec![SearchPathRoot::parse("conf")]);
         search_path.extend_from_config(&config);
-        assert_eq!(search_path.roots()[0], SearchPathRoot::parse("conf"));
-        assert_eq!(search_path.roots()[1..], expected);
+        assert_eq!(search_path.roots[0], SearchPathRoot::parse("conf"));
+        assert_eq!(search_path.roots[1..], expected);
     }
 
     #[test]

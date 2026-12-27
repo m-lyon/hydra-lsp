@@ -114,7 +114,7 @@ impl<'a> Merged<'a> {
     /// What the dataclasses of the launch do not accept, where the config is known.
     pub(super) fn take_errors(&mut self) -> Vec<ComposeError> {
         let rejected = std::mem::take(&mut self.rejected);
-        if self.unknown.iter().any(|unknown| unknown.path().is_none()) {
+        if self.unknown.iter().any(Unknown::affects_all) {
             return Vec::new();
         }
         rejected
@@ -387,10 +387,7 @@ impl<'a> Merged<'a> {
         let Some(hint) = value.hint.clone() else {
             return;
         };
-        let is_container = matches!(
-            node.kind,
-            ComposedKind::Mapping(_) | ComposedKind::Sequence(_)
-        );
+        let is_container = node.is_container();
         match hint.class().cloned() {
             Some(class) if node.mapping().is_some() => {
                 // The dataclass adds its keys, and no value.
@@ -651,72 +648,20 @@ impl<'a> Merged<'a> {
         }
         // Hydra looks for the key through interpolations, and sets it without them.
         let parent = self.view().lookup(&[], parents);
-        let existing = match &parent {
-            Lookup::Found(parent) => self.existing(parent, last),
-            _ => None,
-        };
-
         if item.kind == OverrideKind::Delete {
-            if parent == Lookup::Unresolved {
-                self.unknown.push(Unknown {
-                    cause: Cause::Override(index),
-                    kind: UnknownKind::DeleteThroughInterpolation,
-                });
-                return None;
-            }
-            if parent == Lookup::Hidden {
-                return None;
-            }
-            let (Some(existing), Lookup::Found(parent)) = (existing, &parent) else {
-                return Some(ComposeErrorKind::DeleteKeyNotFound { key });
-            };
-            if let Some(text) = &item.value
-                && let Some((written, value)) = different_values(text, existing)
-            {
-                return Some(ComposeErrorKind::DeleteOtherValue {
-                    key,
-                    written,
-                    value,
-                });
-            }
-            let mut deleted = parent.clone();
-            deleted.push((*last).to_string());
-            if let Some(error) = self.frozen_error(&deleted) {
-                return Some(error);
-            }
-            match select_mut(&mut self.root, parent).map(|parent| &mut parent.kind) {
-                Some(ComposedKind::Mapping(mapping)) => {
-                    // Hydra opens the root of the config only.
-                    if let Some(class) = mapping.class.as_ref().filter(|_| !parent.is_empty()) {
-                        return Some(ComposeErrorKind::DeleteKeyOfClass {
-                            key,
-                            class: class.name.clone(),
-                        });
-                    }
-                    mapping.remove(last);
-                }
-                Some(ComposedKind::Sequence(items)) => {
-                    if let Some(position) = last.parse().ok().filter(|index| *index < items.len()) {
-                        items.remove(position);
-                    }
-                }
-                _ => {}
-            }
-            self.forget_unknown(&deleted);
-            return None;
+            return self.delete(item, index, parent, last);
         }
 
+        let exists =
+            matches!(&parent, Lookup::Found(parent) if self.existing(parent, last).is_some());
         let source = Source::Override(index);
         let value = parse_value(item.value.as_deref().unwrap_or_default(), source);
-        let is_container = matches!(
-            value.kind,
-            ComposedKind::Mapping(_) | ComposedKind::Sequence(_)
-        );
+        let is_container = value.is_container();
         let rejected = match item.kind {
             OverrideKind::Change if select(&self.root, &path).is_none() => {
                 Some(ComposeErrorKind::KeyNotFound { key })
             }
-            OverrideKind::Add if existing.is_some() && !is_container => {
+            OverrideKind::Add if exists && !is_container => {
                 Some(ComposeErrorKind::KeyExists { key })
             }
             _ => None,
@@ -727,6 +672,67 @@ impl<'a> Merged<'a> {
         }
         self.set(&path, value, source);
         rejected
+    }
+
+    /// Apply `item`, the override at `index`, which deletes the key `last` of the container at
+    /// `parent`. The reason is returned when Hydra rejects it.
+    fn delete(
+        &mut self,
+        item: &Override,
+        index: usize,
+        parent: Lookup,
+        last: &str,
+    ) -> Option<ComposeErrorKind> {
+        let key = item.key.clone();
+        let parent = match parent {
+            Lookup::Found(parent) => parent,
+            Lookup::Unresolved => {
+                self.unknown.push(Unknown {
+                    cause: Cause::Override(index),
+                    kind: UnknownKind::DeleteThroughInterpolation,
+                });
+                return None;
+            }
+            Lookup::Hidden => return None,
+            Lookup::Absent => return Some(ComposeErrorKind::DeleteKeyNotFound { key }),
+        };
+        let Some(existing) = self.existing(&parent, last) else {
+            return Some(ComposeErrorKind::DeleteKeyNotFound { key });
+        };
+        if let Some(text) = &item.value
+            && let Some((written, value)) = different_values(text, existing)
+        {
+            return Some(ComposeErrorKind::DeleteOtherValue {
+                key,
+                written,
+                value,
+            });
+        }
+        let mut deleted = parent.clone();
+        deleted.push(last.to_string());
+        if let Some(error) = self.frozen_error(&deleted) {
+            return Some(error);
+        }
+        match select_mut(&mut self.root, &parent).map(|parent| &mut parent.kind) {
+            Some(ComposedKind::Mapping(mapping)) => {
+                // Hydra opens the root of the config only.
+                if let Some(class) = mapping.class.as_ref().filter(|_| !parent.is_empty()) {
+                    return Some(ComposeErrorKind::DeleteKeyOfClass {
+                        key,
+                        class: class.name.clone(),
+                    });
+                }
+                mapping.remove(last);
+            }
+            Some(ComposedKind::Sequence(items)) => {
+                if let Some(position) = last.parse().ok().filter(|index| *index < items.len()) {
+                    items.remove(position);
+                }
+            }
+            _ => {}
+        }
+        self.forget_unknown(&deleted);
+        None
     }
 
     /// The error of an override that sets `path` to `value`, if a frozen dataclass has it.
@@ -840,8 +846,9 @@ mod tests {
     use super::*;
     use crate::compose::composition::Composition;
     use crate::compose::test_support::{
-        Fixture, app, composed, config, errors, json, range, supplier, unknown,
+        Fixture, app, composed, config, errors, json, supplier, unknown,
     };
+    use crate::yaml::test_support::range;
     use tower_lsp::lsp_types::Range;
 
     /// The path from the fixture, range and text of the scalar at `path`.

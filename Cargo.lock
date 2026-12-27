@@ -828,7 +828,6 @@ name = "hydrust"
 version = "0.8.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "clap",
  "colored",
  "criterion",

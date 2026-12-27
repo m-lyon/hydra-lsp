@@ -56,95 +56,93 @@ impl HydraLspBackend {
     }
 
     pub(super) async fn initialized_notification(&self, _params: InitializedParams) {
-        // Register file watchers dynamically so the server owns the single
-        // source of truth for which paths trigger `did_change_watched_files`
-        // (see `WATCHED_PY_GLOB`). The client creates the watchers on its side
-        // in response and forwards matching events back to us.
-        if self.negotiated().watched_files {
-            // Workspace folders: the client matches this string glob against
-            // them, covering first-party sources and any in-workspace `.venv`.
-            let mut watchers = vec![
-                FileSystemWatcher {
-                    glob_pattern: GlobPattern::String(WATCHED_PY_GLOB.to_string()),
-                    // `None` = watch for create, change, and delete.
-                    kind: None,
-                },
-                FileSystemWatcher {
-                    glob_pattern: GlobPattern::String(watched_project_file_glob()),
-                    kind: None,
-                },
-                FileSystemWatcher {
-                    glob_pattern: GlobPattern::String(WATCHED_YAML_GLOB.to_string()),
-                    kind: None,
-                },
-            ];
-
-            // Out-of-workspace Python search paths (external site-packages,
-            // editable `.pth` targets) live outside the workspace folders, so the
-            // string glob above never matches them. Watch each as a relative
-            // pattern based at its directory.
-            //
-            // Symlink model (matches ty / PyCharm: we register the exact
-            // roots the resolver interns under — site-packages roots are already
-            // canonical via ty's environment discovery — and rely on the OS
-            // reporting events under that same path. We keep no real-path to symlink
-            // reverse map, and macOS FSEvents does not fire under symlinked
-            // directories; both are accepted limitations. Do NOT re-canonicalize
-            // roots here, or watched paths would diverge from interned keys.
-            if self.client_features().relative_patterns {
-                for ancestor in self.workspace_ancestors() {
-                    if let Ok(base_uri) = Url::from_directory_path(&ancestor) {
-                        watchers.push(FileSystemWatcher {
-                            glob_pattern: GlobPattern::Relative(RelativePattern {
-                                base_uri: OneOf::Right(base_uri),
-                                pattern: ancestor_project_file_glob(),
-                            }),
-                            kind: None,
-                        });
-                    }
-                }
-                for root in self.out_of_workspace_search_roots() {
-                    if let Ok(base_uri) = Url::from_directory_path(&root) {
-                        watchers.push(FileSystemWatcher {
-                            glob_pattern: GlobPattern::Relative(RelativePattern {
-                                base_uri: OneOf::Right(base_uri),
-                                pattern: WATCHED_PY_GLOB.to_string(),
-                            }),
-                            kind: None,
-                        });
-                    }
-                }
-            } else {
-                self.outbox.log(
-                    MessageType::WARNING,
-                    "Client lacks relative-pattern watcher support; on-disk changes to \
-                         out-of-workspace site-packages/.pth dirs will not invalidate caches",
-                );
-            }
-
-            let registration = Registration {
-                id: "hydra-watched-files".to_string(),
-                method: "workspace/didChangeWatchedFiles".to_string(),
-                register_options: Some(
-                    serde_json::to_value(DidChangeWatchedFilesRegistrationOptions { watchers })
-                        .expect("watcher registration options serialize"),
-                ),
-            };
-            self.outbox.register_capability(vec![registration]);
-        } else {
-            self.outbox.log(
-                MessageType::WARNING,
-                "Client lacks workspace/didChangeWatchedFiles dynamic registration; \
-                     on-disk Python/.pth changes will not invalidate caches",
-            );
-        }
-
+        self.register_file_watchers();
         self.outbox
             .log(MessageType::INFO, "Hydrust Server initialized");
 
         if self.settings.read().features.diagnostics {
             self.start_python_search().await;
         }
+    }
+
+    /// Register file watchers dynamically so the server owns the single
+    /// source of truth for which paths trigger `did_change_watched_files`
+    /// (see `WATCHED_PY_GLOB`). The client creates the watchers on its side
+    /// in response and forwards matching events back to us.
+    fn register_file_watchers(&self) {
+        if !self.negotiated().watched_files {
+            self.outbox.log(
+                MessageType::WARNING,
+                "Client lacks workspace/didChangeWatchedFiles dynamic registration; \
+                     on-disk Python/.pth changes will not invalidate caches",
+            );
+            return;
+        }
+        // Workspace folders: the client matches these string globs against
+        // them, covering first-party sources and any in-workspace `.venv`.
+        let globs = [
+            WATCHED_PY_GLOB.to_string(),
+            watched_project_file_glob(),
+            WATCHED_YAML_GLOB.to_string(),
+        ];
+        let mut watchers: Vec<_> = globs
+            .into_iter()
+            .map(|glob| FileSystemWatcher {
+                glob_pattern: GlobPattern::String(glob),
+                // `None` = watch for create, change, and delete.
+                kind: None,
+            })
+            .collect();
+        if self.client_features().relative_patterns {
+            watchers.extend(self.outside_watchers());
+        } else {
+            self.outbox.log(
+                MessageType::WARNING,
+                "Client lacks relative-pattern watcher support; on-disk changes to \
+                         out-of-workspace site-packages/.pth dirs will not invalidate caches",
+            );
+        }
+
+        let registration = Registration {
+            id: "hydra-watched-files".to_string(),
+            method: "workspace/didChangeWatchedFiles".to_string(),
+            register_options: Some(
+                serde_json::to_value(DidChangeWatchedFilesRegistrationOptions { watchers })
+                    .expect("watcher registration options serialize"),
+            ),
+        };
+        self.outbox.register_capability(vec![registration]);
+    }
+
+    /// The watchers of the directories outside the workspace, each a relative pattern based at
+    /// its directory: the string globs never match them. They are the ancestors that can hold
+    /// a project file, and the Python search paths (external site-packages, editable `.pth`
+    /// targets).
+    ///
+    /// Symlink model (matches ty / PyCharm: we register the exact
+    /// roots the resolver interns under — site-packages roots are already
+    /// canonical via ty's environment discovery — and rely on the OS
+    /// reporting events under that same path. We keep no real-path to symlink
+    /// reverse map, and macOS FSEvents does not fire under symlinked
+    /// directories; both are accepted limitations. Do NOT re-canonicalize
+    /// roots here, or watched paths would diverge from interned keys.
+    fn outside_watchers(&self) -> Vec<FileSystemWatcher> {
+        let watcher = |directory, pattern| {
+            let base_uri = Url::from_directory_path(&directory).ok()?;
+            Some(FileSystemWatcher {
+                glob_pattern: GlobPattern::Relative(RelativePattern {
+                    base_uri: OneOf::Right(base_uri),
+                    pattern,
+                }),
+                kind: None,
+            })
+        };
+        let ancestors = self.workspace_ancestors().into_iter();
+        let roots = self.out_of_workspace_search_roots().into_iter();
+        ancestors
+            .filter_map(|ancestor| watcher(ancestor, ancestor_project_file_glob()))
+            .chain(roots.filter_map(|root| watcher(root, WATCHED_PY_GLOB.to_string())))
+            .collect()
     }
 
     /// Search the Python files of the workspace for Hydra calls before a config is opened, and
@@ -200,6 +198,7 @@ impl HydraLspBackend {
         Ok(())
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::fs;

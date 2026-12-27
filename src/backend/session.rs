@@ -258,6 +258,7 @@ impl HydraLspBackend {
         })
     }
 }
+
 #[cfg(test)]
 mod tests {
     use ruff_db::system::SystemPath;

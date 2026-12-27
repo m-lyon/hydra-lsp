@@ -4,7 +4,6 @@ mod common;
 
 use std::fs;
 
-use tower_lsp::lsp_types::request::GotoDefinition;
 use tower_lsp::lsp_types::*;
 
 use crate::common::*;
@@ -15,23 +14,17 @@ const LAUNCHER: &str =
 /// A workspace with `files`, each with no content.
 async fn context(files: &[&str]) -> TestContext {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    write(&ctx, "launch.py", LAUNCHER);
+    ctx.write("launch.py", LAUNCHER);
     for file in files {
-        write(&ctx, file, "");
+        ctx.write(file, "");
     }
     ctx.initialize().await;
     ctx
 }
 
-fn write(ctx: &TestContext, path: &str, contents: &str) {
-    let path = ctx.workspace.path().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
-
 async fn open(ctx: &mut TestContext, path: &str, contents: &str) {
-    write(ctx, path, contents);
-    ctx.open_document(path, contents.to_string()).await;
+    ctx.write(path, contents);
+    ctx.open_document(path, contents).await;
 }
 
 /// The files that open from the first `text` in the config `path`, from the workspace.
@@ -42,24 +35,8 @@ async fn files(ctx: &mut TestContext, path: &str, text: &str) -> Vec<String> {
         .enumerate()
         .find_map(|(line, content)| Some((line, content.find(text)?)))
         .unwrap();
-    let response = ctx
-        .request::<GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri(path),
-                },
-                position: Position::new(line as u32, column as u32 + 1),
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
-        .await;
-    let locations = match response {
-        None => Vec::new(),
-        Some(GotoDefinitionResponse::Scalar(location)) => vec![location],
-        Some(GotoDefinitionResponse::Array(locations)) => locations,
-        Some(other) => panic!("unexpected {other:?}"),
-    };
+    let position = Position::new(line as u32, column as u32 + 1);
+    let locations = ctx.definitions(path, position).await;
     let root = ctx.doc_uri("");
     locations
         .into_iter()

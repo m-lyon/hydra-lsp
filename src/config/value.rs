@@ -4,7 +4,6 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use saphyr::ScalarStyle;
 
 use super::tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
 use crate::yaml::{ConfigScalar, Scalar};
@@ -70,11 +69,7 @@ pub(crate) fn parse_value(text: &str, source: Source) -> ComposedNode {
                 .collect(),
         )
     } else if let Some(inner) = enclosed(text, '{', '}') {
-        let mut mapping = ComposedMapping {
-            entries: Vec::new(),
-            sources: vec![source],
-            class: None,
-        };
+        let mut mapping = ComposedMapping::new(source);
         for item in split_top_level(inner, ',') {
             let parts = split_top_level(item, ':');
             let [key, ..] = parts.as_slice() else {
@@ -93,10 +88,7 @@ pub(crate) fn parse_value(text: &str, source: Source) -> ComposedNode {
         }
         ComposedKind::Mapping(mapping)
     } else if let Some(text) = unquoted(text) {
-        ComposedKind::Scalar(Scalar {
-            text,
-            style: ScalarStyle::SingleQuoted,
-        })
+        ComposedKind::Scalar(Scalar::string(&text))
     } else if function_name(text).is_some() {
         ComposedKind::Other
     } else {
@@ -108,30 +100,23 @@ pub(crate) fn parse_value(text: &str, source: Source) -> ComposedNode {
 /// A bare value, with the type Hydra gives it. The scalar is written so that
 /// [`Scalar::config_value`] gives the same type.
 fn primitive(text: &str) -> Scalar {
-    let plain = |text: String| Scalar {
-        text,
-        style: ScalarStyle::Plain,
-    };
     if text.eq_ignore_ascii_case("null") {
-        plain("null".to_string())
+        Scalar::plain("null")
     } else if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false") {
-        plain(text.to_ascii_lowercase())
+        Scalar::plain(&text.to_ascii_lowercase())
     } else if INT.is_match(text) {
-        plain(text.to_string())
+        Scalar::plain(text)
     } else if FLOAT.is_match(text) {
         let digits = text.trim_start_matches(['+', '-']);
         if digits.eq_ignore_ascii_case("inf") || digits.eq_ignore_ascii_case("nan") {
             let sign = &text[..text.len() - digits.len()];
-            plain(format!("{sign}.{}", digits.to_ascii_lowercase()))
+            Scalar::plain(&format!("{sign}.{}", digits.to_ascii_lowercase()))
         } else {
-            plain(text.to_string())
+            Scalar::plain(text)
         }
     } else {
         // A string, also when YAML reads the text as another type, as it does `yes`.
-        Scalar {
-            text: text.to_string(),
-            style: ScalarStyle::SingleQuoted,
-        }
+        Scalar::string(text)
     }
 }
 
@@ -237,6 +222,7 @@ pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
     parts.push(&text[start..]);
     parts
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

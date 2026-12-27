@@ -107,7 +107,8 @@ fn fm4_inline_args_with_earlier_astral_char() {
     let args = obj.args.as_ref().expect("_args_ should be present");
     let inline = args
         .value
-        .as_ref()
+        .known()
+        .and_then(Option::as_ref)
         .expect("_args_ should be an inline flow sequence");
 
     // `  _args_: ` is 10 cols; the bracket sits at UTF-16 column 10.

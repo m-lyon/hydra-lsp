@@ -114,15 +114,7 @@ impl ComposedNode {
     }
 
     pub(crate) fn empty_mapping(source: Source) -> Self {
-        Self {
-            source,
-            kind: ComposedKind::Mapping(ComposedMapping {
-                entries: Vec::new(),
-                sources: vec![source],
-                class: None,
-            }),
-            hint: None,
-        }
+        Self::untyped(source, ComposedKind::Mapping(ComposedMapping::new(source)))
     }
 
     /// The config tree `node` of the config `config`.
@@ -140,11 +132,7 @@ impl ComposedNode {
                     .collect(),
             ),
             NodeKind::Mapping(entries) => {
-                let mut mapping = ComposedMapping {
-                    entries: Vec::with_capacity(entries.len()),
-                    sources: vec![source],
-                    class: None,
-                };
+                let mut mapping = ComposedMapping::new(source);
                 // As in PyYAML, merged entries come first, so a key written here replaces them.
                 let (merges, own): (Vec<_>, Vec<_>) = entries.iter().partition(|e| is_merge_key(e));
                 for merge in merges {
@@ -172,18 +160,14 @@ impl ComposedNode {
 
     /// This node under the keys of `package`, each a mapping that `source` creates.
     pub(crate) fn at_package(self, package: &[&str], source: Source) -> Self {
-        package.iter().rev().fold(self, |value, key| Self {
-            source,
-            kind: ComposedKind::Mapping(ComposedMapping {
-                entries: vec![ComposedEntry {
-                    key: (*key).to_string(),
-                    key_source: source,
-                    value,
-                }],
-                sources: vec![source],
-                class: None,
-            }),
-            hint: None,
+        package.iter().rev().fold(self, |value, key| {
+            let mut mapping = ComposedMapping::new(source);
+            mapping.put(ComposedEntry {
+                key: (*key).to_string(),
+                key_source: source,
+                value,
+            });
+            Self::untyped(source, ComposedKind::Mapping(mapping))
         })
     }
 
@@ -230,8 +214,45 @@ impl ComposedNode {
     }
 
     /// The value at the end of `path`, a chain of mapping keys.
-    pub fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
+    #[cfg(test)]
+    pub(crate) fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
         path.iter().try_fold(self, |node, key| node.get(key))
+    }
+
+    /// Whether this is a mapping or a list.
+    pub(crate) fn is_container(&self) -> bool {
+        matches!(
+            self.kind,
+            ComposedKind::Mapping(_) | ComposedKind::Sequence(_)
+        )
+    }
+
+    /// Call `visit` with this node and each node below it, a parent first. `path` is the path of
+    /// this node.
+    pub(crate) fn walk<'a>(
+        &'a self,
+        path: &mut Vec<String>,
+        visit: &mut impl FnMut(&[String], &'a ComposedNode),
+    ) {
+        visit(path, self);
+        let mut child = |key: String, node: &'a ComposedNode| {
+            path.push(key);
+            node.walk(path, visit);
+            path.pop();
+        };
+        match &self.kind {
+            ComposedKind::Mapping(mapping) => {
+                for entry in &mapping.entries {
+                    child(entry.key.clone(), &entry.value);
+                }
+            }
+            ComposedKind::Sequence(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    child(index.to_string(), item);
+                }
+            }
+            ComposedKind::Scalar(_) | ComposedKind::Other => {}
+        }
     }
 
     /// Whether OmegaConf reads this node as `None`.
@@ -272,10 +293,7 @@ pub(crate) fn config_node(node: &ComposedNode) -> ConfigNode {
                 .map(|entry| ConfigEntry {
                     key: ConfigNode {
                         range: entry.key_source.range().unwrap_or_default(),
-                        kind: NodeKind::Scalar(Scalar {
-                            text: entry.key.clone(),
-                            style: ScalarStyle::SingleQuoted,
-                        }),
+                        kind: NodeKind::Scalar(Scalar::string(&entry.key)),
                     },
                     value: config_node(&entry.value),
                 })
@@ -298,6 +316,15 @@ fn is_merge_key(entry: &ConfigEntry) -> bool {
 }
 
 impl ComposedMapping {
+    /// A mapping with no key, which `source` creates.
+    pub(crate) fn new(source: Source) -> Self {
+        Self {
+            entries: Vec::new(),
+            sources: vec![source],
+            class: None,
+        }
+    }
+
     /// Add the entries of `value`, the mapping or list of mappings under a merge key.
     fn add_merged(&mut self, value: &ConfigNode, config: ConfigId) {
         let mappings = match &value.kind {

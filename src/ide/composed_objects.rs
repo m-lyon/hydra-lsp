@@ -5,16 +5,16 @@ use std::collections::HashSet;
 
 use ruff_db::system::SystemPath;
 use saphyr::ScalarStyle;
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use crate::compose::Composition;
 use crate::config::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
 use crate::rules::DiagnosticRule;
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigScalar, ConfigValue, ConvertMode, HYDRA_KEYWORDS,
-    HydraObject, HydraParameter, InstantiateOptions, MissingValue, PARTIAL_KEY, Parameter,
-    PositionedValue, RECURSIVE_KEY, Scalar, Setting, TARGET_KEY, YamlValue, inline_suppressions,
-    is_interpolation, utf16_len,
+    HydraObject, HydraParameter, InlineArgsText, InstantiateOptions, KeywordValue, MissingValue,
+    PARTIAL_KEY, Parameter, PositionedValue, RECURSIVE_KEY, Scalar, TARGET_KEY, YamlValue,
+    is_interpolation, line_range, utf16_len,
 };
 
 /// The call that `node`, a node of `composition`, describes. Its positions are made up.
@@ -94,10 +94,7 @@ impl<'a> ComposedObjects<'a> {
         else {
             return HashSet::new();
         };
-        document
-            .line(self.db, range.start.line)
-            .map(|line| inline_suppressions(&line))
-            .unwrap_or_default()
+        document.ignored_rules(self.db, range.start.line)
     }
 
     /// The options of the `# hydrust: convert[...]` and `recursive[...]` directives of the
@@ -163,6 +160,7 @@ impl<'a> ComposedObjects<'a> {
         value
     }
 
+    /// The mapping `mapping`, which has the `_target_` entry `target`.
     fn object(
         &mut self,
         mapping: &ComposedMapping,
@@ -170,110 +168,38 @@ impl<'a> ComposedObjects<'a> {
         text: &Scalar,
         options: InstantiateOptions,
     ) -> ConfigValue {
-        let key = self.range(target.key_source);
-        let value = self.range(target.value.source);
-        let quoted = matches!(
-            text.style,
-            ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
-        );
-        let value_start = value.start.character + u32::from(quoted);
         let index = self.objects.len();
-        let partial = self.keyword(mapping, PARTIAL_KEY, bool_value, false);
-        let partial_unknown = mapping
-            .entry(PARTIAL_KEY)
-            .is_some_and(|entry| is_interpolated(&entry.value));
-        self.objects.push(HydraObject {
-            target: HydraParameter {
-                value: text.text.clone(),
-                line: key.start.line,
-                invalid: false,
-                key_start: key.start.character,
-                value_start,
-                value_end: value_start + utf16_len(&text.text),
-            },
+        let object = HydraObject {
+            target: self.target(target, text),
             parameters: Vec::new(),
             suppressed_rules: self.ignored(target.key_source),
-            partial,
-            partial_unknown,
-            recursive: self.keyword(mapping, RECURSIVE_KEY, bool_value, false),
-            convert: self.keyword(
-                mapping,
-                CONVERT_KEY,
-                |scalar| scalar.text.parse().ok(),
-                ConvertMode::None,
-            ),
+            partial: self.keyword(mapping, PARTIAL_KEY, bool_value),
+            recursive: self.keyword(mapping, RECURSIVE_KEY, bool_value),
+            convert: self.keyword(mapping, CONVERT_KEY, convert_value),
             args: None,
-            args_unknown: false,
             instantiate_options: options.or(self.file_options(target.key_source)),
-        });
+        };
+        self.objects.push(object);
 
         let mut parameters = Vec::new();
         let mut positional = Vec::new();
         let mut entries = Vec::with_capacity(mapping.entries.len());
         for entry in &mapping.entries {
             let key = entry.key.as_str();
-            if key == ARGS_KEY {
-                let range = self.range(entry.key_source);
-                let items = entry.value.items();
-                let unknown = is_interpolated(&entry.value);
-                self.objects[index].args_unknown = unknown;
-                self.objects[index].args = Some(HydraParameter {
-                    value: None,
-                    line: range.start.line,
-                    invalid: items.is_none() && !unknown,
-                    key_start: range.start.character,
-                    value_start: range.end.character,
-                    value_end: range.end.character,
-                });
-                self.path.push(ARGS_KEY.to_string());
-                for (position, item) in items.unwrap_or_default().iter().enumerate() {
-                    let position = position.to_string();
-                    let value_range = self.range(item.source);
-                    positional.push(Parameter {
-                        kind: ArgKind::Positional,
-                        value: self.yaml_value(item),
-                        config: self.child(&position, item, options),
-                        line: value_range.start.line,
-                        value_range,
-                        suppressed_rules: self.ignored(item.source),
-                        missing_values: self.missing_values(&position, item),
-                    });
-                }
-                self.path.pop();
+            let config = if key == ARGS_KEY {
+                self.objects[index].args = Some(self.args(entry));
+                positional = self.positional_arguments(entry, options);
                 let configs = positional.iter().map(|p: &Parameter| p.config.clone());
-                entries.push((key.to_string(), ConfigValue::Sequence(configs.collect())));
-                continue;
-            }
-            if HYDRA_KEYWORDS.contains(&key) {
-                entries.push((key.to_string(), plain_value(&entry.value)));
-                continue;
-            }
-            let config = self.child(key, &entry.value, options);
-            entries.push((key.to_string(), config.clone()));
-            let key_range = self.range(entry.key_source);
-            // The source of the value of a dataclass field can be the class of the value.
-            let is_class = matches!(entry.value.source, Source::Python { .. })
-                && entry
-                    .value
-                    .mapping()
-                    .is_some_and(|value| value.class.is_some());
-            let value_range = if !is_class && entry.value.source.is_in_file_of(entry.key_source) {
-                self.range(entry.value.source)
+                ConfigValue::Sequence(configs.collect())
+            } else if HYDRA_KEYWORDS.contains(&key) {
+                plain_value(&entry.value)
             } else {
-                key_range
+                let parameter = self.keyword_argument(entry, options);
+                let config = parameter.config.clone();
+                parameters.push(parameter);
+                config
             };
-            parameters.push(Parameter {
-                kind: ArgKind::Keyword {
-                    key: key.to_string(),
-                    key_start: key_range.start.character,
-                },
-                value: self.yaml_value(&entry.value),
-                config,
-                line: key_range.start.line,
-                value_range,
-                suppressed_rules: self.ignored(entry.key_source),
-                missing_values: self.missing_values(key, &entry.value),
-            });
+            entries.push((key.to_string(), config));
         }
         parameters.extend(positional);
         self.objects[index].parameters = parameters;
@@ -284,25 +210,111 @@ impl<'a> ComposedObjects<'a> {
         }
     }
 
+    fn target(&self, target: &ComposedEntry, text: &Scalar) -> HydraParameter<String> {
+        let key = self.range(target.key_source);
+        let value = self.range(target.value.source);
+        let quoted = matches!(
+            text.style,
+            ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
+        );
+        let value_start = value.start.character + u32::from(quoted);
+        HydraParameter {
+            value: text.text.clone(),
+            line: key.start.line,
+            key_start: key.start.character,
+            value_start,
+            value_end: value_start + utf16_len(&text.text),
+        }
+    }
+
     fn keyword<T>(
         &self,
         mapping: &ComposedMapping,
         key: &str,
         parse: impl FnOnce(&Scalar) -> Option<T>,
-        fallback: T,
-    ) -> Option<HydraParameter<T>> {
+    ) -> Option<HydraParameter<KeywordValue<T>>> {
         let entry = mapping.entry(key)?;
         let key_range = self.range(entry.key_source);
         let value_range = self.range(entry.value.source);
-        let value = entry.value.scalar().and_then(parse);
         Some(HydraParameter {
-            invalid: value.is_none() && !is_interpolated(&entry.value),
-            value: value.unwrap_or(fallback),
+            value: keyword_value(&entry.value, parse),
             line: key_range.start.line,
             key_start: key_range.start.character,
             value_start: value_range.start.character,
             value_end: value_range.end.character,
         })
+    }
+
+    /// The `_args_` keyword of `entry`.
+    fn args(&self, entry: &ComposedEntry) -> HydraParameter<KeywordValue<Option<InlineArgsText>>> {
+        let range = self.range(entry.key_source);
+        let list = entry.value.items().map(|_| None);
+        HydraParameter {
+            value: KeywordValue::new(list, is_interpolated(&entry.value)),
+            line: range.start.line,
+            key_start: range.start.character,
+            value_start: range.end.character,
+            value_end: range.end.character,
+        }
+    }
+
+    /// The items of the `_args_` list of `entry`.
+    fn positional_arguments(
+        &mut self,
+        entry: &ComposedEntry,
+        options: InstantiateOptions,
+    ) -> Vec<Parameter> {
+        self.path.push(ARGS_KEY.to_string());
+        let items = entry.value.items().unwrap_or_default().iter().enumerate();
+        let parameters = items
+            .map(|(position, item)| {
+                let position = position.to_string();
+                let value_range = self.range(item.source);
+                Parameter {
+                    kind: ArgKind::Positional,
+                    value: self.yaml_value(item),
+                    config: self.child(&position, item, options),
+                    line: value_range.start.line,
+                    value_range,
+                    suppressed_rules: self.ignored(item.source),
+                    missing_values: self.missing_values(&position, item),
+                }
+            })
+            .collect();
+        self.path.pop();
+        parameters
+    }
+
+    fn keyword_argument(
+        &mut self,
+        entry: &ComposedEntry,
+        options: InstantiateOptions,
+    ) -> Parameter {
+        let config = self.child(&entry.key, &entry.value, options);
+        let key_range = self.range(entry.key_source);
+        // The source of the value of a dataclass field can be the class of the value.
+        let is_class = matches!(entry.value.source, Source::Python { .. })
+            && entry
+                .value
+                .mapping()
+                .is_some_and(|value| value.class.is_some());
+        let value_range = if !is_class && entry.value.source.is_in_file_of(entry.key_source) {
+            self.range(entry.value.source)
+        } else {
+            key_range
+        };
+        Parameter {
+            kind: ArgKind::Keyword {
+                key: entry.key.clone(),
+                key_start: key_range.start.character,
+            },
+            value: self.yaml_value(&entry.value),
+            config,
+            line: key_range.start.line,
+            value_range,
+            suppressed_rules: self.ignored(entry.key_source),
+            missing_values: self.missing_values(&entry.key, &entry.value),
+        }
     }
 
     fn yaml_value(&self, node: &ComposedNode) -> YamlValue {
@@ -399,23 +411,25 @@ fn is_interpolated(node: &ComposedNode) -> bool {
         .is_some_and(|scalar| is_interpolation(&scalar.text))
 }
 
+/// The value of the Hydra keyword that `node` is the value of, as `parse` reads it.
+fn keyword_value<T>(
+    node: &ComposedNode,
+    parse: impl FnOnce(&Scalar) -> Option<T>,
+) -> KeywordValue<T> {
+    KeywordValue::new(node.scalar().and_then(parse), is_interpolated(node))
+}
+
+fn convert_value(scalar: &Scalar) -> Option<ConvertMode> {
+    scalar.text.parse().ok()
+}
+
 /// `options`, with the valid `_convert_` and `_recursive_` keys of `mapping`.
 fn with_keys_of(mapping: &ComposedMapping, options: InstantiateOptions) -> InstantiateOptions {
     let value = |key| mapping.entry(key).map(|entry| &entry.value);
-    InstantiateOptions {
-        convert: value(CONVERT_KEY)
-            .and_then(|node| {
-                let mode = node.scalar().and_then(|scalar| scalar.text.parse().ok());
-                Setting::new(mode, is_interpolated(node))
-            })
-            .or(options.convert),
-        recursive: value(RECURSIVE_KEY)
-            .and_then(|node| {
-                let recursive = node.scalar().and_then(bool_value);
-                Setting::new(recursive, is_interpolated(node))
-            })
-            .or(options.recursive),
-    }
+    options.overridden_by(
+        value(CONVERT_KEY).map(|node| keyword_value(node, convert_value)),
+        value(RECURSIVE_KEY).map(|node| keyword_value(node, bool_value)),
+    )
 }
 
 /// `node` with no `_target_` node linked.
@@ -447,8 +461,5 @@ fn bool_value(scalar: &Scalar) -> Option<bool> {
 
 /// The columns of `range` on the line `line`.
 fn made_up(line: u32, range: Range) -> Range {
-    Range::new(
-        Position::new(line, range.start.character),
-        Position::new(line, range.end.character),
-    )
+    line_range(line, range.start.character, range.end.character)
 }

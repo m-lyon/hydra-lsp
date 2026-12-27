@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 
-use crate::compose::{ConfigFile, Resolution, resolve_default};
+use crate::compose::{ConfigFile, FoundConfig, Resolution, resolve_default};
 use crate::config::{Context, OpenDocuments, Override, parent_group};
 use crate::launch::{Stored, StoredConfig};
 use crate::python::environment::PythonConfig;
@@ -34,6 +34,21 @@ enum Loaded {
     Stored(Arc<StoredConfig>),
 }
 
+impl Loaded {
+    /// The name of the config, which no other config has.
+    fn key(&self) -> String {
+        match self {
+            Loaded::File(file) => file.path.to_string(),
+            // Not a path: it has no file of its own.
+            Loaded::Stored(config) => format!("stored:{}", config.config_path),
+        }
+    }
+
+    fn is_at(&self, path: &SystemPath) -> bool {
+        matches!(self, Loaded::File(file) if *file.path == *path)
+    }
+}
+
 /// Whether the launch `context` reaches the config file `path`.
 pub fn reach(
     db: &dyn ty_python_semantic::Db,
@@ -46,39 +61,34 @@ pub fn reach(
     let mut uncertain = !search_path.is_complete();
     let mut pending: Vec<(Loaded, String)> = Vec::new();
 
-    if let Some(primary) = &context.primary_config {
-        let group = parent_group(primary).to_string();
-        let file = search_path.find_config(db, open, primary);
-        match (file, search_path.find_stored(primary)) {
-            (Some(file), _) => pending.push((Loaded::File(file), group)),
-            (None, Some(Stored::Config(config))) => pending.push((Loaded::Stored(config), group)),
-            (None, Some(_)) => uncertain = true,
-            (None, None) if uncertain => return Reach::Uncertain,
-            (None, None) => return Reach::PrimaryNotFound(primary.clone()),
-        }
+    let primary = context.primary_config.as_ref();
+    if let Some(primary) = primary
+        && search_path.find(db, open, primary).is_none()
+    {
+        return match uncertain {
+            true => Reach::Uncertain,
+            false => Reach::PrimaryNotFound(primary.clone()),
+        };
     }
-    for config_path in context.overrides.iter().flat_map(Override::config_paths) {
+    let selected = context.overrides.iter().flat_map(Override::config_paths);
+    for config_path in primary.cloned().into_iter().chain(selected) {
         let group = parent_group(&config_path).to_string();
-        if let Some(file) = search_path.find_config(db, open, &config_path) {
-            pending.push((Loaded::File(file), group));
-            continue;
-        }
-        match search_path.find_stored(&config_path) {
-            Some(Stored::Config(config)) => pending.push((Loaded::Stored(config), group)),
-            Some(_) => uncertain = true,
+        match search_path.find(db, open, &config_path) {
+            Some(FoundConfig::File(file)) => pending.push((Loaded::File(file), group)),
+            Some(FoundConfig::Stored(Stored::Config(config))) => {
+                pending.push((Loaded::Stored(config), group));
+            }
+            Some(FoundConfig::Stored(_)) => uncertain = true,
             None => {}
         }
     }
 
     let mut seen: HashSet<String> = HashSet::new();
     while let Some((config, group)) = pending.pop() {
-        let key = match &config {
-            Loaded::File(file) if *file.path == *path => return Reach::Reached,
-            Loaded::File(file) => file.path.to_string(),
-            // Not a path: it has no file of its own.
-            Loaded::Stored(config) => format!("stored:{}", config.config_path),
-        };
-        if !seen.insert(key) {
+        if config.is_at(path) {
+            return Reach::Reached;
+        }
+        if !seen.insert(config.key()) {
             continue;
         }
         if seen.len() > MAX_CONFIGS {
@@ -123,36 +133,22 @@ pub fn reach(
         Reach::NotReached
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compose::test_support::Fixture;
-    use crate::config::{ConfigSearchPath, NoOpenDocuments, SearchPathRoot};
-    use crate::python::test_support::test_db;
+    use crate::compose::test_support::{self, Fixture};
+    use crate::config::{NoOpenDocuments, SearchPathRoot, VersionBase};
 
     fn context(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Context {
         Context {
-            primary_config: Some(primary.to_string()),
-            search_path: ConfigSearchPath::new(vec![SearchPathRoot::Directory(
-                fixture.path("conf"),
-            )]),
-            overrides: overrides
-                .iter()
-                .map(|text| Override::parse(text).unwrap())
-                .collect(),
-            base_directory: fixture.path("."),
-            version_base: crate::config::VersionBase::Unknown,
-            unexpanded_wildcards: false,
-            entry: crate::config::EntryPoint {
-                path: fixture.path("app.py"),
-                code: crate::config::EntryCode::Main,
-            },
+            version_base: VersionBase::Unknown,
+            ..test_support::context(fixture, primary, overrides)
         }
     }
 
     fn reach_of(fixture: &Fixture, context: &Context, path: &str) -> Reach {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         reach(&db, python, &NoOpenDocuments, context, &fixture.path(path))
     }
 
@@ -246,6 +242,7 @@ mod tests {
         let mut unknown_root = context(&fixture, "config", &[]);
         unknown_root
             .search_path
+            .roots
             .push(SearchPathRoot::parse("pkg://not_installed.conf"));
         assert_eq!(reach_of(&fixture, &unknown_root, target), Reach::Uncertain);
     }

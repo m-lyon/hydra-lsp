@@ -129,13 +129,13 @@ mod test_support {
     use ruff_db::files::system_path_to_file;
 
     use super::PythonModule;
-    use crate::compose::test_support::{Fixture, env};
+    use crate::compose::test_support::Fixture;
 
     /// Read the file `source`, which can use the names of the libraries.
     pub(super) fn with_module<T>(source: &str, read: impl FnOnce(&PythonModule<'_>) -> T) -> T {
         let fixture = Fixture::new();
         fixture.write("a.py", source);
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let file = system_path_to_file(&db, fixture.path("a.py")).unwrap();
         read(&PythonModule::new(&db, python, file).unwrap())
     }

@@ -3,8 +3,9 @@
 
 use tower_lsp::lsp_types::Position;
 
+use super::detect::value_after_key;
 use super::keywords::{InstantiateFlag, TARGET_KEY};
-use super::model::{EntryKind, ParsedContent, YamlParseError};
+use super::model::{EntryKind, ParsedContent};
 use super::position::utf16_col_to_byte_offset;
 
 /// The byte offset of the `:` that ends the mapping key at the start of
@@ -47,13 +48,7 @@ fn key_colon(text: &str) -> Option<usize> {
 fn target_key_value(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let line = line.strip_prefix("- ").map_or(line, str::trim_start);
-    ["", "\"", "'"].into_iter().find_map(|quote| {
-        line.strip_prefix(quote)?
-            .strip_prefix(TARGET_KEY)?
-            .strip_prefix(quote)?
-            .trim_start()
-            .strip_prefix(':')
-    })
+    value_after_key(line, TARGET_KEY)
 }
 
 impl ParsedContent {
@@ -117,13 +112,10 @@ impl ParsedContent {
 /// a flow mapping with several entries on one line it can name the wrong
 /// one. It only runs when [`ParsedContent::completion_context_at`] finds no
 /// entry, such as in a document that does not parse.
-pub fn completion_context_from_text(
-    content: &str,
-    position: Position,
-) -> Result<CompletionContext, YamlParseError> {
+pub fn completion_context_from_text(content: &str, position: Position) -> CompletionContext {
     let lines: Vec<&str> = content.lines().collect();
     if position.line as usize >= lines.len() {
-        return Ok(CompletionContext::Unknown);
+        return CompletionContext::Unknown;
     }
 
     let line = lines[position.line as usize];
@@ -132,14 +124,14 @@ pub fn completion_context_from_text(
 
     // Check if we're completing a _target_ value
     if let Some(partial) = target_key_value(prefix) {
-        return Ok(CompletionContext::TargetValue {
+        return CompletionContext::TargetValue {
             partial: partial.trim().to_string(),
-        });
+        };
     }
 
     // Check if we're completing a parameter key
     // Look for _target_ in previous lines to get context
-    if let Ok(Some(target_value)) = find_target_in_scope(content, position) {
+    if let Some(target_value) = find_target_in_scope(content, position) {
         // We're in a scope with a _target_, so we might be completing parameters
         let trimmed = prefix.trim();
         if !trimmed.is_empty() {
@@ -149,34 +141,34 @@ pub fn completion_context_from_text(
                 let param_key = parts[0].trim();
                 let partial_value = parts[1].trim();
                 if let Some(flag) = InstantiateFlag::from_key(param_key) {
-                    return Ok(CompletionContext::InstantiateFlagValue {
+                    return CompletionContext::InstantiateFlagValue {
                         flag,
                         partial: partial_value.to_string(),
-                    });
+                    };
                 }
-                return Ok(CompletionContext::ParameterValue {
+                return CompletionContext::ParameterValue {
                     target: target_value.to_string(),
                     parameter: param_key.to_string(),
                     partial: partial_value.to_string(),
-                });
+                };
             } else {
                 // Completing a parameter key
-                return Ok(CompletionContext::ParameterKey {
+                return CompletionContext::ParameterKey {
                     target: target_value.to_string(),
                     partial: trimmed.to_string(),
-                });
+                };
             }
         }
     }
 
-    Ok(CompletionContext::Unknown)
+    CompletionContext::Unknown
 }
 
 /// Find the `_target_` value in the current scope (same indentation level)
-fn find_target_in_scope(content: &str, position: Position) -> Result<Option<&str>, YamlParseError> {
+fn find_target_in_scope(content: &str, position: Position) -> Option<&str> {
     let lines: Vec<&str> = content.lines().collect();
     if position.line as usize >= lines.len() {
-        return Ok(None);
+        return None;
     }
 
     // Get current indentation level
@@ -197,11 +189,11 @@ fn find_target_in_scope(content: &str, position: Position) -> Result<Option<&str
         if line_indent == current_indent
             && let Some(value) = target_key_value(line)
         {
-            return Ok(Some(value.trim().trim_matches('"').trim_matches('\'')));
+            return Some(value.trim().trim_matches('"').trim_matches('\''));
         }
     }
 
-    Ok(None)
+    None
 }
 
 /// Represents the context for code completion in a YAML file. The context can be
@@ -234,9 +226,8 @@ mod tests {
 
     use tower_lsp::lsp_types::Position;
 
-    use crate::yaml::lookup::ResolvedParameterContext;
     use crate::yaml::parse;
-    use crate::yaml::test_support::{positional, target_and_parameter};
+    use crate::yaml::test_support::{keyword, positional, target_and_parameter};
 
     /// The position on `line` just after the first `needle`.
     fn after(content: &str, line: u32, needle: &str) -> Position {
@@ -250,10 +241,6 @@ mod tests {
     fn completion(parsed: &ParsedContent, content: &str, position: Position) -> CompletionContext {
         let line = content.lines().nth(position.line as usize).unwrap();
         parsed.completion_context_at(position, line).unwrap()
-    }
-
-    fn keyword(key: &str) -> ResolvedParameterContext {
-        ResolvedParameterContext::Keyword(key.to_string())
     }
 
     fn parameter_value(target: &str, parameter: &str, partial: &str) -> CompletionContext {
@@ -272,7 +259,7 @@ model:
   hidden_size: 256
 "#;
         let position = Position::new(2, 15); // After _target_:
-        let context = completion_context_from_text(content, position).unwrap();
+        let context = completion_context_from_text(content, position);
         match context {
             CompletionContext::TargetValue { partial } => {
                 assert_eq!(partial, "myp");
@@ -289,7 +276,7 @@ model:
   hidden_size: 256
 "#;
         let position = Position::new(3, 6); // On hidden_size key
-        let context = completion_context_from_text(content, position).unwrap();
+        let context = completion_context_from_text(content, position);
         match context {
             CompletionContext::ParameterKey { target, partial } => {
                 assert_eq!(target, "myproject.Model");
@@ -306,7 +293,7 @@ model:
   hidden_size: 256
 "#;
         let position = Position::new(3, 17);
-        let context = completion_context_from_text(content, position).unwrap();
+        let context = completion_context_from_text(content, position);
         match context {
             CompletionContext::ParameterValue {
                 target,
@@ -330,7 +317,7 @@ model:
 "#;
         let position = Position::new(3, 16);
         assert_eq!(
-            completion_context_from_text(content, position).unwrap(),
+            completion_context_from_text(content, position),
             CompletionContext::InstantiateFlagValue {
                 flag: InstantiateFlag::Recursive,
                 partial: "t".to_string(),
@@ -347,7 +334,7 @@ model:
 "#;
         let position = Position::new(3, 17);
         assert_eq!(
-            completion_context_from_text(content, position).unwrap(),
+            completion_context_from_text(content, position),
             CompletionContext::InstantiateFlagValue {
                 flag: InstantiateFlag::Convert,
                 partial: "par".to_string(),

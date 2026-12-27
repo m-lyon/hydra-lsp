@@ -9,22 +9,21 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
 use super::composed::composed_diagnostics;
-use super::diagnostic::diagnostic_in;
-use super::launch_diagnostic::{LaunchDiagnostic, Place, rule_of};
+use super::launch_diagnostic::{LaunchDiagnostic, Place};
 use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::{Cause, ComposeErrorKind, Composition, Inclusion, NotComposed, compose};
-use crate::config::{Context, EditorOpen, parent_group, same_path};
-use crate::context::ContextOrigin;
+use crate::config::{Context, EditorOpen, Override, parent_group, same_path};
+use crate::context::FileContext;
 use crate::ide::launches::launch_label;
 use crate::launch::PythonCall;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
-use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};
+use crate::yaml::{DefaultsList, InstantiateDefaults};
 
 /// One composed launch and its diagnostics.
 pub struct LaunchCheck {
     pub context: Context,
-    /// See [`ContextOrigin::python_call`].
+    /// See [`crate::context::ContextOrigin::python_call`].
     pub python_call: Option<PythonCall>,
     pub composition: Arc<Composition>,
     pub diagnostics: Vec<LaunchDiagnostic>,
@@ -47,6 +46,11 @@ impl LaunchCheck {
             .collect()
     }
 
+    /// Whether Hydra rejects the launch.
+    pub fn is_rejected(&self) -> bool {
+        !self.composition.errors.is_empty()
+    }
+
     /// The range of the defaults-list entry in the file `holder` that makes the launch load
     /// the file `path`.
     pub fn entry_loading(&self, holder: &SystemPath, path: &SystemPath) -> Option<Range> {
@@ -66,125 +70,37 @@ impl LaunchCheck {
     }
 }
 
-/// Compose `context` and find its diagnostics. A diagnostic that an `ignore` comment or a
+/// Compose `launch` and find its diagnostics. A diagnostic that an `ignore` comment or a
 /// file header turns off in the file that causes it is left out.
 pub fn check_launch(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    context: &Context,
-    origin: Option<&ContextOrigin>,
+    launch: &FileContext,
     defaults: InstantiateDefaults,
     rule_levels: &RuleSeverities,
 ) -> LaunchCheck {
+    let FileContext { context, origin } = launch;
     let composition = compose(db, python, context);
-    let python_call = origin.and_then(|origin| origin.python_call.clone());
-    let mut diagnostics = Vec::new();
-    let mut report = |place: Place, rule: DiagnosticRule, message: String| {
-        let range = match &place {
-            Place::File { range, .. } => *range,
-            Place::Launch => Range::default(),
-        };
-        diagnostics.push(LaunchDiagnostic {
-            place,
-            diagnostic: diagnostic_in(range, rule.default_severity(), Some(rule), message),
-            argument: false,
-        });
-    };
-
+    let python_call = origin.python_call.clone();
     // The launches of a wildcard option get one message, with the override as the project
     // file writes it.
-    let overrides = origin
-        .and_then(|origin| origin.pattern.as_deref())
-        .unwrap_or(&context.overrides);
-    if let Some(NotComposed::SweepFunction { index, function }) = &composition.not_composed {
-        report(
-            Place::Launch,
-            DiagnosticRule::UnsupportedOverride,
-            format!(
-                "The override `{}` calls the sweep function `{function}()`, which hydrust does not read: this runtime context is not composed",
-                overrides[*index]
-            ),
-        );
-    }
-    // The option that the command line selects can also select the group of an override.
-    let can_select_group = python_call.as_ref().is_some_and(|call| call.is_main)
-        && composition
-            .errors
-            .iter()
-            .any(|error| matches!(error.kind, ComposeErrorKind::MissingChoice { .. }));
-    for error in &composition.errors {
-        if can_select_group
-            && matches!(
-                error.kind,
-                ComposeErrorKind::OverrideWithoutDefault {
-                    selected_later: false,
-                    ..
-                }
-            )
-        {
-            continue;
-        }
-        let place = place_of(&error.cause);
-        let message = error.message(overrides);
-        let (rule, message) = match (&error.kind, &python_call) {
-            // The command line of the program can select the option.
-            (ComposeErrorKind::MissingChoice { key }, Some(call)) if call.is_main => (
-                DiagnosticRule::MissingDefault,
-                format!(
-                    "No option is selected for `{key}`, so the runtime context of `@hydra.main` at {call} is not checked: add a `run` directive with `{key}=<option>` to the primary config"
-                ),
-            ),
-            (ComposeErrorKind::MissingChoice { .. }, Some(call)) if place != Place::Launch => (
-                DiagnosticRule::InvalidRuntimeContext,
-                format!("{message} (from {call})"),
-            ),
-            _ => (DiagnosticRule::InvalidRuntimeContext, message),
-        };
-        report(place, rule, message);
-    }
-    for unknown in &composition.unknown {
-        if let Some(message) = unknown.message(overrides) {
-            report(place_of(&unknown.cause), unknown.rule(), message);
-        }
-    }
+    let overrides = origin.pattern.as_deref().unwrap_or(&context.overrides);
 
+    let mut diagnostics = Vec::new();
+    diagnostics.extend(sweep_function(&composition, overrides));
+    diagnostics.extend(compose_errors(
+        &composition,
+        overrides,
+        python_call.as_ref(),
+    ));
+    diagnostics.extend(composition.unknown.iter().filter_map(|unknown| {
+        let message = unknown.message(overrides)?;
+        let place = place_of(&unknown.cause);
+        Some(LaunchDiagnostic::new(place, unknown.rule(), message))
+    }));
     if composition.is_composed() {
-        let open = EditorOpen::new(db);
-        let search_path = context.resolve(db, python, &open);
-        let mut checked: Vec<(&SystemPathBuf, &str, DefaultsList)> = Vec::new();
-        for config in &composition.configs {
-            let Some(defaults) = config.defaults(db) else {
-                continue;
-            };
-            let group = parent_group(&config.config_path);
-            // One Python file can store several configs.
-            if checked
-                .iter()
-                .any(|(path, checked_group, checked_defaults)| {
-                    same_path(path, &config.path)
-                        && *checked_group == group
-                        && *checked_defaults == defaults
-                })
-            {
-                continue;
-            }
-            for unresolved in unresolved_defaults(db, &search_path, &open, group, &defaults)
-                .into_iter()
-                .filter(|unresolved| is_selected(&composition, &config.path, unresolved))
-            {
-                report(
-                    Place::File {
-                        path: config.path.clone(),
-                        range: unresolved.range,
-                    },
-                    DiagnosticRule::UnresolvedDefault,
-                    unresolved.message(),
-                );
-            }
-            checked.push((&config.path, group, defaults));
-        }
+        diagnostics.extend(unresolved_entries(db, python, context, &composition));
     }
-
     let check_types = !rule_levels.is_off(DiagnosticRule::InvalidArgumentType);
     let composed = composed_diagnostics(db, python, context, defaults, check_types);
     diagnostics.extend(composed.iter().cloned());
@@ -192,7 +108,7 @@ pub fn check_launch(
     diagnostics.retain(|found| !ignored_where_caused(db, &composition, found));
     if let Some(call) = &python_call {
         diagnostics.retain(|found| {
-            !rule_of(&found.diagnostic).is_some_and(|rule| call.ignored.contains(&rule))
+            !DiagnosticRule::of(&found.diagnostic).is_some_and(|rule| call.ignored.contains(&rule))
         });
         for found in &mut diagnostics {
             if found.place == Place::Launch {
@@ -207,6 +123,114 @@ pub fn check_launch(
         composition,
         diagnostics,
     }
+}
+
+/// The override that calls a sweep function, which keeps the launch from being composed.
+fn sweep_function(composition: &Composition, overrides: &[Override]) -> Option<LaunchDiagnostic> {
+    let Some(NotComposed::SweepFunction { index, function }) = &composition.not_composed else {
+        return None;
+    };
+    Some(LaunchDiagnostic::new(
+        Place::Launch,
+        DiagnosticRule::UnsupportedOverride,
+        format!(
+            "The override `{}` calls the sweep function `{function}()`, which hydrust does not read: this runtime context is not composed",
+            overrides[*index]
+        ),
+    ))
+}
+
+/// What Hydra rejects in the launch, which `python_call` states if it is given.
+fn compose_errors(
+    composition: &Composition,
+    overrides: &[Override],
+    python_call: Option<&PythonCall>,
+) -> Vec<LaunchDiagnostic> {
+    // The option that the command line selects can also select the group of an override.
+    let can_select_group = python_call.is_some_and(|call| call.is_main)
+        && composition
+            .errors
+            .iter()
+            .any(|error| matches!(error.kind, ComposeErrorKind::MissingChoice { .. }));
+    let can_be_selected = |kind: &ComposeErrorKind| {
+        matches!(
+            kind,
+            ComposeErrorKind::OverrideWithoutDefault {
+                selected_later: false,
+                ..
+            }
+        )
+    };
+    composition
+        .errors
+        .iter()
+        .filter(|error| !(can_select_group && can_be_selected(&error.kind)))
+        .map(|error| {
+            let place = place_of(&error.cause);
+            let message = error.message(overrides);
+            let (rule, message) = match (&error.kind, python_call) {
+                // The command line of the program can select the option.
+                (ComposeErrorKind::MissingChoice { key }, Some(call)) if call.is_main => (
+                    DiagnosticRule::MissingDefault,
+                    format!(
+                        "No option is selected for `{key}`, so the runtime context of `@hydra.main` at {call} is not checked: add a `run` directive with `{key}=<option>` to the primary config"
+                    ),
+                ),
+                (ComposeErrorKind::MissingChoice { .. }, Some(call)) if place != Place::Launch => (
+                    DiagnosticRule::InvalidRuntimeContext,
+                    format!("{message} (from {call})"),
+                ),
+                _ => (DiagnosticRule::InvalidRuntimeContext, message),
+            };
+            LaunchDiagnostic::new(place, rule, message)
+        })
+        .collect()
+}
+
+/// The entries of the defaults lists of the launch that resolve to no file.
+fn unresolved_entries(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    context: &Context,
+    composition: &Composition,
+) -> Vec<LaunchDiagnostic> {
+    let open = EditorOpen::new(db);
+    let search_path = context.resolve(db, python, &open);
+    let mut found = Vec::new();
+    let mut checked: Vec<(&SystemPathBuf, &str, DefaultsList)> = Vec::new();
+    for config in &composition.configs {
+        let Some(defaults) = config.defaults(db) else {
+            continue;
+        };
+        let group = parent_group(&config.config_path);
+        // One Python file can store several configs.
+        let is_checked = checked
+            .iter()
+            .any(|(path, checked_group, checked_defaults)| {
+                same_path(path, &config.path)
+                    && *checked_group == group
+                    && *checked_defaults == defaults
+            });
+        if is_checked {
+            continue;
+        }
+        let unresolved = unresolved_defaults(db, &search_path, &open, group, &defaults)
+            .into_iter()
+            .filter(|unresolved| is_selected(composition, &config.path, unresolved));
+        found.extend(unresolved.map(|unresolved| {
+            let place = Place::File {
+                path: config.path.clone(),
+                range: unresolved.range,
+            };
+            LaunchDiagnostic::new(
+                place,
+                DiagnosticRule::UnresolvedDefault,
+                unresolved.message(),
+            )
+        }));
+        checked.push((&config.path, group, defaults));
+    }
+    found
 }
 
 fn place_of(cause: &Cause) -> Place {
@@ -227,7 +251,7 @@ fn ignored_where_caused(
     let Place::File { path, range } = &found.place else {
         return false;
     };
-    let Some(rule) = rule_of(&found.diagnostic) else {
+    let Some(rule) = DiagnosticRule::of(&found.diagnostic) else {
         return false;
     };
     let Some(document) = composition.document_at(path) else {
@@ -237,10 +261,7 @@ fn ignored_where_caused(
     let in_header = parsed
         .result()
         .is_ok_and(|parsed| parsed.file_suppressions.contains(&rule));
-    in_header
-        || document
-            .line(db, range.start.line)
-            .is_some_and(|line| inline_suppressions(&line).contains(&rule))
+    in_header || document.ignores(db, range.start.line, rule)
 }
 
 /// Name the launch in each argument diagnostic that another checked launch of the same

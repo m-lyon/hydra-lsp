@@ -1,6 +1,6 @@
 //! The interpolations that hydrust follows: `${a.b}`, `${a[0].b}`, `${.x}` and `${..x}`.
 
-use crate::yaml::{InterpolationKind, interpolations};
+use crate::yaml::{InterpolationKind, whole_interpolation};
 
 /// A scalar with a `${...}` in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +22,7 @@ impl Interpolation {
         if !text.contains("${") {
             return None;
         }
-        let found = interpolations(text).into_iter().next();
-        let Some(whole) = found.filter(|found| found.span == (0..text.len())) else {
+        let Some(whole) = whole_interpolation(text) else {
             return Some(Self::Text);
         };
         Some(match whole.kind {

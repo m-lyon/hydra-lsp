@@ -33,6 +33,22 @@ pub enum ConfigScalar<'a> {
 }
 
 impl Scalar {
+    /// A scalar with no quotes, whose text gives its type.
+    pub(crate) fn plain(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            style: ScalarStyle::Plain,
+        }
+    }
+
+    /// A string, also when YAML reads the text as another type.
+    pub(crate) fn string(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            style: ScalarStyle::SingleQuoted,
+        }
+    }
+
     /// Whether this is OmegaConf's MISSING marker.
     pub fn is_missing(&self) -> bool {
         self.text == MISSING

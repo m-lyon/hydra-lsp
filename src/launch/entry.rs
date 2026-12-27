@@ -37,6 +37,8 @@ pub enum EntryError {
     },
 }
 
+impl std::error::Error for EntryError {}
+
 impl fmt::Display for EntryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

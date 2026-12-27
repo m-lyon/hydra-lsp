@@ -4,9 +4,6 @@ mod common;
 
 use std::fs;
 
-use tower_lsp::lsp_types::request::{
-    Completion, GotoDefinition, HoverRequest, SemanticTokensFullRequest,
-};
 use tower_lsp::lsp_types::*;
 
 use crate::common::*;
@@ -20,48 +17,29 @@ const MYSQL: &str = "host: localhost\nport: 3306\ntitle: ${name} ${.port}\n";
 
 async fn context(files: &[(&str, &str)]) -> TestContext {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    fs::write(ctx.workspace.path().join("launch.py"), LAUNCHER).unwrap();
+    ctx.write("launch.py", LAUNCHER);
     for (path, contents) in files {
-        let path = ctx.workspace.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
+        ctx.write(path, contents);
     }
     ctx.initialize().await;
     for (path, contents) in files {
-        ctx.open_document(path, contents.to_string()).await;
+        ctx.open_document(path, *contents).await;
     }
     ctx
 }
 
 /// The position of the cursor `|` in `text`, a part of the config `path`.
-fn cursor(ctx: &TestContext, path: &str, text: &str) -> TextDocumentPositionParams {
+fn cursor(ctx: &TestContext, path: &str, text: &str) -> Position {
     let contents = fs::read_to_string(ctx.workspace.path().join(path)).unwrap();
     let start = contents.find(&text.replace('|', "")).unwrap() + text.find('|').unwrap();
     let line_start = contents[..start].rfind('\n').map_or(0, |at| at + 1);
     let line = contents[..start].matches('\n').count();
-    TextDocumentPositionParams {
-        text_document: TextDocumentIdentifier {
-            uri: ctx.doc_uri(path),
-        },
-        position: Position::new(line as u32, (start - line_start) as u32),
-    }
+    Position::new(line as u32, (start - line_start) as u32)
 }
 
 /// Each place that opens, as `file:line:column`.
 async fn definitions(ctx: &mut TestContext, path: &str, text: &str) -> Vec<String> {
-    let response = ctx
-        .request::<GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: cursor(ctx, path, text),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
-        .await;
-    let locations = match response {
-        None => Vec::new(),
-        Some(GotoDefinitionResponse::Scalar(location)) => vec![location],
-        Some(GotoDefinitionResponse::Array(locations)) => locations,
-        Some(other) => panic!("unexpected {other:?}"),
-    };
+    let locations = ctx.definitions(path, cursor(ctx, path, text)).await;
     let root = ctx.doc_uri("");
     let shown = locations.into_iter().map(|location| {
         let file = location.uri.as_str().strip_prefix(root.as_str()).unwrap();
@@ -73,28 +51,12 @@ async fn definitions(ctx: &mut TestContext, path: &str, text: &str) -> Vec<Strin
 }
 
 async fn hover(ctx: &mut TestContext, path: &str, text: &str) -> Option<String> {
-    let hover = ctx
-        .request::<HoverRequest>(HoverParams {
-            text_document_position_params: cursor(ctx, path, text),
-            work_done_progress_params: Default::default(),
-        })
-        .await?;
-    let HoverContents::Markup(markup) = hover.contents else {
-        panic!("expected markup, got {hover:?}");
-    };
-    Some(markup.value)
+    ctx.hover_text(path, cursor(ctx, path, text)).await
 }
 
 /// Each completion as `label = detail`.
 async fn completions(ctx: &mut TestContext, path: &str, text: &str) -> Vec<String> {
-    let response = ctx
-        .request::<Completion>(CompletionParams {
-            text_document_position: cursor(ctx, path, text),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-            context: None,
-        })
-        .await;
+    let response = ctx.completion(path, cursor(ctx, path, text)).await;
     let Some(CompletionResponse::Array(items)) = response else {
         return Vec::new();
     };
@@ -253,15 +215,7 @@ async fn with_no_launch_the_keys_of_the_file_itself_are_used() {
 async fn a_config_that_only_a_launch_makes_a_hydra_file_has_tokens() {
     let mut ctx = context(&[("conf/config.yaml", CONFIG), ("conf/db/mysql.yaml", MYSQL)]).await;
 
-    let result = ctx
-        .request::<SemanticTokensFullRequest>(SemanticTokensParams {
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("conf/db/mysql.yaml"),
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
-        .await;
+    let result = ctx.semantic_tokens("conf/db/mysql.yaml").await;
     let Some(SemanticTokensResult::Tokens(tokens)) = result else {
         panic!("expected tokens");
     };

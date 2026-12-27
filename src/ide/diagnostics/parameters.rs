@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::{create_diagnostic, diagnostic_in};
+use super::diagnostic::rule_diagnostic;
 use crate::python::model::{FunctionSignature, ParameterInfo, ParameterKind};
 use crate::rules::DiagnosticRule;
-use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, Parameter, utf16_len};
+use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, Parameter, line_range, utf16_len};
 
 struct KeywordArg<'a> {
     param: &'a Parameter,
@@ -78,18 +78,10 @@ impl<'a> ArgumentBinding<'a> {
     }
 
     /// A diagnostic on `arg`'s key.
-    fn at_key(
-        &self,
-        arg: &KeywordArg,
-        severity: DiagnosticSeverity,
-        rule: Option<DiagnosticRule>,
-        message: String,
-    ) -> Diagnostic {
-        create_diagnostic(
-            arg.param.line,
-            arg.key_start,
-            arg.key_start + utf16_len(arg.key),
-            severity,
+    fn at_key(&self, arg: &KeywordArg, rule: DiagnosticRule, message: String) -> Diagnostic {
+        let key_end = arg.key_start + utf16_len(arg.key);
+        rule_diagnostic(
+            line_range(arg.param.line, arg.key_start, key_end),
             rule,
             message,
         )
@@ -173,8 +165,7 @@ fn check_positional_only_keywords(binding: &ArgumentBinding, diagnostics: &mut V
         if positional_only && !binding.suppressed_at(rule, arg) {
             diagnostics.push(binding.at_key(
                 arg,
-                DiagnosticSeverity::ERROR,
-                Some(rule),
+                rule,
                 format!(
                     "Parameter '{}' of '{}' is positional-only; pass it via {}",
                     arg.key, binding.display_name, ARGS_KEY
@@ -196,8 +187,7 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
             if !binding.suppressed_at(rule, arg) {
                 diagnostics.push(binding.at_key(
                     arg,
-                    DiagnosticSeverity::ERROR,
-                    Some(rule),
+                    rule,
                     format!(
                         "Unknown parameter '{}' for '{}'",
                         arg.key, binding.display_name
@@ -207,8 +197,7 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
         } else if hinted.insert(arg.key) && !binding.suppressed_at(kwargs_rule, arg) {
             diagnostics.push(binding.at_key(
                 arg,
-                DiagnosticSeverity::HINT,
-                Some(kwargs_rule),
+                kwargs_rule,
                 format!("Parameter '{}' will be passed via **kwargs", arg.key),
             ));
         }
@@ -228,7 +217,7 @@ fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diag
         if param.is_required()
             && !accounted_for_by_keyword
             && !binding.is_positionally_covered(&param.name)
-            && !(binding.hydra_obj.args_unknown && param.binds_positionally())
+            && !(binding.hydra_obj.args_are_unknown() && param.binds_positionally())
         {
             let message = if positional_only {
                 format!(
@@ -241,10 +230,9 @@ fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diag
                     param.name, binding.display_name
                 )
             };
-            diagnostics.push(diagnostic_in(
+            diagnostics.push(rule_diagnostic(
                 binding.hydra_obj.target_range(),
-                DiagnosticSeverity::ERROR,
-                Some(rule),
+                rule,
                 message,
             ));
         }
@@ -264,8 +252,7 @@ fn check_already_assigned(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
         if assigned_twice && !binding.suppressed_at(rule, arg) {
             diagnostics.push(binding.at_key(
                 arg,
-                DiagnosticSeverity::ERROR,
-                Some(rule),
+                rule,
                 format!(
                     "'{}' got multiple values for argument '{}' (already provided positionally via _args_)",
                     binding.display_name, arg.key
@@ -283,12 +270,9 @@ fn check_too_many_positional(binding: &ArgumentBinding, diagnostics: &mut Vec<Di
         && !binding.rule_suppressed(rule)
         && let Some(ref hp) = binding.hydra_obj.args
     {
-        diagnostics.push(create_diagnostic(
-            hp.line,
-            hp.key_start,
-            hp.key_start + ARGS_KEY.len() as u32,
-            DiagnosticSeverity::ERROR,
-            Some(rule),
+        diagnostics.push(rule_diagnostic(
+            line_range(hp.line, hp.key_start, hp.key_start + ARGS_KEY.len() as u32),
+            rule,
             format!(
                 "'{}' takes {} positional argument(s) but {} were given via _args_",
                 binding.display_name, capacity, binding.num_positional_args
@@ -296,12 +280,32 @@ fn check_too_many_positional(binding: &ArgumentBinding, diagnostics: &mut Vec<Di
         ));
     }
 }
+
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::DiagnosticSeverity;
+
     use super::*;
     use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param};
     use crate::python::test_support::{sig_for, sig_param};
-    use crate::yaml::{ConfigValue, HydraParameter, YamlValue};
+    use crate::yaml::{ConfigValue, HydraParameter, KeywordValue, YamlValue};
+
+    /// The diagnostics of `object` with no rule off. `implicit` is the parameter that Python fills.
+    fn check(
+        object: &HydraObject,
+        signature: &FunctionSignature,
+        implicit: Option<&str>,
+    ) -> Vec<Diagnostic> {
+        let no_rules = HashSet::new();
+        validate_parameters(object, signature, &signature.name, implicit, &no_rules)
+    }
+
+    fn typed_param(name: &str, annotation: &str) -> ParameterInfo {
+        ParameterInfo {
+            type_annotation: Some(annotation.to_string()),
+            ..sig_param(name, ParameterKind::PositionalOrKeyword)
+        }
+    }
 
     // ==================== validate_parameters tests ====================
 
@@ -313,20 +317,11 @@ mod tests {
             "Class",
             vec![
                 sig_param("self", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("int".to_string()),
-                    ..sig_param("required_param", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("required_param", "int"),
             ],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("self"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("self"));
         assert_eq!(diagnostics.len(), 1);
         assert!(
             diagnostics[0]
@@ -351,13 +346,7 @@ mod tests {
             vec![sig_param("self", ParameterKind::PositionalOrKeyword)],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("self"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("self"));
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].message.contains("Unknown parameter"));
         assert_eq!(
@@ -381,13 +370,7 @@ mod tests {
             ],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("self"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("self"));
         // Should be a HINT, not ERROR
         assert!(
             diagnostics
@@ -406,20 +389,11 @@ mod tests {
             "from_config",
             vec![
                 sig_param("cls", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("str".to_string()),
-                    ..sig_param("config_path", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("config_path", "str"),
             ],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("cls"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("cls"));
         // Should only report missing 'config_path', not 'cls'
         assert_eq!(
             diagnostics.len(),
@@ -454,20 +428,11 @@ mod tests {
             "from_config",
             vec![
                 sig_param("cls", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("str".to_string()),
-                    ..sig_param("config_path", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("config_path", "str"),
             ],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("cls"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("cls"));
         assert!(
             diagnostics.is_empty(),
             "Should have no diagnostics when all required params are provided, but got: {:?}",
@@ -484,21 +449,12 @@ mod tests {
             "__init__",
             vec![
                 sig_param("this", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("int".to_string()),
-                    ..sig_param("value", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("value", "int"),
             ],
         );
 
         // "this" is the implicit first param, so it should be filtered
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("this"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("this"));
         assert_eq!(
             diagnostics.len(),
             1,
@@ -531,21 +487,12 @@ mod tests {
             "from_config",
             vec![
                 sig_param("klass", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("str".to_string()),
-                    ..sig_param("config_path", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("config_path", "str"),
             ],
         );
 
         // "klass" is the implicit first param, so it should be filtered
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("klass"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("klass"));
         assert!(
             diagnostics.is_empty(),
             "Should have no diagnostics when all required params are provided, but got: {:?}",
@@ -558,22 +505,10 @@ mod tests {
         // Static methods have no implicit parameter to filter
         let hydra_obj = build_hydra_object("my.Class.create", Vec::new(), 0, 0, 0, false);
 
-        let signature = sig_for(
-            "create",
-            vec![ParameterInfo {
-                type_annotation: Some("int".to_string()),
-                ..sig_param("value", ParameterKind::PositionalOrKeyword)
-            }],
-        );
+        let signature = sig_for("create", vec![typed_param("value", "int")]);
 
         // No implicit param for static methods
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            None,
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, None);
         assert_eq!(
             diagnostics.len(),
             1,
@@ -593,20 +528,11 @@ mod tests {
             "Class",
             vec![
                 sig_param("self", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("int".to_string()),
-                    ..sig_param("required_param", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("required_param", "int"),
             ],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("self"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("self"));
         assert!(
             diagnostics.is_empty(),
             "Should have no diagnostics when _partial_: true, but got: {:?}",
@@ -622,20 +548,11 @@ mod tests {
             "Class",
             vec![
                 sig_param("self", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("int".to_string()),
-                    ..sig_param("required_param", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("required_param", "int"),
             ],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("self"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("self"));
         assert_eq!(diagnostics.len(), 1);
         assert!(
             diagnostics[0]
@@ -656,10 +573,7 @@ mod tests {
             "Class",
             vec![
                 sig_param("self", ParameterKind::PositionalOrKeyword),
-                ParameterInfo {
-                    type_annotation: Some("int".to_string()),
-                    ..sig_param("required_param", ParameterKind::PositionalOrKeyword)
-                },
+                typed_param("required_param", "int"),
                 ParameterInfo {
                     name: "valid_param".to_string(),
                     kind: ParameterKind::PositionalOrKeyword,
@@ -669,13 +583,7 @@ mod tests {
             ],
         );
 
-        let diagnostics = validate_parameters(
-            &hydra_obj,
-            &signature,
-            &signature.name,
-            Some("self"),
-            &HashSet::new(),
-        );
+        let diagnostics = check(&hydra_obj, &signature, Some("self"));
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].message.contains("unknown_param"));
         assert!(diagnostics[0].message.contains("Unknown parameter"));
@@ -695,7 +603,7 @@ mod tests {
         );
         let signature = sig_for("f", vec![sig_param("a", ParameterKind::PositionalOnly)]);
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = check(&hydra_obj, &signature, None);
 
         // The one report names the real problem and points at `_args_`; the
         // parameter is not also reported as missing.
@@ -731,7 +639,7 @@ mod tests {
             ],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = check(&hydra_obj, &signature, None);
 
         assert_eq!(
             codes(&diagnostics),
@@ -756,7 +664,7 @@ mod tests {
         a.default_value = Some("0".to_string());
         let signature = sig_for("f", vec![a, sig_param("kw", ParameterKind::VarKeyword)]);
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = check(&hydra_obj, &signature, None);
         assert!(diagnostics.is_empty(), "got: {:?}", codes(&diagnostics));
     }
 
@@ -777,7 +685,7 @@ mod tests {
             vec![sig_param("a", ParameterKind::PositionalOrKeyword)],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = check(&hydra_obj, &signature, None);
         let unknown = &diagnostics[0];
         assert_eq!(
             unknown.range.end.character - unknown.range.start.character,
@@ -800,7 +708,7 @@ mod tests {
             vec![sig_param("a", ParameterKind::PositionalOrKeyword)],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = check(&hydra_obj, &signature, None);
 
         let unknown = diagnostics
             .iter()
@@ -837,9 +745,8 @@ mod tests {
             false,
         );
         hydra_obj.args = Some(HydraParameter {
-            value: None,
+            value: KeywordValue::Known(None),
             line: 2,
-            invalid: false,
             key_start: 0,
             value_start: 0,
             value_end: 0,
@@ -852,7 +759,7 @@ mod tests {
             ],
         );
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = check(&hydra_obj, &signature, None);
         assert!(
             !diagnostics.iter().any(|d| matches!(
                 &d.code,
@@ -882,7 +789,7 @@ mod tests {
         );
         signature.is_overloaded = true;
 
-        let diagnostics = validate_parameters(&hydra_obj, &signature, "f", None, &HashSet::new());
+        let diagnostics = check(&hydra_obj, &signature, None);
         assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
     }
 }

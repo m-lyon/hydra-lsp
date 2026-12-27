@@ -4,6 +4,7 @@ mod args;
 mod check;
 mod output;
 mod targets;
+mod trace;
 
 use std::ffi::OsString;
 use std::io::stderr;
@@ -15,7 +16,7 @@ use tracing::{Level, debug, error, info};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
-use hydrust::{WildcardOptions, long_flag};
+use hydrust::{WildcardOptions, is_launch_flag, long_flag};
 
 use crate::args::{CheckSubcommand, Cli, Command, Verbosity, launch, rule_levels};
 use crate::check::{Input, run};
@@ -62,16 +63,7 @@ fn launch_flag_of_check(arguments: &[OsString]) -> Option<(String, bool)> {
         };
         call_before |= argument == "call";
         let name = argument.split_once('=').map_or(argument, |(name, _)| name);
-        if long_flag(name).is_some()
-            || [
-                "--config-path",
-                "--config-name",
-                "--config-dir",
-                "--main",
-                "--compose",
-            ]
-            .contains(&name)
-        {
+        if is_launch_flag(name) {
             return Some((argument.to_string(), call_before));
         }
     }
@@ -80,26 +72,7 @@ fn launch_flag_of_check(arguments: &[OsString]) -> Option<(String, bool)> {
 
 fn main() {
     let arguments: Vec<OsString> = std::env::args_os().collect();
-    match launch_flag_of_check(&arguments) {
-        Some((_, true)) => {
-            eprintln!(
-                "{}: write the options of `hydrust check call` after `call`, such as \
-                 `hydrust check call --main app:main -w .`",
-                "Error".red().bold()
-            );
-            process::exit(2);
-        }
-        Some((flag, false)) => {
-            eprintln!(
-                "{}: `hydrust check` does not take `{flag}`. To check the primary config of a \
-                 Hydra launch, use `hydrust check call`. To check files in a launch, use a `run` \
-                 directive or a project file",
-                "Error".red().bold()
-            );
-            process::exit(2);
-        }
-        None => {}
-    }
+    exit_on_launch_flag(&arguments);
     let matches = Cli::command().get_matches_from(with_long_hydra_flags(arguments));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let (args, input, option_matches) = match &cli.command {
@@ -139,25 +112,7 @@ fn main() {
         }
     };
 
-    // Initialize tracing with the specified verbosity. salsa logs every query ty
-    // runs at info level, so it is only shown at trace.
-    let level: Level = args.verbosity.into();
-    let salsa_level = match args.verbosity {
-        Verbosity::Trace => Level::TRACE,
-        _ => level.min(Level::WARN),
-    };
-    let filter = Targets::new()
-        .with_default(level)
-        .with_target("salsa", salsa_level);
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(stderr)
-                .with_ansi(true),
-        )
-        .with(filter)
-        .init();
-
+    init_tracing(args.verbosity);
     info!("hydrust starting");
     debug!("Arguments: {:?}", cli.command);
 
@@ -172,4 +127,50 @@ fn main() {
             process::exit(2);
         }
     }
+}
+
+/// Exit with a usage error if `arguments` give a Hydra launch flag to `hydrust check`.
+fn exit_on_launch_flag(arguments: &[OsString]) {
+    match launch_flag_of_check(arguments) {
+        Some((_, true)) => {
+            eprintln!(
+                "{}: write the options of `hydrust check call` after `call`, such as \
+                 `hydrust check call --main app:main -w .`",
+                "Error".red().bold()
+            );
+            process::exit(2);
+        }
+        Some((flag, false)) => {
+            eprintln!(
+                "{}: `hydrust check` does not take `{flag}`. To check the primary config of a \
+                 Hydra launch, use `hydrust check call`. To check files in a launch, use a `run` \
+                 directive or a project file",
+                "Error".red().bold()
+            );
+            process::exit(2);
+        }
+        None => {}
+    }
+}
+
+/// Write the log to stderr with the given verbosity.
+fn init_tracing(verbosity: Verbosity) {
+    // salsa logs every query ty
+    // runs at info level, so it is only shown at trace.
+    let level: Level = verbosity.into();
+    let salsa_level = match verbosity {
+        Verbosity::Trace => Level::TRACE,
+        _ => level.min(Level::WARN),
+    };
+    let filter = Targets::new()
+        .with_default(level)
+        .with_target("salsa", salsa_level);
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(stderr)
+                .with_ansi(true),
+        )
+        .with(filter)
+        .init();
 }

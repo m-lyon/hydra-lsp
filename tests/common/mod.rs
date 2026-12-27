@@ -1,16 +1,26 @@
 #![allow(dead_code)]
 
+pub mod cli;
+pub mod files;
+
 use std::fmt::Debug;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 use fs_extra::dir::CopyOptions;
 use temp_dir::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
-use tower_lsp::lsp_types::notification::Notification;
-use tower_lsp::lsp_types::{InitializedParams, Url, WorkspaceFolder};
-use tower_lsp::{LspService, Server, jsonrpc, lsp_types, lsp_types::request::Request};
+use tower_lsp::lsp_types::notification::{
+    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, Notification,
+};
+use tower_lsp::lsp_types::request::{
+    Completion, DocumentDiagnosticRequest, GotoDefinition, HoverRequest, Request,
+    SemanticTokensFullRequest, SignatureHelpRequest,
+};
+use tower_lsp::lsp_types::*;
+use tower_lsp::{LspService, Server, jsonrpc, lsp_types};
 
 use hydrust::{HydraLspBackend, NegotiatedFeatures};
 
@@ -390,17 +400,198 @@ impl TestContext {
             .unwrap();
     }
 
-    pub async fn open_document(&mut self, path: &str, content: String) {
-        self.notify::<lsp_types::notification::DidOpenTextDocument>(
-            lsp_types::DidOpenTextDocumentParams {
-                text_document: lsp_types::TextDocumentItem {
-                    uri: self.doc_uri(path),
-                    language_id: "yaml".to_string(),
-                    version: 0,
-                    text: content,
-                },
+    /// Write a file of the workspace.
+    pub fn write(&self, path: &str, contents: &str) {
+        files::write(self.workspace.path(), path, contents);
+    }
+
+    fn document(&self, path: &str) -> TextDocumentIdentifier {
+        TextDocumentIdentifier {
+            uri: self.doc_uri(path),
+        }
+    }
+
+    fn cursor(&self, path: &str, position: Position) -> TextDocumentPositionParams {
+        TextDocumentPositionParams {
+            text_document: self.document(path),
+            position,
+        }
+    }
+
+    pub async fn open_document(&mut self, path: &str, content: impl Into<String>) {
+        self.notify::<lsp_types::notification::DidOpenTextDocument>(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: self.doc_uri(path),
+                language_id: "yaml".to_string(),
+                version: 0,
+                text: content.into(),
             },
-        )
+        })
         .await;
     }
+
+    /// Replace the full text of an open document.
+    pub async fn change_document(&mut self, path: &str, version: i32, text: impl Into<String>) {
+        self.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri: self.doc_uri(path),
+                version,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: text.into(),
+            }],
+        })
+        .await;
+    }
+
+    pub async fn close_document(&mut self, path: &str) {
+        self.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
+            text_document: self.document(path),
+        })
+        .await;
+    }
+
+    /// Tell the server that one watched file changed.
+    pub async fn notify_watched(&mut self, path: &str, typ: FileChangeType) {
+        self.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
+            changes: vec![FileEvent {
+                uri: self.doc_uri(path),
+                typ,
+            }],
+        })
+        .await;
+    }
+
+    pub async fn next_publish(&mut self) -> PublishDiagnosticsParams {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            self.recv::<PublishDiagnosticsParams>(),
+        )
+        .await
+        .expect("the server must publish diagnostics")
+    }
+
+    /// The diagnostics of `path` as `line: code: message`, by a pull request.
+    pub async fn pull(&mut self, path: &str) -> Vec<String> {
+        described(&self.pull_diagnostics(path).await)
+    }
+
+    pub async fn pull_diagnostics(&mut self, path: &str) -> Vec<Diagnostic> {
+        let report = self
+            .request::<DocumentDiagnosticRequest>(DocumentDiagnosticParams {
+                text_document: self.document(path),
+                identifier: None,
+                previous_result_id: None,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .await;
+        let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) = report
+        else {
+            panic!("expected a full report, got {report:?}");
+        };
+        full.full_document_diagnostic_report.items
+    }
+
+    pub async fn hover(&mut self, path: &str, position: Position) -> Option<Hover> {
+        self.request::<HoverRequest>(HoverParams {
+            text_document_position_params: self.cursor(path, position),
+            work_done_progress_params: Default::default(),
+        })
+        .await
+    }
+
+    /// The Markdown text of a hover.
+    pub async fn hover_text(&mut self, path: &str, position: Position) -> Option<String> {
+        let hover = self.hover(path, position).await?;
+        let HoverContents::Markup(markup) = hover.contents else {
+            panic!("expected markup, got {hover:?}");
+        };
+        Some(markup.value)
+    }
+
+    pub async fn goto_definition(
+        &mut self,
+        path: &str,
+        position: Position,
+    ) -> Option<GotoDefinitionResponse> {
+        self.request::<GotoDefinition>(GotoDefinitionParams {
+            text_document_position_params: self.cursor(path, position),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+    }
+
+    /// Every location of a goto-definition response.
+    pub async fn definitions(&mut self, path: &str, position: Position) -> Vec<Location> {
+        match self.goto_definition(path, position).await {
+            None => Vec::new(),
+            Some(GotoDefinitionResponse::Scalar(location)) => vec![location],
+            Some(GotoDefinitionResponse::Array(locations)) => locations,
+            Some(other) => panic!("unexpected {other:?}"),
+        }
+    }
+
+    pub async fn signature_help(
+        &mut self,
+        path: &str,
+        position: Position,
+    ) -> Option<SignatureHelp> {
+        self.request::<SignatureHelpRequest>(SignatureHelpParams {
+            context: None,
+            text_document_position_params: self.cursor(path, position),
+            work_done_progress_params: Default::default(),
+        })
+        .await
+    }
+
+    pub async fn semantic_tokens(&mut self, path: &str) -> Option<SemanticTokensResult> {
+        self.request::<SemanticTokensFullRequest>(SemanticTokensParams {
+            text_document: self.document(path),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+    }
+
+    pub async fn completion(
+        &mut self,
+        path: &str,
+        position: Position,
+    ) -> Option<CompletionResponse> {
+        self.request::<Completion>(CompletionParams {
+            text_document_position: self.cursor(path, position),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .await
+    }
+}
+
+/// The rule code of `diagnostic`.
+pub fn code(diagnostic: &Diagnostic) -> String {
+    match &diagnostic.code {
+        Some(NumberOrString::String(code)) => code.clone(),
+        Some(NumberOrString::Number(code)) => code.to_string(),
+        None => "none".to_string(),
+    }
+}
+
+/// Each diagnostic as `line: code: message`.
+pub fn described(diagnostics: &[Diagnostic]) -> Vec<String> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            format!(
+                "{}: {}: {}",
+                diagnostic.range.start.line,
+                code(diagnostic),
+                diagnostic.message
+            )
+        })
+        .collect()
 }

@@ -9,11 +9,12 @@ use tower_lsp::jsonrpc::Result;
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
+use crate::config::path_key;
 use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
 };
-use crate::ide::launches::{OpenLaunches, document_key};
+use crate::ide::launches::OpenLaunches;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::is_yaml_path;
@@ -250,7 +251,7 @@ impl HydraLspBackend {
             let open = open_set(&docs, db);
             let known = OpenLaunches::new(db, python_config, &open);
             let dependents = known.dependents(db, python_config, &path);
-            let changed_key = document_key(&path);
+            let changed_key = path_key(&path);
             let depended_before = |doc: &Document| {
                 launch_files
                     .get(doc)
@@ -360,6 +361,7 @@ fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
         .ok(),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

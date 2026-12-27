@@ -6,17 +6,17 @@ use std::fmt;
 use std::sync::Arc;
 
 use saphyr::{MarkedYamlOwned, YamlDataOwned};
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use super::defaults::DefaultsList;
 use super::interpolation::ConfigInterpolation;
 use super::keywords::{
-    ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, Setting,
-    TARGET_KEY,
+    ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, KeywordValue,
+    Setting, TARGET_KEY,
 };
 use super::load::scalar_of;
 use super::package::PackageHeader;
-use super::position::{EntrySpan, target_segments, utf16_len};
+use super::position::{EntrySpan, line_range, target_segments, utf16_len};
 use super::scalar::{MISSING, Scalar};
 use super::tree::ConfigNode;
 use crate::python::location::ClassRef;
@@ -195,36 +195,46 @@ impl ConfigValue {
     }
 }
 
-/// A Hydra keyword parameter with its parsed value and position information.
+/// A Hydra keyword with its value and its position.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HydraParameter<T> {
     pub value: T,
     pub line: u32,
-    pub invalid: bool,
     pub key_start: u32,
     pub value_start: u32,
     pub value_end: u32,
 }
 
 impl<T> HydraParameter<T> {
-    pub(super) fn new(value: T, invalid: bool, span: EntrySpan) -> Self {
+    pub(super) fn new(value: T, span: EntrySpan) -> Self {
         HydraParameter {
             value,
             line: span.line,
-            invalid,
             key_start: span.key_start,
             value_start: span.value_start,
             value_end: span.value_end,
         }
     }
+}
 
-    /// The same keyword with its value dropped, for code that only needs its
-    /// position and validity.
-    pub fn without_value(&self) -> HydraParameter<()> {
+impl<T> HydraParameter<KeywordValue<T>> {
+    pub fn is_unknown(&self) -> bool {
+        matches!(self.value, KeywordValue::Unknown)
+    }
+
+    pub fn is_invalid(&self) -> bool {
+        matches!(self.value, KeywordValue::Invalid)
+    }
+
+    /// The same keyword with a known value dropped, so that all keywords share one type.
+    pub fn without_value(&self) -> HydraParameter<KeywordValue<()>> {
         HydraParameter {
-            value: (),
+            value: match self.value {
+                KeywordValue::Known(_) => KeywordValue::Known(()),
+                KeywordValue::Unknown => KeywordValue::Unknown,
+                KeywordValue::Invalid => KeywordValue::Invalid,
+            },
             line: self.line,
-            invalid: self.invalid,
             key_start: self.key_start,
             value_start: self.value_start,
             value_end: self.value_end,
@@ -241,19 +251,14 @@ pub struct HydraObject {
     /// Diagnostic rules suppressed by an inline comment on the `_target_` line.
     pub suppressed_rules: HashSet<DiagnosticRule>,
     /// The `_partial_` keyword (if present)
-    pub partial: Option<HydraParameter<bool>>,
-    /// Whether `_partial_` is an interpolation, so its value is not known.
-    pub partial_unknown: bool,
+    pub partial: Option<HydraParameter<KeywordValue<bool>>>,
     /// The `_recursive_` keyword (if present)
-    pub recursive: Option<HydraParameter<bool>>,
+    pub recursive: Option<HydraParameter<KeywordValue<bool>>>,
     /// The `_convert_` keyword (if present)
-    pub convert: Option<HydraParameter<ConvertMode>>,
-    /// The `_args_` keyword (if present).
-    /// The value is `Some(InlineArgsText)` for inline flow sequences,
-    /// `None` for block sequences or invalid values.
-    pub args: Option<HydraParameter<Option<InlineArgsText>>>,
-    /// Whether `_args_` is an interpolation, so its positional arguments are not known.
-    pub args_unknown: bool,
+    pub convert: Option<HydraParameter<KeywordValue<ConvertMode>>>,
+    /// The `_args_` keyword (if present). A list has an `InlineArgsText` if it is an inline
+    /// flow sequence.
+    pub args: Option<HydraParameter<KeywordValue<Option<InlineArgsText>>>>,
     /// The `_convert_` and `_recursive_` Hydra applies to this node's arguments
     pub instantiate_options: InstantiateOptions,
 }
@@ -266,9 +271,10 @@ impl HydraObject {
 
     /// The range of the target value.
     pub(crate) fn target_range(&self) -> Range {
-        Range::new(
-            Position::new(self.target.line, self.target.value_start),
-            Position::new(self.target.line, self.target_value_end()),
+        line_range(
+            self.target.line,
+            self.target.value_start,
+            self.target_value_end(),
         )
     }
 
@@ -319,17 +325,31 @@ impl HydraObject {
 
     /// Check if this HydraObject is marked as partial
     pub fn is_partial(&self) -> bool {
-        self.partial.as_ref().is_some_and(|p| !p.invalid && p.value)
+        self.partial
+            .as_ref()
+            .is_some_and(|partial| partial.value == KeywordValue::Known(true))
+    }
+
+    /// Whether `_partial_` is an interpolation, so its value is not known.
+    pub(crate) fn partial_is_unknown(&self) -> bool {
+        self.partial
+            .as_ref()
+            .is_some_and(HydraParameter::is_unknown)
     }
 
     pub(crate) fn may_be_partial(&self) -> bool {
-        self.partial_unknown || self.is_partial()
+        self.partial_is_unknown() || self.is_partial()
+    }
+
+    /// Whether `_args_` is an interpolation, so its positional arguments are not known.
+    pub(crate) fn args_are_unknown(&self) -> bool {
+        self.args.as_ref().is_some_and(HydraParameter::is_unknown)
     }
 
     /// The optional Hydra keywords (`_partial_`, `_recursive_`, `_convert_`,
     /// `_args_`) with their key names, each `Some` when present on this node.
     /// Their values are dropped so the four share one type.
-    pub fn keywords(&self) -> [(&'static str, Option<HydraParameter<()>>); 4] {
+    pub fn keywords(&self) -> [(&'static str, Option<HydraParameter<KeywordValue<()>>>); 4] {
         let [partial, recursive, convert] =
             InstantiateFlag::ALL.map(|flag| (flag.key(), self.instantiate_flag(flag)));
         [
@@ -344,7 +364,10 @@ impl HydraObject {
     }
 
     /// The given instantiate flag when present on this node, with its value dropped.
-    pub fn instantiate_flag(&self, flag: InstantiateFlag) -> Option<HydraParameter<()>> {
+    pub fn instantiate_flag(
+        &self,
+        flag: InstantiateFlag,
+    ) -> Option<HydraParameter<KeywordValue<()>>> {
         match flag {
             InstantiateFlag::Partial => self.partial.as_ref().map(HydraParameter::without_value),
             InstantiateFlag::Recursive => {
@@ -360,8 +383,8 @@ impl HydraObject {
 /// between its brackets.
 #[derive(Debug, Clone, Default)]
 pub struct InstantiateDirectives {
-    pub convert: Option<HydraParameter<ConvertMode>>,
-    pub recursive: Option<HydraParameter<bool>>,
+    pub convert: Option<HydraParameter<KeywordValue<ConvertMode>>>,
+    pub recursive: Option<HydraParameter<KeywordValue<bool>>>,
 }
 
 impl InstantiateDirectives {
@@ -370,18 +393,10 @@ impl InstantiateDirectives {
 
     /// The options the valid directives set.
     pub(crate) fn options(&self) -> InstantiateOptions {
-        InstantiateOptions {
-            convert: self
-                .convert
-                .as_ref()
-                .filter(|hp| !hp.invalid)
-                .map(|hp| Setting::Known(hp.value)),
-            recursive: self
-                .recursive
-                .as_ref()
-                .filter(|hp| !hp.invalid)
-                .map(|hp| Setting::Known(hp.value)),
-        }
+        InstantiateOptions::default().overridden_by(
+            self.convert.as_ref().map(|hp| hp.value),
+            self.recursive.as_ref().map(|hp| hp.value),
+        )
     }
 }
 

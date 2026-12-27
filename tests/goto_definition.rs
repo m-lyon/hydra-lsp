@@ -34,23 +34,7 @@ async fn test_goto_definition_class() {
         .unwrap();
 
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 23,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("config.yaml", Position::new(target_line as u32, 23))
         .await;
 
     match res {
@@ -83,27 +67,9 @@ test:
   input_dim: 10
   output_dim: 5
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 23,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
-        .await;
+    let res = ctx.goto_definition("test.yaml", Position::new(2, 23)).await;
 
     match res {
         Some(GotoDefinitionResponse::Scalar(location)) => {
@@ -134,28 +100,10 @@ test:
   _target_: my_module.DataLoader
   batch_size: 32
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Try goto definition on a parameter line (not _target_)
-    let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
-        .await;
+    let res = ctx.goto_definition("test.yaml", Position::new(3, 5)).await;
 
     assert!(
         res.is_none(),
@@ -179,23 +127,7 @@ async fn test_goto_definition_reexport_simple() {
         .unwrap();
 
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 21,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("config.yaml", Position::new(target_line as u32, 21))
         .await;
 
     match res {
@@ -233,23 +165,7 @@ async fn test_goto_definition_reexport_alias() {
         .unwrap();
 
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 21,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("config.yaml", Position::new(target_line as u32, 21))
         .await;
 
     match res {
@@ -286,23 +202,7 @@ async fn test_goto_definition_reexport_star() {
         .map(|(idx, _)| idx)
         .unwrap();
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 21,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("config.yaml", Position::new(target_line as u32, 21))
         .await;
 
     match res {
@@ -341,23 +241,7 @@ async fn test_goto_definition_module_segment() {
 
     // Cursor inside `modules`: jump to the `mylib.modules` package, not the class.
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 22,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("config.yaml", Position::new(target_line as u32, 22))
         .await;
 
     match res {
@@ -382,25 +266,11 @@ test:
   _target_: class_methods.ModelFactory.from_config
   config: {}
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
-
-    let uri = ctx.doc_uri("test.yaml");
-    let goto = |character: u32| GotoDefinitionParams {
-        text_document_position_params: TextDocumentPositionParams {
-            position: Position { line: 2, character },
-            text_document: TextDocumentIdentifier { uri: uri.clone() },
-        },
-        work_done_progress_params: WorkDoneProgressParams {
-            work_done_token: None,
-        },
-        partial_result_params: PartialResultParams {
-            partial_result_token: None,
-        },
-    };
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor inside `ModelFactory`: `class_methods.ModelFactory` is not a
     // module, so jump to the class rather than the `from_config` method.
-    let class_res = ctx.request::<request::GotoDefinition>(goto(30)).await;
+    let class_res = ctx.goto_definition("test.yaml", Position::new(2, 30)).await;
     let class_location = match class_res {
         Some(GotoDefinitionResponse::Scalar(location)) => location,
         other => panic!("Expected scalar location response, got {other:?}"),
@@ -413,7 +283,7 @@ test:
     assert_eq!(class_location.range.start.line, 8);
 
     // Cursor on the last segment still resolves the full target (the method).
-    let method_res = ctx.request::<request::GotoDefinition>(goto(45)).await;
+    let method_res = ctx.goto_definition("test.yaml", Position::new(2, 45)).await;
     match method_res {
         Some(GotoDefinitionResponse::Scalar(location)) => {
             assert_eq!(
@@ -439,24 +309,12 @@ test:
     - _target_: class_methods.ModelFactory.from_config
     - {_target_: class_methods.ModelFactory.from_config}
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let uri = ctx.doc_uri("test.yaml");
     // A cursor inside `ModelFactory` on each line.
     for (line, character) in [(4, 32), (5, 33)] {
         let res = ctx
-            .request::<request::GotoDefinition>(GotoDefinitionParams {
-                text_document_position_params: TextDocumentPositionParams {
-                    position: Position { line, character },
-                    text_document: TextDocumentIdentifier { uri: uri.clone() },
-                },
-                work_done_progress_params: WorkDoneProgressParams {
-                    work_done_token: None,
-                },
-                partial_result_params: PartialResultParams {
-                    partial_result_token: None,
-                },
-            })
+            .goto_definition("test.yaml", Position::new(line, character))
             .await;
         match res {
             Some(GotoDefinitionResponse::Scalar(location)) => {
@@ -482,29 +340,11 @@ test:
   _target_: mylib.stubbed.Stubbed
   value: 1
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor inside `stubbed`: open the `.py` implementation, not the `.pyi`
     // beside it.
-    let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 20,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
-        .await;
+    let res = ctx.goto_definition("test.yaml", Position::new(2, 20)).await;
 
     match res {
         Some(GotoDefinitionResponse::Scalar(location)) => {
@@ -528,28 +368,10 @@ test:
   _target_: mylib.modules.linear.DirectClas
   value: 1
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // `DirectClas` is a typo, but `modules` still resolves on its own.
-    let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 20,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
-        .await;
+    let res = ctx.goto_definition("test.yaml", Position::new(2, 20)).await;
 
     match res {
         Some(GotoDefinitionResponse::Scalar(location)) => {
@@ -572,29 +394,11 @@ async fn test_goto_definition_function_segment() {
 test:
   _target_: my_module.simple_function.build
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor inside `simple_function`: the full target cannot resolve through
     // a function, but the segment itself still lands on it.
-    let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 25,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
-        .await;
+    let res = ctx.goto_definition("test.yaml", Position::new(2, 25)).await;
 
     match res {
         Some(GotoDefinitionResponse::Scalar(location)) => {

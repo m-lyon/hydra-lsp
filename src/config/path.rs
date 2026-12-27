@@ -8,10 +8,15 @@ pub(crate) fn parent_group(config_path: &str) -> &str {
 
 /// Whether `a` and `b` name one file.
 pub(crate) fn same_path(a: &SystemPath, b: &SystemPath) -> bool {
-    path_key(a.as_str(), cfg!(windows)) == path_key(b.as_str(), cfg!(windows))
+    path_key(a) == path_key(b)
 }
 
-pub(crate) fn path_key(path: &str, windows: bool) -> String {
+/// The text of `path`, which all forms of one path share.
+pub(crate) fn path_key(path: &SystemPath) -> String {
+    path_text_key(path.as_str(), cfg!(windows))
+}
+
+pub(super) fn path_text_key(path: &str, windows: bool) -> String {
     if !windows {
         return path.to_string();
     }

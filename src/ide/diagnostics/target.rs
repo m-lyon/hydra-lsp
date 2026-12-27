@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::diagnostic_in;
+use super::diagnostic::rule_diagnostic;
 use crate::python::definition::{TargetString, resolved_definition};
 use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::python::model::{DefinitionInfo, ResolveError};
@@ -39,12 +39,7 @@ pub(super) fn validate_target(
                 }
             };
             if !hydra_obj.rule_suppressed(rule, suppressions) {
-                diagnostics.push(diagnostic_in(
-                    hydra_obj.target_range(),
-                    DiagnosticSeverity::ERROR,
-                    Some(rule),
-                    msg,
-                ));
+                diagnostics.push(rule_diagnostic(hydra_obj.target_range(), rule, msg));
             }
             (diagnostics, None)
         }
@@ -77,8 +72,11 @@ fn target_format_hint(
         "Expected format: 'module.path.SymbolName'".to_string()
     }
 }
+
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::DiagnosticSeverity;
+
     use super::*;
     use crate::ide::diagnostics::test_support::{build_hydra_object, test_env};
     use crate::python::test_support::get_simple_test_dir;

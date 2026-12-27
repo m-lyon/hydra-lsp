@@ -59,6 +59,8 @@ pub enum LaunchError {
     Entry(EntryError),
 }
 
+impl std::error::Error for LaunchError {}
+
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -102,6 +104,13 @@ pub fn long_flag(argument: &str) -> Option<&'static str> {
         .iter()
         .find(|(short, long, _)| *short == argument && short != long)
         .map(|(_, long, _)| *long)
+}
+
+/// Whether `argument` is the short or the long form of a flag of a launch.
+pub fn is_launch_flag(argument: &str) -> bool {
+    FLAGS
+        .iter()
+        .any(|(short, long, _)| [*short, *long].contains(&argument))
 }
 
 /// `text` split into arguments at whitespace. Single and double quotes keep whitespace in
@@ -274,12 +283,12 @@ pub(super) fn root_directory(
         .cloned()
         .flatten()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
     use crate::config::NoOpenDocuments;
-    use crate::python::test_support::test_db;
 
     fn launch(text: &str) -> Launch {
         Launch::parse_line(text).unwrap()
@@ -359,8 +368,7 @@ mod tests {
             "bare.py",
             "import hydra\n\n@hydra.main(version_base=None)\ndef main(cfg): ...\n\n@hydra.main()\ndef compat(cfg): ...\n",
         );
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let base = fixture.path("exp");
         let contexts = |text: &str| launch(text).contexts(&db, python, &base).unwrap();
         let directory = |path: &str| SearchPathRoot::Directory(fixture.path(path));
@@ -368,44 +376,43 @@ mod tests {
         let empty = contexts("--main launch:main ");
         assert_eq!(empty.len(), 1);
         assert_eq!(empty[0].primary_config, None);
-        assert!(empty[0].search_path.roots().is_empty());
+        assert!(empty[0].search_path.roots.is_empty());
 
         let named = contexts("--main launch:main -cn config");
         assert_eq!(named[0].primary_config.as_deref(), Some("config"));
-        assert!(named[0].search_path.roots().is_empty());
+        assert!(named[0].search_path.roots.is_empty());
 
         let moved = contexts("--main launch:main -cp .. -cd ../extra -cn config.yaml");
         assert_eq!(moved[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
-            moved[0].search_path.roots(),
+            moved[0].search_path.roots,
             [directory("."), directory("extra")]
         );
 
         let package = contexts("--main launch:main -cp pkg://app.conf -cn config");
         assert_eq!(
-            package[0].search_path.roots(),
+            package[0].search_path.roots,
             [SearchPathRoot::Package("app.conf".to_string())]
         );
 
         let from_main = contexts("--main app:main");
         assert_eq!(from_main[0].primary_config.as_deref(), Some("config"));
-        assert_eq!(from_main[0].search_path.roots(), [directory("conf")]);
+        assert_eq!(from_main[0].search_path.roots, [directory("conf")]);
 
         // From `version_base="1.2"`, a decorator with no `config_path` gives no directory.
         let bare_main = contexts("--main bare:main -cn config");
         assert_eq!(bare_main[0].primary_config.as_deref(), Some("config"));
-        assert!(bare_main[0].search_path.roots().is_empty());
+        assert!(bare_main[0].search_path.roots.is_empty());
 
         // Below 1.2, it gives the directory of the Python file.
         let compat_main = contexts("--main bare:compat -cn config");
-        assert_eq!(compat_main[0].search_path.roots(), [directory(".")]);
+        assert_eq!(compat_main[0].search_path.roots, [directory(".")]);
     }
 
     #[test]
     fn a_comma_list_gives_one_context_per_choice() {
         let fixture = Fixture::with_launcher();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let contexts = launch("--main launch:main -cp conf -cn config db=mysql,postgres")
             .contexts(&db, python, &fixture.path("."))
             .unwrap();
@@ -420,8 +427,7 @@ mod tests {
     #[test]
     fn no_name_gives_no_primary() {
         let fixture = Fixture::with_launcher();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let contexts = launch("--main launch:main -cd conf")
             .contexts(&db, python, &fixture.path("."))
             .unwrap();
@@ -434,8 +440,7 @@ mod tests {
         fixture.write("conf/config.yaml", "a: 1\n");
         fixture.write("conf/db/mysql.yaml", "host: x\n");
         fixture.write("other/b.yaml", "b: 1\n");
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let base = fixture.path(".");
         let launch = launch("--main launch:main -cp conf -cn config db=mysql,postgres");
         let file_contexts = |path: &str| {
@@ -456,8 +461,7 @@ mod tests {
             "app.py",
             "from hydra import compose, initialize\n\nwith initialize(config_path='conf', version_base=None):\n    compose('config')\n\nclass Test:\n    def fit(self):\n        with initialize(config_path='conf', version_base=None):\n            compose('train')\n            compose(name())\n\ndef plain(): ...\n",
         );
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let contexts = |text: &str| {
             let contexts = launch(text).contexts(&db, python, &fixture.path("."));
             contexts.map_err(|error| error.to_string())
@@ -466,10 +470,10 @@ mod tests {
 
         let module = contexts("--compose app").unwrap();
         assert_eq!(module[0].primary_config.as_deref(), Some("config"));
-        assert_eq!(module[0].search_path.roots(), conf);
+        assert_eq!(module[0].search_path.roots, conf);
         let method = contexts("--compose app:Test.fit -cn train").unwrap();
         assert_eq!(method[0].primary_config.as_deref(), Some("train"));
-        assert_eq!(method[0].search_path.roots(), conf);
+        assert_eq!(method[0].search_path.roots, conf);
 
         for (text, error) in [
             (

@@ -41,10 +41,9 @@ impl Document {
     /// per-document `String` (the dominant cost) while keeping the input slot
     /// alive for reuse on a future `did_open` for the same URI.
     ///
-    /// Salsa exposes no API to remove an `#[salsa::input]` from storage
-    /// (verified against salsa v0.26.2). This method matches the soft-close
-    /// idiom used by `ruff_db::files::VirtualFile::close`, which sets a
-    /// status field rather than deleting the input.
+    /// Salsa exposes no API to remove an `#[salsa::input]` from storage. This
+    /// method matches the soft-close idiom used by `ruff_db::files::VirtualFile::close`,
+    /// which sets a status field rather than deleting the input.
     ///
     /// Reopening the same URI replays `set_text`/`set_version` on the same
     /// input — that's the existing `did_change` code path, so dependent

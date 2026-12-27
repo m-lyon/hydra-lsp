@@ -41,6 +41,7 @@ pub(crate) fn resolver_type(text: &str) -> Option<ResolverType> {
         _ => None,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

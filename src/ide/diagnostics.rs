@@ -21,53 +21,31 @@ pub use diagnostic::sort_and_deduplicate;
 pub use document_launches::DocumentLaunches;
 pub use launch::{LaunchCheck, check_launch, label_disagreements};
 pub use launch_diagnostic::{LaunchDiagnostic, Place};
-pub use unresolved_default::UnresolvedDefault;
 
 use std::collections::HashSet;
 
 use tower_lsp::lsp_types::Diagnostic;
 
-use crate::context::FileStatus;
+use crate::config::ConfigDocument;
+use crate::context::{FileContexts, FileStatus};
 use crate::ide::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{
-    ContextDirectives, HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions,
-};
+use crate::yaml::{ContextDirectives, HydraObject, InstantiateDefaults, ParsedContent};
 use arguments::argument_diagnostics;
 use context::context_diagnostics;
-use diagnostic::{diagnostic_in, sort_by_position};
+use diagnostic::{rule_diagnostic, sort_by_position};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
 use interpolations::unsupported_resolvers;
-use launch_diagnostic::rule_of;
 use missing_values::missing_value_diagnostics;
 use target::validate_target;
 
 /// Parse the document in `doc` and return its diagnostics, each at the
-/// severity `rule_levels` sets for its rule.
+/// severity `rule_levels` sets for its rule. They include those of the contexts the document
+/// runs in when `document` gives them, and those of the `launches` that load it.
 ///
 /// Returns `Err` with the parse error message when `doc` does not parse.
-pub fn validate_document(
-    db: &dyn ty_python_semantic::Db,
-    doc: Document,
-    rule_levels: &RuleSeverities,
-    defaults: InstantiateDefaults,
-    python_config: PythonConfig,
-) -> Result<Vec<Diagnostic>, String> {
-    validate_document_in_contexts(
-        db,
-        doc,
-        rule_levels,
-        defaults,
-        python_config,
-        None,
-        &DocumentLaunches::default(),
-    )
-}
-
-/// [`validate_document`], with the diagnostics of the contexts the document runs in when
-/// `document` gives them, and those of the `launches` that load it.
 pub fn validate_document_in_contexts(
     db: &dyn ty_python_semantic::Db,
     doc: Document,
@@ -99,7 +77,7 @@ pub fn validate_document_in_contexts(
     if is_fragment || launches.rejected || has_rejected_call {
         diagnostics.retain(|found| {
             !matches!(
-                rule_of(found),
+                DiagnosticRule::of(found),
                 Some(DiagnosticRule::MissingArgument | DiagnosticRule::MissingValue)
             )
         });
@@ -122,44 +100,51 @@ pub fn validate_document_in_contexts(
         ));
     }
     diagnostics.extend(launches.diagnostics.iter().cloned());
-    let runnable = document.is_some_and(|document| document.contexts.is_runnable());
-    let rule = DiagnosticRule::NoRuntimeContext;
-    if !runnable
-        && !launches.loaded
-        && !launches.can_change
-        && !has_rejected_call
-        && parsed_content.context_directives == ContextDirectives::default()
-        && !suppressions.contains(&rule)
-        && let Some(defaults) = &parsed_content.defaults
-    {
-        let range = defaults.key_range;
-        let ignored = doc
-            .text(db)
-            .lines()
-            .nth(range.start.line as usize)
-            .is_some_and(|line| inline_suppressions(line).contains(&rule));
-        if !ignored {
-            let mut message = "No runtime context: the defaults list is not checked".to_string();
-            if let Some(document) = document
-                && let [skipped, others @ ..] = document.contexts.skipped_calls.as_slice()
-            {
-                message = format!("{message}. {skipped}");
-                match others.len() {
-                    0 => {}
-                    1 => message.push_str(". 1 other call is skipped"),
-                    count => message.push_str(&format!(". {count} other calls are skipped")),
-                }
-            }
-            diagnostics.push(diagnostic_in(
-                range,
-                rule.default_severity(),
-                Some(rule),
-                message,
-            ));
-        }
+    if !suppressions.contains(&DiagnosticRule::NoRuntimeContext) {
+        diagnostics.extend(no_runtime_context(
+            db,
+            doc,
+            parsed_content,
+            document.map(|document| document.contexts),
+            launches,
+        ));
     }
     sort_and_deduplicate(&mut diagnostics);
     Ok(rule_levels.apply(diagnostics))
+}
+
+/// The report on the defaults list of `doc`, when no launch checks it.
+fn no_runtime_context(
+    db: &dyn ty_python_semantic::Db,
+    doc: Document,
+    parsed_content: &ParsedContent,
+    contexts: Option<&FileContexts>,
+    launches: &DocumentLaunches,
+) -> Option<Diagnostic> {
+    let has_context = launches.loaded
+        || launches.can_change
+        || contexts.is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call)
+        || parsed_content.context_directives != ContextDirectives::default();
+    if has_context {
+        return None;
+    }
+    let range = parsed_content.defaults.as_ref()?.key_range;
+    let rule = DiagnosticRule::NoRuntimeContext;
+    if ConfigDocument::Open(doc).ignores(db, range.start.line, rule) {
+        return None;
+    }
+    let mut message = "No runtime context: the defaults list is not checked".to_string();
+    if let Some(contexts) = contexts
+        && let [skipped, others @ ..] = contexts.skipped_calls.as_slice()
+    {
+        message = format!("{message}. {skipped}");
+        match others.len() {
+            0 => {}
+            1 => message.push_str(". 1 other call is skipped"),
+            count => message.push_str(&format!(". {count} other calls are skipped")),
+        }
+    }
+    Some(rule_diagnostic(range, rule, message))
 }
 
 /// The rules the file's header and `rule_levels` turn off.
@@ -184,7 +169,7 @@ fn target_position(object: &HydraObject) -> (u32, u32) {
 /// The rules `rule_levels` turns off are unioned with the file's own
 /// suppressions so the caller can inject globally-disabled rules (e.g. from
 /// user settings) without mutating the cached `ParsedContent`. Diagnostics keep
-/// their built-in severity: [`validate_document`] applies the configured ones.
+/// their built-in severity: [`validate_document_in_contexts`] applies the configured ones.
 ///
 /// `call_checks`, from [`call_checks`](crate::ide::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics. The argument rules skip the nodes
@@ -231,6 +216,7 @@ pub(crate) fn validate_parsed_content(
 
     diagnostics
 }
+
 /// Builders shared by the diagnostics tests.
 #[cfg(test)]
 mod test_support {
@@ -239,10 +225,16 @@ mod test_support {
 
     use tower_lsp::lsp_types::Diagnostic;
 
+    use super::{DocumentLaunches, validate_document_in_contexts};
     use crate::database::HydraDatabase;
     use crate::python::environment::PythonConfig;
     use crate::python::test_support::{filesystem_root, system_path, test_db};
-    use crate::yaml::{ArgKind, ConfigValue, HydraObject, HydraParameter, Parameter, YamlValue};
+    use crate::rules::RuleSeverities;
+    use crate::yaml::document::Document;
+    use crate::yaml::{
+        ArgKind, ConfigValue, HydraObject, HydraParameter, InstantiateDefaults, KeywordValue,
+        Parameter, YamlValue,
+    };
 
     /// Build a fresh salsa db + PythonConfig for tests. Uses `HydraDatabase`
     /// (not `TestDb`) so analyzer file reads can hit the real workspace files.
@@ -251,6 +243,24 @@ mod test_support {
         let workspace = workspace_root.map_or_else(filesystem_root, system_path);
         let config = PythonConfig::frozen(&db, workspace, None);
         (db, config)
+    }
+
+    /// The diagnostics of `doc` with no context and no launch.
+    pub(super) fn validate_document(
+        db: &HydraDatabase,
+        doc: Document,
+        config: PythonConfig,
+    ) -> Vec<Diagnostic> {
+        validate_document_in_contexts(
+            db,
+            doc,
+            &RuleSeverities::default(),
+            InstantiateDefaults::default(),
+            config,
+            None,
+            &DocumentLaunches::default(),
+        )
+        .expect("the YAML parses")
     }
 
     /// Helper to create a HydraObject with default suppression fields.
@@ -266,7 +276,6 @@ mod test_support {
             target: HydraParameter {
                 value: value.to_string(),
                 line,
-                invalid: false,
                 key_start,
                 value_start,
                 value_end: value_start + value.len() as u32,
@@ -275,9 +284,8 @@ mod test_support {
             suppressed_rules: HashSet::new(),
             partial: if is_partial {
                 Some(HydraParameter {
-                    value: true,
+                    value: KeywordValue::Known(true),
                     line: 0,
-                    invalid: false,
                     key_start: 0,
                     value_start: 0,
                     value_end: 0,
@@ -285,11 +293,9 @@ mod test_support {
             } else {
                 None
             },
-            partial_unknown: false,
             recursive: None,
             convert: None,
             args: None,
-            args_unknown: false,
             instantiate_options: Default::default(),
         }
     }
@@ -321,14 +327,17 @@ mod test_support {
             .collect()
     }
 }
+
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::DiagnosticSeverity;
 
     use super::*;
-    use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
+    use crate::ide::diagnostics::test_support::{
+        build_hydra_object, codes, make_param, test_env, validate_document,
+    };
     use crate::python::test_support::get_simple_test_dir;
-    use crate::yaml::{CONVERT_KEY, ConvertMode, HydraParameter, YamlValue};
+    use crate::yaml::{CONVERT_KEY, HydraParameter, KeywordValue, YamlValue};
 
     // ==================== validate_parsed_content tests ====================
 
@@ -394,14 +403,7 @@ mod tests {
         let (db, config) = test_env(Some(dir.path()));
         let yaml = "m:\n  _target_: mod.Thing\n  width: wide\n  size: 1\n";
         let doc = Document::new(&db, yaml.to_string(), 0, None);
-        let diagnostics = validate_document(
-            &db,
-            doc,
-            &RuleSeverities::default(),
-            InstantiateDefaults::default(),
-            config,
-        )
-        .expect("the YAML parses");
+        let diagnostics = validate_document(&db, doc, config);
         assert!(
             diagnostics.is_empty(),
             "`__new__` may not be the constructor Hydra calls, got: {:?}",
@@ -463,9 +465,8 @@ mod tests {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let mut target = build_hydra_object("my_module.SimpleClass", Vec::new(), 0, 10, vs, false);
         target.convert = Some(HydraParameter {
-            value: ConvertMode::None,
+            value: KeywordValue::Invalid,
             line: 1,
-            invalid: true,
             key_start: 2,
             value_start: 12,
             value_end: 20,
@@ -541,14 +542,7 @@ mod tests {
                 "m:\n  _target_: my_module.function_with_params\n  arg1:\n{nested}  arg2: 2\n"
             );
             let doc = Document::new(&db, yaml, 0, None);
-            let diagnostics = validate_document(
-                &db,
-                doc,
-                &RuleSeverities::default(),
-                InstantiateDefaults::default(),
-                config,
-            )
-            .expect("the YAML parses");
+            let diagnostics = validate_document(&db, doc, config);
             diagnostics
                 .iter()
                 .map(|d| format!("{}: {}", d.range.start.line, d.message))
@@ -587,14 +581,7 @@ mod tests {
         let (db, config) = test_env(Some(dir.path()));
         let diagnose = |yaml: &str| {
             let doc = Document::new(&db, format!("# hydrust: convert[all]\n{yaml}"), 0, None);
-            let diagnostics = validate_document(
-                &db,
-                doc,
-                &RuleSeverities::default(),
-                InstantiateDefaults::default(),
-                config,
-            )
-            .expect("the YAML parses");
+            let diagnostics = validate_document(&db, doc, config);
             diagnostics
                 .iter()
                 .zip(codes(&diagnostics))

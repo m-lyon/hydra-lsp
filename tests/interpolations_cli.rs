@@ -1,40 +1,26 @@
 //! End-to-end tests for the `unresolved-interpolation` rule through `hydrust check`.
 
+mod common;
+
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 use tempfile::TempDir;
 
+use crate::common::cli::{run_compact, workspace_with};
+use crate::common::files::write;
+
 const LAUNCHER: &str = "import hydra\n\n@hydra.main(version_base=None, config_path='conf', config_name='config')\ndef main(cfg): ...\n";
 
-fn write(dir: &Path, path: &str, contents: &str) {
-    let path = dir.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
-
 fn workspace(files: &[(&str, &str)]) -> TempDir {
-    let dir = TempDir::new().unwrap();
+    let dir = workspace_with(files);
     write(dir.path(), "launch.py", LAUNCHER);
-    for (path, contents) in files {
-        write(dir.path(), path, contents);
-    }
     dir
 }
 
 /// The diagnostics of `hydrust check` with `args`, one per line.
 fn check(dir: &TempDir, args: &[&str]) -> Vec<String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_hydrust"))
-        .arg("check")
-        .args(args)
-        .args(["--verbosity", "error", "--output-format", "compact"])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let lines = stdout.lines().filter(|line| !line.starts_with("OK - "));
-    lines.map(str::to_string).collect()
+    let output = run_compact(dir.path(), &[&["check"], args].concat());
+    output.lines().into_iter().map(str::to_string).collect()
 }
 
 fn call(dir: &TempDir, overrides: &[&str]) -> Vec<String> {
@@ -249,7 +235,7 @@ fn a_resolver_in_a_field_of_a_dataclass_is_not_a_type_error() {
     write(
         dir.path(),
         "launch.py",
-        &format!(
+        format!(
             "from dataclasses import dataclass\nfrom hydra.core.config_store import ConfigStore\n\n@dataclass\nclass Config:\n    _target_: str = 'app.f'\n    port: int = 1\n\nConfigStore.instance().store('base', Config)\n{LAUNCHER}"
         ),
     );

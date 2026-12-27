@@ -362,22 +362,18 @@ fn entry_steps(
     }
     [module, function]
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
     use crate::launch::store::{Stored, StoredConfig};
-    use crate::python::test_support::test_db;
 
     /// What the launch that `app.py` starts has for the config `x`: `path:line` for one
     /// config, and the calls after a mark for the rest.
     fn launched(code: EntryCode, files: &[(&str, &str)]) -> String {
-        let fixture = Fixture::new();
-        for (path, source) in files {
-            fixture.write(path, source);
-        }
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let fixture = Fixture::with_files(files);
+        let (db, python) = fixture.env();
         let entry = EntryPoint {
             path: fixture.path("app.py"),
             code,

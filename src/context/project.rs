@@ -12,12 +12,11 @@ use serde::Deserialize;
 use super::expand::expand_wildcards;
 use super::inferred::{can_find_primary_of, is_loaded_by_stored, leaves_out};
 use super::launch::root_directory;
-use super::{ContextOrigin, FileContexts, FileStatus, WildcardOptions};
+use super::{ContextOrigin, FileContext, FileContexts, FileStatus, WildcardOptions};
 use crate::config::{
     CONFIG_EXTENSION, ConfigSearchPath, Context, EntryPoint, OpenDocuments, Override,
-    SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, is_group_key,
-    matches_absolute, matches_path, matching_ancestors, normalize, relative_from, search_path_root,
-    strip_extension,
+    SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, matches_absolute,
+    matches_path, matching_ancestors, normalize, relative_from, search_path_root, strip_extension,
 };
 use crate::launch::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
@@ -283,8 +282,7 @@ impl ProjectFile {
     ) -> FileContexts {
         let mut inside = false;
         let mut can_change = false;
-        let mut contexts: Vec<Context> = Vec::new();
-        let mut origins: Vec<ContextOrigin> = Vec::new();
+        let mut contexts: Vec<FileContext> = Vec::new();
         let mut seen: HashSet<Context> = HashSet::new();
         for block in &self.blocks {
             let found = block.match_file(db, python, open, self.directory(), path);
@@ -302,10 +300,12 @@ impl ProjectFile {
                         continue;
                     }
                     if seen.insert(launch.clone()) {
-                        contexts.push(launch);
-                        origins.push(ContextOrigin {
-                            pattern: expanded.then(|| written.clone()),
-                            ..ContextOrigin::default()
+                        contexts.push(FileContext {
+                            context: launch,
+                            origin: ContextOrigin {
+                                pattern: expanded.then(|| written.clone()),
+                                ..ContextOrigin::default()
+                            },
                         });
                     }
                 }
@@ -320,7 +320,6 @@ impl ProjectFile {
         };
         FileContexts {
             status,
-            origins,
             contexts,
             can_change,
             ..FileContexts::unknown()
@@ -395,32 +394,7 @@ impl ContextBlock {
             self.config_names.iter().map(String::as_str).collect()
         };
 
-        // Each directory that the config directory can be for this file, with its root.
-        let extras: Vec<(Option<SearchPathRoot>, Option<SystemPathBuf>)> = match &self.config_dir {
-            None => vec![(None, None)],
-            Some(config_dir) => match search_path_root(config_dir, directory) {
-                // Only the text of the key is a pattern: the directory it starts at can
-                // hold `?`, as the `\\?\` prefix of a Windows path does.
-                SearchPathRoot::Directory(pattern) if has_wildcard(config_dir) => {
-                    let matches: Vec<_> = matching_ancestors(&pattern, path)
-                        .map(|found| {
-                            let found = found.to_path_buf();
-                            (Some(SearchPathRoot::Directory(found.clone())), Some(found))
-                        })
-                        .collect();
-                    if matches.is_empty() {
-                        // The directory of this launch is not known from this file.
-                        vec![(Some(SearchPathRoot::Unsupported(config_dir.clone())), None)]
-                    } else {
-                        matches
-                    }
-                }
-                root => {
-                    let found = root_directory(db, python, &root, directory);
-                    vec![(Some(root), found)]
-                }
-            },
-        };
+        let extras = self.config_directories(db, python, directory, path);
         let launches: Vec<Vec<Override>> = self
             .overrides
             .iter()
@@ -461,6 +435,41 @@ impl ContextBlock {
             }
         }
         found
+    }
+
+    /// Each directory that the config directory can be for the file `path`, with its root.
+    fn config_directories(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        directory: &SystemPath,
+        path: &SystemPath,
+    ) -> Vec<(Option<SearchPathRoot>, Option<SystemPathBuf>)> {
+        let Some(config_dir) = &self.config_dir else {
+            return vec![(None, None)];
+        };
+        match search_path_root(config_dir, directory) {
+            // Only the text of the key is a pattern: the directory it starts at can
+            // hold `?`, as the `\\?\` prefix of a Windows path does.
+            SearchPathRoot::Directory(pattern) if has_wildcard(config_dir) => {
+                let matches: Vec<_> = matching_ancestors(&pattern, path)
+                    .map(|found| {
+                        let found = found.to_path_buf();
+                        (Some(SearchPathRoot::Directory(found.clone())), Some(found))
+                    })
+                    .collect();
+                if matches.is_empty() {
+                    // The directory of this launch is not known from this file.
+                    vec![(Some(SearchPathRoot::Unsupported(config_dir.clone())), None)]
+                } else {
+                    matches
+                }
+            }
+            root => {
+                let found = root_directory(db, python, &root, directory);
+                vec![(Some(root), found)]
+            }
+        }
     }
 }
 
@@ -519,9 +528,7 @@ impl BlockLaunch<'_> {
     }
 
     fn context(&self, primary: Option<String>, overrides: Vec<Override>) -> Context {
-        let unexpanded_wildcards = overrides
-            .iter()
-            .any(|item| is_group_key(&item.key) && item.value.as_deref().is_some_and(has_wildcard));
+        let unexpanded_wildcards = overrides.iter().any(Override::has_wildcard_option);
         Context {
             primary_config: primary,
             search_path: self.search_path.clone(),
@@ -625,6 +632,7 @@ impl BlockLaunch<'_> {
         contexts
     }
 }
+
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;
@@ -888,12 +896,6 @@ overrides = [[], ["predictor=baseline"]]
         );
     }
 
-    fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        (db, python)
-    }
-
     fn load(fixture: &Fixture, db: &HydraDatabase) -> Result<Option<ProjectFile>, String> {
         load_project_file(db, &fixture.path("."))
     }
@@ -901,7 +903,7 @@ overrides = [[], ["predictor=baseline"]]
     #[test]
     fn hydrust_toml_wins_over_pyproject() {
         let fixture = Fixture::with_launcher();
-        let (mut db, _) = env(&fixture);
+        let (mut db, _) = fixture.env();
         assert_eq!(load(&fixture, &db), Ok(None));
 
         let pyproject = fixture.write(
@@ -934,7 +936,7 @@ overrides = [[], ["predictor=baseline"]]
     fn a_pyproject_with_no_hydrust_table_is_no_project_file() {
         let fixture = Fixture::new();
         fixture.write("pyproject.toml", "[project]\nname = \"app\"\n");
-        let (db, _) = env(&fixture);
+        let (db, _) = fixture.env();
         assert_eq!(load(&fixture, &db), Ok(None));
     }
 
@@ -999,7 +1001,7 @@ overrides = [[], ["predictor=baseline"]]
             "app/hydrust.toml",
             "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\n",
         );
-        let (db, _) = env(&fixture);
+        let (db, _) = fixture.env();
         assert_eq!(load(&fixture, &db), Ok(None));
     }
 
@@ -1010,7 +1012,7 @@ overrides = [[], ["predictor=baseline"]]
             "hydrust.toml",
             "[[context]]\nmain = \"launch:main\"\nconfig-path = \"one\"\n",
         );
-        let (mut db, _) = env(&fixture);
+        let (mut db, _) = fixture.env();
         let config_path = |db: &HydraDatabase| {
             load(&fixture, db).map(|project| project.unwrap().blocks[0].config_path.clone())
         };
@@ -1045,17 +1047,17 @@ overrides = [[], ["predictor=baseline"]]
     /// The status of `path` and its contexts as `primary | roots | overrides`, with paths
     /// from the fixture.
     fn contexts(fixture: &Fixture, path: &str) -> (FileStatus, Vec<String>) {
-        let (db, python) = env(fixture);
+        let (db, python) = fixture.env();
         let project = load(fixture, &db).unwrap().unwrap();
         let found = skipped_wildcards(&project, &db, python, &fixture.path(path));
         let root = fixture.path(".");
         let described = found
             .contexts
             .iter()
-            .map(|context| {
+            .map(|FileContext { context, .. }| {
                 let roots: Vec<String> = context
                     .search_path
-                    .roots()
+                    .roots
                     .iter()
                     .map(|search_root| match search_root {
                         SearchPathRoot::Directory(directory) => relative_from(directory, &root),
@@ -1215,10 +1217,10 @@ overrides = [[], ["predictor=baseline"]]
             );
         }
 
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let project = load(&fixture, &db).unwrap().unwrap();
         let primary = skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
-        let composition = compose(&db, python, &primary.contexts[0]);
+        let composition = compose(&db, python, &primary.contexts[0].context);
         assert!(composition.is_composed());
         assert!(!composition.is_complete());
         assert_eq!(composition.errors, []);
@@ -1242,12 +1244,12 @@ overrides = [[], ["predictor=baseline"]]
                 "hydrust.toml",
                 &format!("[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"{item}\"]\n"),
             );
-            let (db, python) = env(&fixture);
+            let (db, python) = fixture.env();
             let project = load(&fixture, &db).unwrap().unwrap();
             let primary =
                 skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
             assert_eq!(
-                primary.contexts[0].unexpanded_wildcards, is_pattern,
+                primary.contexts[0].context.unexpanded_wildcards, is_pattern,
                 "{item}"
             );
         }

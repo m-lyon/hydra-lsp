@@ -5,12 +5,13 @@ use std::sync::Arc;
 use tracing::debug;
 use ty_module_resolver::ModuleName;
 use ty_python_semantic::ProgramEnvironment;
-use ty_python_semantic::embed::{Arg, check_call, check_partial_call, literal_type, module_member};
+use ty_python_semantic::embed::{
+    Arg, ArgValue, ArgumentTypeError, check_call, check_partial_call, literal_type, module_member,
+};
 use ty_python_semantic::types::Type;
 
-use crate::python::definition::{TargetString, resolved_definition};
-
 use super::value_type::{ContainerTypes, argument_value};
+use crate::python::definition::{TargetString, resolved_definition};
 use crate::python::environment::{PythonConfig, program};
 use crate::python::model::DefinitionInfo;
 use crate::yaml::document::{Document, parsed_yaml};
@@ -91,108 +92,150 @@ pub(crate) fn check_calls(
     objects: &[HydraObject],
 ) -> DocumentCallChecks {
     let env = ProgramEnvironment::from_program(program(db, config));
-    let containers = ContainerTypes::new(db, &env, config);
+    let checker = CallChecker {
+        db,
+        env: &env,
+        containers: ContainerTypes::new(db, &env, config),
+        config,
+        defaults,
+    };
 
     // A node's own index is always lower than its children's.
     let mut built = vec![Type::unknown(); objects.len()];
     let mut checks = vec![None; objects.len()];
     for (index, object) in objects.iter().enumerate().rev() {
-        let Some((callable, name)) = target_callable(db, &env, config, object) else {
+        let Some((check, return_type)) = checker.check(object, &built) else {
             continue;
         };
-        let convert = object.convert_mode(defaults);
-        let recursive = object.is_recursive(defaults);
-
-        // Hydra passes `_args_` before the keywords.
-        let (positional, mut keywords): (Vec<usize>, Vec<usize>) =
-            (0..object.parameters.len()).partition(|&i| object.parameters[i].is_positional());
-        if object.may_be_partial() {
-            keywords.retain(|&i| !object.parameters[i].is_missing());
+        if !object.args_are_unknown() && !object.partial_is_unknown() {
+            built[index] = return_type;
         }
-        let order: Vec<usize> = positional.into_iter().chain(keywords).collect();
-        let built_type = |child: usize| built[child];
-        let args: Vec<_> = order
-            .iter()
-            .map(|&i| {
-                let parameter = &object.parameters[i];
-                let arg = parameter.key().map_or(Arg::Positional, Arg::Keyword);
-                let value = argument_value(
-                    db,
-                    &env,
-                    &containers,
-                    &parameter.config,
-                    convert,
-                    recursive,
-                    &built_type,
-                );
-                (arg, value)
-            })
-            .collect();
-
-        // Unknown positional arguments leave parameters unbound, as `_partial_` does.
-        let check = if object.may_be_partial() || object.args_unknown {
-            check_partial_call(db, &env, callable, &args)
-        } else {
-            check_call(db, &env, callable, &args)
-        };
-        let mismatches = check
-            .errors
-            .iter()
-            .map(|error| {
-                let argument = order[error.argument_index];
-                let value = &object.parameters[argument].config;
-                // Whether what this `_convert_` mode passes instead would fit.
-                let fits = |mode: &ConvertMode| {
-                    let value = argument_value(
-                        db,
-                        &env,
-                        &containers,
-                        value,
-                        Some(*mode),
-                        recursive,
-                        &built_type,
-                    );
-                    literal_type(db, &env, &value, Some(error.expected)).is_assignable_to(
-                        db,
-                        &env,
-                        error.expected,
-                    )
-                };
-                let container = containers.config_container(error.found);
-                let config_container = match value {
-                    ConfigValue::Mapping {
-                        dataclass: Some(_), ..
-                    } => container
-                        .and(
-                            [ConvertMode::Object, ConvertMode::All]
-                                .into_iter()
-                                .find(fits),
-                        )
-                        .map(ConfigContainer::Structured),
-                    _ => container.filter(|_| fits(&ConvertMode::All)),
-                };
-                ArgumentTypeMismatch {
-                    argument,
-                    parameter: error.parameter.clone(),
-                    expected: display(db, &env, error.expected),
-                    found: display(db, &env, error.found),
-                    config_container,
-                }
-            })
-            .collect();
-        if !object.args_unknown && !object.partial_unknown {
-            built[index] = check.return_type;
-        }
-        checks[index] = Some(TargetCallCheck {
-            callable: name,
-            mismatches,
-            no_matching_overload: check.no_matching_overload,
-        });
+        checks[index] = Some(check);
     }
 
     DocumentCallChecks {
         inner: Arc::new(checks),
     }
+}
+
+struct CallChecker<'a, 'db> {
+    db: &'db dyn ty_python_semantic::Db,
+    env: &'a ProgramEnvironment<'db>,
+    containers: ContainerTypes<'db>,
+    config: PythonConfig,
+    defaults: InstantiateDefaults,
+}
+
+impl<'db> CallChecker<'_, 'db> {
+    /// Check the call of `object`, and give the type that it returns. `built` has the type that
+    /// each node after `object` builds. `None` if the target does not resolve.
+    fn check(
+        &self,
+        object: &HydraObject,
+        built: &[Type<'db>],
+    ) -> Option<(TargetCallCheck, Type<'db>)> {
+        let (db, env) = (self.db, self.env);
+        let (callable, name) = target_callable(db, env, self.config, object)?;
+        let convert = object.convert_mode(self.defaults);
+        let order = argument_order(object);
+        let args: Vec<_> = order
+            .iter()
+            .map(|&i| {
+                let parameter = &object.parameters[i];
+                let arg = parameter.key().map_or(Arg::Positional, Arg::Keyword);
+                (arg, self.value(object, &parameter.config, convert, built))
+            })
+            .collect();
+
+        // Unknown positional arguments leave parameters unbound, as `_partial_` does.
+        let check = if object.may_be_partial() || object.args_are_unknown() {
+            check_partial_call(db, env, callable, &args)
+        } else {
+            check_call(db, env, callable, &args)
+        };
+        let mismatches = check
+            .errors
+            .iter()
+            .map(|error| self.mismatch(object, order[error.argument_index], error, built))
+            .collect();
+        let target_check = TargetCallCheck {
+            callable: name,
+            mismatches,
+            no_matching_overload: check.no_matching_overload,
+        };
+        Some((target_check, check.return_type))
+    }
+
+    /// `value`, an argument of `object`, as the `_convert_` mode `convert` passes it.
+    fn value(
+        &self,
+        object: &HydraObject,
+        value: &ConfigValue,
+        convert: Option<ConvertMode>,
+        built: &[Type<'db>],
+    ) -> ArgValue<'db> {
+        argument_value(
+            self.db,
+            self.env,
+            &self.containers,
+            value,
+            convert,
+            object.is_recursive(self.defaults),
+            &|child: usize| built[child],
+        )
+    }
+
+    fn mismatch(
+        &self,
+        object: &HydraObject,
+        argument: usize,
+        error: &ArgumentTypeError<'db>,
+        built: &[Type<'db>],
+    ) -> ArgumentTypeMismatch {
+        let (db, env) = (self.db, self.env);
+        let value = &object.parameters[argument].config;
+        // Whether what this `_convert_` mode passes instead would fit.
+        let fits = |mode: &ConvertMode| {
+            let value = self.value(object, value, Some(*mode), built);
+            literal_type(db, env, &value, Some(error.expected)).is_assignable_to(
+                db,
+                env,
+                error.expected,
+            )
+        };
+        let container = self.containers.config_container(error.found);
+        let config_container = match value {
+            ConfigValue::Mapping {
+                dataclass: Some(_), ..
+            } => container
+                .and(
+                    [ConvertMode::Object, ConvertMode::All]
+                        .into_iter()
+                        .find(fits),
+                )
+                .map(ConfigContainer::Structured),
+            _ => container.filter(|_| fits(&ConvertMode::All)),
+        };
+        ArgumentTypeMismatch {
+            argument,
+            parameter: error.parameter.clone(),
+            expected: display(db, env, error.expected),
+            found: display(db, env, error.found),
+            config_container,
+        }
+    }
+}
+
+/// The indices of the parameters of `object` in the order that Hydra passes them: `_args_`
+/// comes before the keywords.
+fn argument_order(object: &HydraObject) -> Vec<usize> {
+    let (mut order, mut keywords): (Vec<usize>, Vec<usize>) =
+        (0..object.parameters.len()).partition(|&i| object.parameters[i].is_positional());
+    if object.may_be_partial() {
+        keywords.retain(|&i| !object.parameters[i].is_missing());
+    }
+    order.extend(keywords);
+    order
 }
 
 /// The type of the callable `object`'s `_target_` names, and the name diagnostics give it.
@@ -236,9 +279,7 @@ fn display<'db>(
 mod tests {
     use super::*;
     use crate::database::HydraDatabase;
-    use crate::python::test_support::{
-        canonicalize, fixture_dir, system_path, test_db, write_file,
-    };
+    use crate::python::test_support::{canonicalize, database, fixture_dir, write_file};
     use crate::yaml::{ConvertMode, parse};
 
     /// The `reexport` and `simple` fixtures, plus `shapes.py` and a minimal `omegaconf`.
@@ -294,17 +335,6 @@ def stack(layers: list[Model]) -> None: ...
 ",
         );
         tmp
-    }
-
-    fn database(workspace: &std::path::Path) -> (HydraDatabase, PythonConfig) {
-        let mut db = test_db();
-        let config = PythonConfig::frozen(
-            &db,
-            system_path(workspace),
-            Some("/nonexistent/python".into()),
-        );
-        db.set_python_config(config);
-        (db, config)
     }
 
     /// `target:line argument: expected <- found` for each mismatch in `yaml`, with

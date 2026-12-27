@@ -12,19 +12,7 @@ fn after(content: &str, line: u32, needle: &str) -> Position {
 }
 
 async fn completion_labels(ctx: &mut TestContext, position: Position) -> Vec<String> {
-    let res = ctx
-        .request::<request::Completion>(CompletionParams {
-            text_document_position: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-                position,
-            },
-            work_done_progress_params: WorkDoneProgressParams::default(),
-            partial_result_params: PartialResultParams::default(),
-            context: None,
-        })
-        .await;
+    let res = ctx.completion("test.yaml", position).await;
     match res {
         Some(CompletionResponse::Array(items)) => {
             items.into_iter().map(|item| item.label).collect()
@@ -43,7 +31,7 @@ test:
   _target_: my_module.DataLoader
   _convert_: 
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     let labels = completion_labels(&mut ctx, after(content, 3, "_convert_: ")).await;
     assert_eq!(labels, ["none", "partial", "all", "object"]);
@@ -59,7 +47,7 @@ async fn test_completion_instantiate_flags_in_flow_mapping() {
     let content = r#"# @hydra
 test: {_target_: my_module.DataLoader, _convert_: all, _partial_: true}
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     let labels = completion_labels(&mut ctx, after(content, 1, "_convert_: ")).await;
     assert_eq!(labels, ["none", "partial", "all", "object"]);

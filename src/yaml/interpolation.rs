@@ -58,6 +58,14 @@ impl<S> Interpolation<S> {
     }
 }
 
+impl Interpolation {
+    /// Whether this interpolation of `text` is all of it, so that it gives a value and not a part
+    /// of a string.
+    pub(crate) fn is_all_of(&self, text: &str) -> bool {
+        self.span == (0..text.len())
+    }
+}
+
 /// Every interpolation in `text`, each before the ones that are nested in it.
 pub fn interpolations(text: &str) -> Vec<Interpolation> {
     let mut reader = Reader {
@@ -71,7 +79,7 @@ pub fn interpolations(text: &str) -> Vec<Interpolation> {
 /// The interpolation that is all of `text`. An unclosed one is `Invalid`.
 pub(crate) fn whole_interpolation(text: &str) -> Option<Interpolation> {
     let first = interpolations(text).into_iter().next()?;
-    (first.span == (0..text.len())).then_some(first)
+    first.is_all_of(text).then_some(first)
 }
 
 /// Whether `text` is one valid interpolation, such as `${model.width}` or

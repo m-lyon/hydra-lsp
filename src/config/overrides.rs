@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use super::glob::has_wildcard;
+use super::tree::HYDRA_KEY;
 use super::value::split_top_level;
 
 /// What the prefix of an override asks for.
@@ -40,6 +42,8 @@ pub struct OverrideError {
     pub reason: &'static str,
 }
 
+impl std::error::Error for OverrideError {}
+
 impl fmt::Display for OverrideError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "invalid override `{}`: {}", self.text, self.reason)
@@ -47,6 +51,11 @@ impl fmt::Display for OverrideError {
 }
 
 impl Override {
+    /// Whether this can select an option of a config group, with a pattern as the option.
+    pub(crate) fn has_wildcard_option(&self) -> bool {
+        is_group_key(&self.key) && self.value.as_deref().is_some_and(has_wildcard)
+    }
+
     pub fn parse(text: &str) -> Result<Self, OverrideError> {
         let error = |reason| OverrideError {
             text: text.to_string(),
@@ -200,10 +209,11 @@ pub(crate) fn unquote(text: &str) -> &str {
     }
     text
 }
+
 /// Whether `key` is in the `hydra` group or the `hydra` package, which hydrust does not
 /// read.
 pub(crate) fn is_hydra_key(key: &str) -> bool {
-    key.split(['/', '.', '@']).next() == Some("hydra")
+    key.split(['/', '.', '@']).next() == Some(HYDRA_KEY)
 }
 
 #[cfg(test)]

@@ -89,8 +89,19 @@ struct Builder<'a> {
     parsed: Vec<ParsedYaml>,
     errors: Vec<ComposeError>,
     unknown: Vec<Unknown>,
+    /// See [`MergeOrder::config_overrides`].
+    config_overrides: Vec<usize>,
     /// The config paths that are being expanded, to stop at a cycle.
     stack: Vec<String>,
+}
+
+/// The config that a default selects.
+struct Selected {
+    config_path: String,
+    path: SystemPathBuf,
+    document: ConfigDocument,
+    /// What `ConfigStore` has. It is the schema of `document` when that is a file.
+    stored: Option<Arc<StoredConfig>>,
 }
 
 /// Whether `item` reads as `+group=option`, which adds a value when the group does not exist.
@@ -129,179 +140,26 @@ pub(super) fn merge_order(
     overrides: &[Override],
     unexpanded_wildcards: bool,
 ) -> MergeOrder {
-    let mut builder = Builder {
-        db,
-        search_path,
-        open,
-        legacy: search_path.version_base().loads_yml(),
-        choices: Vec::new(),
-        deletions: Vec::new(),
-        known: HashMap::new(),
-        configs: Vec::new(),
-        parsed: Vec::new(),
-        errors: Vec::new(),
-        unknown: search_path
-            .unknown_roots()
-            .iter()
-            .map(|root| Unknown {
-                cause: Cause::Primary,
-                kind: root.clone(),
-            })
-            .collect(),
-        stack: Vec::new(),
+    let mut builder = Builder::new(db, search_path, open);
+    let appended = builder.read_overrides(overrides, unexpanded_wildcards);
+    let primary = Target::Config {
+        path: primary.to_string(),
     };
-    let mut appended = Vec::new();
-    let mut config_overrides = Vec::new();
-    for (index, item) in overrides.iter().enumerate() {
-        let group = item.key.trim_matches('/');
-        if is_hydra_key(group) {
-            continue;
-        }
-        let value = item.value.as_deref();
-        // A pattern of the project file: the option of this launch is not known, and the
-        // group can be one that no root has.
-        if unexpanded_wildcards && is_group_key(group) && value.is_some_and(has_wildcard) {
-            builder.unknown(Cause::Override(index), UnknownKind::Pattern);
-            continue;
-        }
-        if is_dict(item) || !search_path.has_group(db, group) {
-            // An installed package can have the group.
-            if search_path.store().can_change() && can_select_config(item) {
-                builder.unknown(Cause::Override(index), UnknownKind::NotSearched);
-                continue;
-            }
-            // With a package or a `/`, Hydra reads a group that only `ConfigStore` can have.
-            if item.package.is_none() && !item.key.contains('/') {
-                config_overrides.push(index);
-                if can_add_group(item)
-                    && overrides[index + 1..]
-                        .iter()
-                        .any(|other| is_below(other, &item.key))
-                {
-                    builder.unknown(Cause::Override(index), UnknownKind::GroupNotFound);
-                }
-            } else {
-                builder.unknown(Cause::Override(index), UnknownKind::GroupNotFound);
-            }
-            continue;
-        }
-        // A `run` directive or the command line states one launch, so its `*` is not a
-        // pattern. Hydra looks for a config with that name and finds none. hydrust
-        // gives no error and records the option as not known.
-        if value.is_some_and(has_wildcard) {
-            builder.unknown(Cause::Override(index), UnknownKind::Wildcard);
-            continue;
-        }
-        let key = match &item.package {
-            Some(package) => format!("{group}@{package}"),
-            None => group.to_string(),
-        };
-        let is_null = value.is_none_or(|value| value.trim().eq_ignore_ascii_case("null"));
-        match (item.kind, value) {
-            (OverrideKind::Delete, option) => builder.deletions.push(Deletion {
-                key,
-                option: option.map(|option| unquote(option.trim()).to_string()),
-                used: false,
-                index,
-            }),
-            (OverrideKind::Add, Some(value)) if !is_null => {
-                appended.push((index, group, Options::from_override(value)));
-            }
-            (OverrideKind::Change, Some(value)) if !is_null => {
-                builder.choices.retain(|choice| choice.key != key);
-                builder.choices.push(Choice {
-                    key,
-                    options: Options::from_override(value),
-                    used: false,
-                    cause: Cause::Override(index),
-                    fixes: Vec::new(),
-                });
-            }
-            // Hydra rejects `++group=option`, and `group=null`.
-            _ => {
-                builder.unknown(Cause::Override(index), UnknownKind::Reported);
-                builder.error(
-                    Cause::Override(index),
-                    ComposeErrorKind::InvalidGroupOverride { key },
-                );
-            }
-        }
-    }
-
-    let root = ListedDefault {
-        target: Target::Config {
-            path: primary.to_string(),
-        },
-        package: None,
-        optional: false,
-        parent_group: String::new(),
-        parent_package: String::new(),
-        included_by: Inclusion::Primary,
-        cause: Cause::Primary,
-        choice: None,
-    };
-    let appended: Vec<Item> = appended
-        .into_iter()
-        .map(|(index, group, options)| {
-            let default = ListedDefault {
-                target: Target::Group {
-                    group: group.to_string(),
-                    option: None,
-                },
-                package: overrides[index].package.clone(),
-                optional: false,
-                parent_group: String::new(),
-                parent_package: String::new(),
-                included_by: Inclusion::Override(index),
-                cause: Cause::Override(index),
-                choice: Some(Cause::Override(index)),
-            };
-            Item::Default(default, Vec::new(), options)
-        })
-        .collect();
-    let tree = builder.expand(root, Some(appended));
+    let root = ListedDefault::at_root(primary, Inclusion::Primary, Cause::Primary);
+    let tree = builder.expand(root, appended);
 
     let mut order = Vec::new();
     if let Some(tree) = &tree {
         flatten(tree, &mut order);
     }
-    if builder.unknown.is_empty() {
-        for choice in builder.choices.iter().filter(|choice| !choice.used) {
-            builder.errors.push(ComposeError {
-                cause: choice.cause.clone(),
-                kind: ComposeErrorKind::OverrideWithoutDefault {
-                    selected_later: builder.known.contains_key(&choice.key),
-                    fix: choice
-                        .fixes
-                        .iter()
-                        .find(|fix| builder.known.contains_key(&fix.key))
-                        .cloned(),
-                    key: choice.key.clone(),
-                },
-            });
-        }
-        for deletion in builder.deletions.iter().filter(|deletion| !deletion.used) {
-            builder.errors.push(ComposeError {
-                cause: Cause::Override(deletion.index),
-                kind: ComposeErrorKind::DeleteWithoutDefault {
-                    key: deletion.key.clone(),
-                    option: deletion.option.clone(),
-                },
-            });
-        }
-    } else {
-        // What was not read can select the option.
-        builder
-            .errors
-            .retain(|error| !matches!(error.kind, ComposeErrorKind::MissingChoice { .. }));
-    }
+    builder.check_unused();
     MergeOrder {
         configs: builder.configs,
         parsed: builder.parsed,
         order,
         errors: builder.errors,
         unknown: builder.unknown,
-        config_overrides,
+        config_overrides: builder.config_overrides,
     }
 }
 
@@ -351,7 +209,33 @@ fn flatten(tree: &Tree, order: &mut Vec<ConfigId>) {
     }
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
+    fn new(
+        db: &'a dyn ruff_db::Db,
+        search_path: &'a ResolvedSearchPath,
+        open: &'a dyn OpenDocuments,
+    ) -> Self {
+        let unknown_roots = search_path.unknown_roots().iter().map(|root| Unknown {
+            cause: Cause::Primary,
+            kind: root.clone(),
+        });
+        Self {
+            db,
+            search_path,
+            open,
+            legacy: search_path.version_base().loads_yml(),
+            choices: Vec::new(),
+            deletions: Vec::new(),
+            known: HashMap::new(),
+            configs: Vec::new(),
+            parsed: Vec::new(),
+            errors: Vec::new(),
+            unknown: unknown_roots.collect(),
+            config_overrides: Vec::new(),
+            stack: Vec::new(),
+        }
+    }
+
     fn error(&mut self, cause: Cause, kind: ComposeErrorKind) {
         self.errors.push(ComposeError { cause, kind });
     }
@@ -360,55 +244,213 @@ impl Builder<'_> {
         self.unknown.push(Unknown { cause, kind });
     }
 
+    /// Read what each override selects. The result holds the `+group=option` overrides, as entries
+    /// of the primary config.
+    fn read_overrides(&mut self, overrides: &[Override], unexpanded_wildcards: bool) -> Vec<Item> {
+        let mut appended = Vec::new();
+        for (index, item) in overrides.iter().enumerate() {
+            let group = item.key.trim_matches('/');
+            if is_hydra_key(group) {
+                continue;
+            }
+            // A pattern of the project file: the option of this launch is not known, and the
+            // group can be one that no root has.
+            if unexpanded_wildcards && item.has_wildcard_option() {
+                self.unknown(Cause::Override(index), UnknownKind::Pattern);
+                continue;
+            }
+            if is_dict(item) || !self.search_path.has_group(self.db, group) {
+                self.read_config_override(index, overrides);
+                continue;
+            }
+            // A `run` directive or the command line states one launch, so its `*` is not a
+            // pattern. Hydra looks for a config with that name and finds none. hydrust
+            // gives no error and records the option as not known.
+            if item.value.as_deref().is_some_and(has_wildcard) {
+                self.unknown(Cause::Override(index), UnknownKind::Wildcard);
+                continue;
+            }
+            appended.extend(self.read_group_override(index, item, group));
+        }
+        appended
+    }
+
+    /// Read the override at `index`, whose key is not a known group.
+    fn read_config_override(&mut self, index: usize, overrides: &[Override]) {
+        let item = &overrides[index];
+        // An installed package can have the group.
+        if self.search_path.store().can_change() && can_select_config(item) {
+            self.unknown(Cause::Override(index), UnknownKind::NotSearched);
+            return;
+        }
+        // With a package or a `/`, Hydra reads a group that only `ConfigStore` can have.
+        let names_group = item.package.is_some() || item.key.contains('/');
+        if !names_group {
+            self.config_overrides.push(index);
+        }
+        let mut later = overrides[index + 1..].iter();
+        if names_group || (can_add_group(item) && later.any(|other| is_below(other, &item.key))) {
+            self.unknown(Cause::Override(index), UnknownKind::GroupNotFound);
+        }
+    }
+
+    /// Read `item`, the override at `index`, which selects an option of `group`. A
+    /// `+group=option` override gives an entry of the primary config.
+    fn read_group_override(&mut self, index: usize, item: &Override, group: &str) -> Option<Item> {
+        let key = match &item.package {
+            Some(package) => format!("{group}@{package}"),
+            None => group.to_string(),
+        };
+        let cause = Cause::Override(index);
+        let value = item.value.as_deref();
+        let option = value.filter(|value| !value.trim().eq_ignore_ascii_case("null"));
+        match (item.kind, option) {
+            (OverrideKind::Delete, _) => self.deletions.push(Deletion {
+                key,
+                option: value.map(|option| unquote(option.trim()).to_string()),
+                used: false,
+                index,
+            }),
+            (OverrideKind::Add, Some(option)) => {
+                let group = Target::Group {
+                    group: group.to_string(),
+                    option: None,
+                };
+                let default = ListedDefault {
+                    package: item.package.clone(),
+                    choice: Some(cause.clone()),
+                    ..ListedDefault::at_root(group, Inclusion::Override(index), cause)
+                };
+                let options = Options::from_override(option);
+                return Some(Item::Default(default, Vec::new(), options));
+            }
+            (OverrideKind::Change, Some(option)) => {
+                self.choices.retain(|choice| choice.key != key);
+                self.choices.push(Choice {
+                    key,
+                    options: Options::from_override(option),
+                    used: false,
+                    cause,
+                    fixes: Vec::new(),
+                });
+            }
+            // Hydra rejects `++group=option`, and `group=null`.
+            _ => {
+                self.unknown(cause.clone(), UnknownKind::Reported);
+                self.error(cause, ComposeErrorKind::InvalidGroupOverride { key });
+            }
+        }
+        None
+    }
+
+    /// Report each choice and each deletion that no default used.
+    fn check_unused(&mut self) {
+        if !self.unknown.is_empty() {
+            // What was not read can select the option.
+            self.errors
+                .retain(|error| !matches!(error.kind, ComposeErrorKind::MissingChoice { .. }));
+            return;
+        }
+        let choices = self.choices.iter().filter(|choice| !choice.used);
+        let choices = choices.map(|choice| ComposeError {
+            cause: choice.cause.clone(),
+            kind: ComposeErrorKind::OverrideWithoutDefault {
+                selected_later: self.known.contains_key(&choice.key),
+                fix: choice
+                    .fixes
+                    .iter()
+                    .find(|fix| self.known.contains_key(&fix.key))
+                    .cloned(),
+                key: choice.key.clone(),
+            },
+        });
+        self.errors.extend(choices);
+        let deletions = self.deletions.iter().filter(|deletion| !deletion.used);
+        self.errors.extend(deletions.map(|deletion| ComposeError {
+            cause: Cause::Override(deletion.index),
+            kind: ComposeErrorKind::DeleteWithoutDefault {
+                key: deletion.key.clone(),
+                option: deletion.option.clone(),
+            },
+        }));
+    }
+
     /// Load the config that `default` selects and expand its defaults list. `appended`
     /// holds the `+group=option` overrides, for the primary config.
     ///
     /// `None` when the default adds no config: it is deleted, it selects `null`, or its
     /// config is not read.
-    fn expand(&mut self, default: ListedDefault, appended: Option<Vec<Item>>) -> Option<Tree> {
-        let is_group = matches!(default.target, Target::Group { .. });
-        let group_path = default.group_path();
-        if in_hydra_group(&group_path) {
+    fn expand(&mut self, default: ListedDefault, appended: Vec<Item>) -> Option<Tree> {
+        if !self.selects_config(&default) {
             return None;
+        }
+        let selected = self.find(&default)?;
+        if !self.can_load(&default, &selected.config_path) {
+            return None;
+        }
+        // A default whose config is not found is not counted: it has a problem of its
+        // own, and Hydra stops there.
+        self.set_known_choice(&default);
+        let config_path = selected.config_path.clone();
+        let (id, mut items) = self.load(&default, selected)?;
+        items.extend(appended);
+        // A package after `@` in the entry that includes this config replaces its header.
+        self.read_override_entries(&items, default.entry_package().is_none());
+
+        self.stack.push(config_path);
+        let children = self.expand_items(items);
+        self.stack.pop();
+        Some(Tree { id, children })
+    }
+
+    /// Whether `default` names a config. It does not when it is in the `hydra` group, it is
+    /// deleted, or it has no option that is known.
+    fn selects_config(&mut self, default: &ListedDefault) -> bool {
+        if in_hydra_group(&default.group_path()) {
+            return false;
         }
         if is_dynamic(default.written_path()) {
             let text = default.written_path().to_string();
-            self.unknown(default.cause, UnknownKind::DynamicDefault { text });
-            return None;
+            self.unknown(default.cause.clone(), UnknownKind::DynamicDefault { text });
+            return false;
         }
-        let key = is_group.then(|| default.override_key(self.legacy));
-        if let Some(key) = &key {
-            let option = default.name();
-            if let Some(deletion) = self.deletions.iter_mut().find(|deletion| {
+        let key = default.choice_key(self.legacy);
+        let name = default.name();
+        if let Some(key) = &key
+            && let Some(deletion) = self.deletions.iter_mut().find(|deletion| {
                 deletion.key == *key
-                    && deletion
-                        .option
-                        .as_deref()
-                        .is_none_or(|name| Some(name) == option)
-            }) {
-                deletion.used = true;
-                return None;
+                    && (deletion.option.is_none() || deletion.option.as_deref() == name)
+            })
+        {
+            deletion.used = true;
+            return false;
+        }
+        match name {
+            None => {
+                self.set_known_choice(default);
+                false
             }
-        }
-        let Some(name) = default.name() else {
-            self.set_known_choice(key, &default);
-            return None;
-        };
-        if name == MISSING {
-            if let Some(key) = &key {
-                let kind = ComposeErrorKind::MissingChoice { key: key.clone() };
-                self.error(default.cause.clone(), kind);
+            Some(MISSING) => {
+                if let Some(key) = key {
+                    self.error(
+                        default.cause.clone(),
+                        ComposeErrorKind::MissingChoice { key },
+                    );
+                }
+                self.set_known_choice(default);
+                false
             }
-            self.set_known_choice(key, &default);
-            return None;
+            Some(name) if is_dynamic(name) => {
+                let text = name.to_string();
+                self.unknown(default.choice_cause(), UnknownKind::DynamicDefault { text });
+                false
+            }
+            Some(_) => true,
         }
-        if is_dynamic(name) {
-            let text = name.to_string();
-            let cause = default.choice.unwrap_or(default.cause);
-            self.unknown(cause, UnknownKind::DynamicDefault { text });
-            return None;
-        }
+    }
 
+    /// Find the config that `default` names. Report why it is not found or not known.
+    fn find(&mut self, default: &ListedDefault) -> Option<Selected> {
         let config_path = default.config_path();
         let file = self
             .search_path
@@ -421,7 +463,7 @@ impl Builder<'_> {
             Some(Stored::NotSearched(_)) if file.is_some() => None,
             Some(stored) => {
                 let kind = stored_unknown(config_path, &stored);
-                self.unknown(default.choice.unwrap_or(default.cause), kind);
+                self.unknown(default.choice_cause(), kind);
                 return None;
             }
             None => None,
@@ -431,64 +473,89 @@ impl Builder<'_> {
                 config_path: config_path.clone(),
                 call: stored.call.to_string(),
             };
-            self.unknown(
-                default.choice.clone().unwrap_or(default.cause.clone()),
-                kind,
-            );
+            self.unknown(default.choice_cause(), kind);
             if file.is_none() {
-                self.set_known_choice(key, &default);
+                self.set_known_choice(default);
                 return None;
             }
         }
-        let Some((path, document)) = file
+        let found = file
             .map(|file| (file.path, file.document))
-            .or_else(|| stored.as_deref().map(stored_document))
-        else {
-            if default.optional {
-                return None;
-            }
-            let is_complete = self.search_path.is_complete();
-            let is_reported = is_complete
-                && !group_path.is_empty()
-                && self.search_path.has_group(self.db, &group_path);
-            let cause = default.choice.clone().unwrap_or(default.cause);
-            let kind = match default.choice {
-                _ if !is_complete => UnknownKind::Reported,
-                Some(Cause::Override(_)) if !is_reported => UnknownKind::GroupNotFound,
-                _ => UnknownKind::DefaultNotFound,
-            };
-            self.unknown(cause, kind);
-            // A choice of the command line names the config. An entry of a defaults
-            // list that names it has the `unresolved-default` rule.
-            if is_reported && let Some(Cause::Override(index)) = default.choice {
-                self.error(
-                    Cause::Override(index),
-                    ComposeErrorKind::ConfigNotFound {
-                        hint: self.search_path.version_base().yml_hint(&config_path),
-                        config_path,
-                        group_path,
-                    },
-                );
+            .or_else(|| stored.as_deref().map(stored_document));
+        let Some((path, document)) = found else {
+            if !default.optional {
+                self.report_not_found(default, config_path);
             }
             return None;
         };
-        if self.stack.contains(&config_path) {
-            self.unknown(default.cause, UnknownKind::IncludeCycle { config_path });
-            return None;
+        Some(Selected {
+            config_path,
+            path,
+            document,
+            stored,
+        })
+    }
+
+    /// Report that no root and no `store` call has `config_path`, which `default` names.
+    fn report_not_found(&mut self, default: &ListedDefault, config_path: String) {
+        let group_path = default.group_path();
+        let is_complete = self.search_path.is_complete();
+        let is_reported = is_complete
+            && !group_path.is_empty()
+            && self.search_path.has_group(self.db, &group_path);
+        let kind = match default.choice {
+            _ if !is_complete => UnknownKind::Reported,
+            Some(Cause::Override(_)) if !is_reported => UnknownKind::GroupNotFound,
+            _ => UnknownKind::DefaultNotFound,
+        };
+        self.unknown(default.choice_cause(), kind);
+        // A choice of the command line names the config. An entry of a defaults
+        // list that names it has the `unresolved-default` rule.
+        if is_reported && let Some(Cause::Override(index)) = default.choice {
+            let hint = self.search_path.version_base().yml_hint(&config_path);
+            self.error(
+                Cause::Override(index),
+                ComposeErrorKind::ConfigNotFound {
+                    hint,
+                    config_path,
+                    group_path,
+                },
+            );
         }
-        if self.configs.len() >= MAX_CONFIGS {
-            let is_first = !self
-                .unknown
-                .iter()
-                .any(|unknown| unknown.kind == UnknownKind::TooManyConfigs);
-            if is_first {
-                self.unknown(default.cause, UnknownKind::TooManyConfigs);
-            }
-            return None;
+    }
+
+    /// Whether `config_path` is not in a cycle, and the launch is not too large.
+    fn can_load(&mut self, default: &ListedDefault, config_path: &str) -> bool {
+        if self.stack.iter().any(|open| open == config_path) {
+            let config_path = config_path.to_string();
+            self.unknown(
+                default.cause.clone(),
+                UnknownKind::IncludeCycle { config_path },
+            );
+            return false;
         }
-        // A default whose config is not found is not counted: it has a problem of its
-        // own, and Hydra stops there.
-        self.set_known_choice(key, &default);
+        if self.configs.len() < MAX_CONFIGS {
+            return true;
+        }
+        let mut unknown = self.unknown.iter();
+        if !unknown.any(|unknown| unknown.kind == UnknownKind::TooManyConfigs) {
+            self.unknown(default.cause.clone(), UnknownKind::TooManyConfigs);
+        }
+        false
+    }
+
+    /// Add `selected` to the configs, and read its defaults list. `None` when it does not parse.
+    fn load(
+        &mut self,
+        default: &ListedDefault,
+        selected: Selected,
+    ) -> Option<(ConfigId, Vec<Item>)> {
+        let Selected {
+            config_path,
+            path,
+            document,
+            stored,
+        } = selected;
         let parsed = document.parsed(self.db);
         let content = match parsed.result() {
             Ok(content) => content,
@@ -496,55 +563,63 @@ impl Builder<'_> {
                 self.unknown(default.cause.clone(), UnknownKind::Reported);
                 // The check of the primary config itself gives its parse error.
                 if default.cause != Cause::Primary {
-                    let kind = ComposeErrorKind::ConfigNotParsed {
-                        path: path.clone(),
-                        error: error.to_string(),
-                    };
-                    self.error(default.choice.unwrap_or(default.cause), kind);
+                    let error = error.to_string();
+                    let kind = ComposeErrorKind::ConfigNotParsed { path, error };
+                    self.error(default.choice_cause(), kind);
                 }
                 return None;
             }
         };
 
-        let (header, defaults) = match (&stored, document) {
-            (Some(stored), ConfigDocument::Python(_)) => (&stored.package, &stored.defaults),
+        let is_file = !matches!(document, ConfigDocument::Python(_));
+        let (header, defaults) = match &stored {
+            Some(stored) if !is_file => (&stored.package, &stored.defaults),
             _ => (&content.package, &content.defaults),
         };
         if let Some(stored) = &stored
             && stored.defaults.is_some()
-            && !matches!(document, ConfigDocument::Python(_))
+            && is_file
         {
             let kind = ComposeErrorKind::SchemaWithDefaults {
                 config_path: config_path.clone(),
                 call: stored.call.to_string(),
             };
-            self.error(
-                default.choice.clone().unwrap_or(default.cause.clone()),
-                kind,
-            );
+            self.error(default.choice_cause(), kind);
         }
         let header = header
             .as_ref()
             .and_then(|header| default.header_package(header, self.legacy));
-        let package = default.final_package(header, self.legacy);
         let id = ConfigId(self.configs.len() as u32);
-        self.configs.push(ComposedConfig {
-            path: path.clone(),
+        let config = ComposedConfig {
+            path,
             document,
             stored: stored.clone(),
-            config_path: config_path.clone(),
-            package: package.clone(),
+            config_path,
+            package: default.final_package(header, self.legacy),
             included_by: default.included_by.clone(),
             choice: default.choice.clone(),
-        });
-        self.parsed.push(parsed.clone());
-
+        };
         let entries = defaults
             .as_ref()
             .map_or(&[][..], |defaults| defaults.entries.as_slice());
+        let items = self.items(entries, id, &config, &default.group_path());
+        self.configs.push(config);
+        self.parsed.push(parsed.clone());
+        Some((id, items))
+    }
+
+    /// Read the defaults list `entries` of `config`, which has the id `id` and is in the group
+    /// `group`. A list with no `_self_` gets one at its end.
+    fn items(
+        &mut self,
+        entries: &[DefaultsEntry],
+        id: ConfigId,
+        config: &ComposedConfig,
+        group: &str,
+    ) -> Vec<Item> {
         let mut items: Vec<Item> = entries
             .iter()
-            .filter_map(|entry| self.item(entry, id, &path, &group_path, &package))
+            .filter_map(|entry| self.item(entry, id, &config.path, group, &config.package))
             .collect();
         let second_self = entries
             .iter()
@@ -552,7 +627,7 @@ impl Builder<'_> {
             .nth(1);
         if let Some(entry) = second_self {
             let cause = Cause::Entry {
-                path: path.clone(),
+                path: config.path.clone(),
                 range: entry.range,
             };
             self.error(cause, ComposeErrorKind::DuplicateSelf);
@@ -563,11 +638,15 @@ impl Builder<'_> {
         if !has_self && (has_default || items.is_empty()) {
             items.push(Item::SelfConfig);
         }
-        items.extend(appended.into_iter().flatten());
-        // A package after `@` in the entry that includes this config replaces its header.
-        let header_applies = default.entry_package().is_none();
+        items
+    }
+
+    /// Record the choice of each `override` entry of `items`, the defaults list of one config.
+    /// A choice that is already made wins. `header_applies` tells if the package header of the
+    /// config places it.
+    fn read_override_entries(&mut self, items: &[Item], header_applies: bool) {
         let mut last_override: Option<&ListedDefault> = None;
-        for item in &items {
+        for item in items {
             let (entry, options) = match item {
                 Item::Override(entry, options) => (entry, options),
                 Item::Default(default, ..) => {
@@ -577,10 +656,7 @@ impl Builder<'_> {
                     if counts && let Some(entry) = last_override.take() {
                         let key = entry.override_key(self.legacy);
                         let kind = ComposeErrorKind::OverrideBeforeDefault { key };
-                        self.errors.push(ComposeError {
-                            cause: entry.cause.clone(),
-                            kind,
-                        });
+                        self.error(entry.cause.clone(), kind);
                     }
                     continue;
                 }
@@ -591,12 +667,8 @@ impl Builder<'_> {
                 continue;
             }
             if is_dynamic(entry.written_path()) {
-                self.unknown.push(Unknown {
-                    cause: entry.cause.clone(),
-                    kind: UnknownKind::DynamicDefault {
-                        text: entry.written_path().to_string(),
-                    },
-                });
+                let text = entry.written_path().to_string();
+                self.unknown(entry.cause.clone(), UnknownKind::DynamicDefault { text });
                 continue;
             }
             let key = entry.override_key(self.legacy);
@@ -610,31 +682,30 @@ impl Builder<'_> {
                 });
             }
         }
+    }
 
-        self.stack.push(config_path);
+    /// Expand each default of `items`, from the last to the first, with the choice for its group.
+    fn expand_items(&mut self, items: Vec<Item>) -> Vec<Child> {
         let mut children = Vec::new();
         for item in items.into_iter().rev() {
             match item {
                 Item::SelfConfig => children.push(Child::SelfConfig),
                 Item::Override(..) => {}
                 Item::Default(mut default, ranges, mut options) => {
-                    if matches!(default.target, Target::Group { .. }) {
-                        let key = default.override_key(self.legacy);
-                        if let Some(choice) =
+                    if let Some(key) = default.choice_key(self.legacy)
+                        && let Some(choice) =
                             self.choices.iter_mut().find(|choice| choice.key == key)
-                        {
-                            choice.used = true;
-                            options = choice.options.clone();
-                            default.choice = Some(choice.cause.clone());
-                        }
+                    {
+                        choice.used = true;
+                        options = choice.options.clone();
+                        default.choice = Some(choice.cause.clone());
                     }
                     self.expand_options(default, options, &ranges, &mut children);
                 }
             }
         }
-        self.stack.pop();
         children.reverse();
-        Some(Tree { id, children })
+        children
     }
 
     /// Expand `default` for the options it selects, and add each config to `children`.
@@ -646,24 +717,18 @@ impl Builder<'_> {
         children: &mut Vec<Child>,
     ) {
         let Target::Group { group, .. } = &default.target else {
-            children.extend(self.expand(default, None).map(Child::Config));
+            children.extend(self.expand(default, Vec::new()).map(Child::Config));
             return;
         };
         let group = group.clone();
         match options {
-            Options::Null => {
-                default.target = Target::Group {
-                    group,
-                    option: None,
+            Options::Null | Options::One(_) => {
+                let option = match options {
+                    Options::One(option) => Some(option),
+                    _ => None,
                 };
-                children.extend(self.expand(default, None).map(Child::Config));
-            }
-            Options::One(option) => {
-                default.target = Target::Group {
-                    group,
-                    option: Some(option),
-                };
-                children.extend(self.expand(default, None).map(Child::Config));
+                default.target = Target::Group { group, option };
+                children.extend(self.expand(default, Vec::new()).map(Child::Config));
             }
             // Hydra reads each option of a list as a config default.
             Options::Many(options) => {
@@ -677,16 +742,16 @@ impl Builder<'_> {
                     item.target = Target::Config {
                         path: format!("{group}/{option}"),
                     };
-                    children.extend(self.expand(item, None).map(Child::Config));
+                    children.extend(self.expand(item, Vec::new()).map(Child::Config));
                 }
             }
         }
     }
 
-    /// Record that a group default with the override key `key` was visited. Hydra
-    /// rejects a launch that selects one group at one package twice.
-    fn set_known_choice(&mut self, key: Option<String>, default: &ListedDefault) {
-        let Some(key) = key else {
+    /// Record that `default` was visited, if it is a group default. Hydra rejects a launch that
+    /// selects one group at one package twice.
+    fn set_known_choice(&mut self, default: &ListedDefault) {
+        let Some(key) = default.choice_key(self.legacy) else {
             return;
         };
         let name = default.name().map(str::to_string);
@@ -810,9 +875,10 @@ mod tests {
     use super::*;
     use crate::compose::composition::compose;
     use crate::compose::test_support::{
-        Fixture, app, composed, config, context, env, errors, json, loaded_paths, range, unknown,
+        Fixture, app, composed, config, context, errors, json, loaded_paths, unknown,
     };
     use crate::config::VersionBase;
+    use crate::yaml::test_support::range;
 
     #[test]
     fn composes_depth_first_with_an_implicit_self_at_the_end() {
@@ -1044,7 +1110,7 @@ mod tests {
             "conf/model/vit.yaml",
             "# @package _group_._name_\ndepth: 12\n",
         );
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let of = |primary: &str, version_base| {
             let mut launch = context(&fixture, primary, &[]);
             launch.version_base = version_base;

@@ -3,8 +3,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use saphyr::ScalarStyle;
-
 use super::interpolation::Interpolation;
 use super::tree::{ComposedKind, ComposedMapping, ComposedNode, Source};
 use super::value::as_override_value;
@@ -357,17 +355,11 @@ impl ValueType {
 }
 
 fn plain(text: &str) -> ComposedKind {
-    ComposedKind::Scalar(Scalar {
-        text: text.to_string(),
-        style: ScalarStyle::Plain,
-    })
+    ComposedKind::Scalar(Scalar::plain(text))
 }
 
 pub(crate) fn string(text: &str) -> ComposedKind {
-    ComposedKind::Scalar(Scalar {
-        text: text.to_string(),
-        style: ScalarStyle::SingleQuoted,
-    })
+    ComposedKind::Scalar(Scalar::string(text))
 }
 
 pub(crate) fn boolean(value: bool) -> ComposedKind {

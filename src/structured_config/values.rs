@@ -66,11 +66,7 @@ impl PythonModule<'_> {
                 }
             }
             Expr::Dict(dict) => {
-                let mut mapping = ComposedMapping {
-                    entries: Vec::new(),
-                    sources: vec![source],
-                    class: None,
-                };
+                let mut mapping = ComposedMapping::new(source);
                 for item in &dict.items {
                     let Some((key, key_source)) = item.key.as_ref().and_then(|key| {
                         let node = nested(key);
@@ -113,7 +109,7 @@ impl PythonModule<'_> {
             Expr::Name(name) if name.id.as_str() == "dict" => ComposedNode::empty_mapping(source),
             _ => match self.class(factory) {
                 Some(class) => self.instance(&class, source),
-                None => ComposedNode::untyped(source, ComposedKind::Other),
+                None => unread(source),
             },
         }
     }
@@ -122,7 +118,7 @@ impl PythonModule<'_> {
     fn instance(&self, class: &ClassRef, source: Source) -> ComposedNode {
         match structured_class(self.db, self.python, class) {
             Some(class) => class.node.clone(),
-            None => ComposedNode::untyped(source, ComposedKind::Other),
+            None => unread(source),
         }
     }
 
@@ -153,12 +149,11 @@ impl PythonModule<'_> {
     fn class_value(&self, expr: &Expr, source: Source) -> ComposedNode {
         match self.class(expr) {
             Some(class) => self.instance(&class, source),
-            None => ComposedNode::untyped(source, ComposedKind::Other),
+            None => unread(source),
         }
     }
 
     fn call_value(&self, call: &ast::ExprCall, source: Source, depth: usize) -> ComposedNode {
-        let unread = || ComposedNode::untyped(source, ComposedKind::Other);
         let arguments = &call.arguments;
         let is_unpacked = arguments.args.iter().any(Expr::is_starred_expr)
             || arguments
@@ -166,77 +161,110 @@ impl PythonModule<'_> {
                 .iter()
                 .any(|keyword| keyword.arg.is_none());
         if is_unpacked {
-            return unread();
+            return unread(source);
         }
-        let text = |expr: &Expr| {
-            self.value_at(expr, depth + 1)
-                .scalar()
-                .map(|s| s.text.clone())
+        self.omegaconf_value(call, source, depth)
+            .or_else(|| self.builtin_value(call, source, depth))
+            .or_else(|| self.instance_value(call, source, depth))
+            .unwrap_or_else(|| unread(source))
+    }
+
+    /// What a function of OmegaConf returns, or `None` if `call` calls none.
+    fn omegaconf_value(
+        &self,
+        call: &ast::ExprCall,
+        source: Source,
+        depth: usize,
+    ) -> Option<ComposedNode> {
+        let (function, [value, others @ ..]) = (last_name(&call.func)?, &*call.arguments.args)
+        else {
+            return None;
         };
-        match (last_name(&call.func), &*arguments.args) {
-            (Some("structured" | "create" | "DictConfig"), [value, ..]) => {
+        match function {
+            "structured" | "create" | "DictConfig" => {
                 let value = self.value_at(value, depth + 1);
                 // `OmegaConf.create` parses a string as YAML.
-                return if value.scalar().is_some() {
-                    unread()
-                } else {
-                    value
-                };
+                let is_text = value.scalar().is_some();
+                Some(if is_text { unread(source) } else { value })
             }
-            (Some("II"), [path]) => {
-                return text(path).map_or_else(unread, |path| {
-                    ComposedNode::untyped(source, schema::string(&format!("${{{path}}}")))
-                });
+            "II" if others.is_empty() => {
+                let path = self.value_at(value, depth + 1);
+                Some(path.scalar().map_or_else(
+                    || unread(source),
+                    |path| {
+                        let text = format!("${{{}}}", path.text);
+                        ComposedNode::untyped(source, schema::string(&text))
+                    },
+                ))
             }
-            (Some("SI"), [value]) => return self.value_at(value, depth + 1),
-            _ => {}
+            "SI" if others.is_empty() => Some(self.value_at(value, depth + 1)),
+            _ => None,
         }
-        if let Expr::Name(name) = &*call.func
-            && arguments.args.is_empty()
-        {
-            match name.id.as_str() {
-                "list" => return ComposedNode::untyped(source, ComposedKind::Sequence(Vec::new())),
-                "dict" => {
-                    let mut node = ComposedNode::empty_mapping(source);
-                    let mapping = node.mapping_mut().expect("a mapping");
-                    for keyword in &arguments.keywords {
-                        let name = keyword.arg.as_ref().expect("no unpacking");
-                        mapping.put(ComposedEntry {
-                            key: name.to_string(),
-                            key_source: self.source(name.range()),
-                            value: self.value_at(&keyword.value, depth + 1),
-                        });
-                    }
-                    return node;
+    }
+
+    /// What `list()` or `dict(key=value)` returns, or `None` if `call` is neither.
+    fn builtin_value(
+        &self,
+        call: &ast::ExprCall,
+        source: Source,
+        depth: usize,
+    ) -> Option<ComposedNode> {
+        let Expr::Name(name) = &*call.func else {
+            return None;
+        };
+        if !call.arguments.args.is_empty() {
+            return None;
+        }
+        match name.id.as_str() {
+            "list" => Some(ComposedNode::untyped(
+                source,
+                ComposedKind::Sequence(Vec::new()),
+            )),
+            "dict" => {
+                let mut node = ComposedNode::empty_mapping(source);
+                let mapping = node.mapping_mut()?;
+                for keyword in &call.arguments.keywords {
+                    let name = keyword.arg.as_ref()?;
+                    mapping.put(ComposedEntry {
+                        key: name.to_string(),
+                        key_source: self.source(name.range()),
+                        value: self.value_at(&keyword.value, depth + 1),
+                    });
                 }
-                _ => {}
+                Some(node)
             }
+            _ => None,
         }
-        let Some(class) = self.class(&call.func) else {
-            return unread();
-        };
+    }
+
+    /// The instance of the structured config class that `call` calls, or `None` if hydrust does
+    /// not read it.
+    fn instance_value(
+        &self,
+        call: &ast::ExprCall,
+        source: Source,
+        depth: usize,
+    ) -> Option<ComposedNode> {
+        let class = self.class(&call.func)?;
         let mut instance = self.instance(&class, source);
-        let Some(fields) = instance.mapping_mut() else {
-            return unread();
-        };
+        let fields = instance.mapping_mut()?;
         let names: Vec<String> = fields
             .entries
             .iter()
             .map(|field| field.key.clone())
             .collect();
-        let positional = arguments
+        let positional = call
+            .arguments
             .args
             .iter()
             .enumerate()
             .map(|(index, value)| (names.get(index).cloned(), value.range(), value));
-        let keywords = arguments.keywords.iter().map(|keyword| {
+        let keywords = call.arguments.keywords.iter().map(|keyword| {
             let name = keyword.arg.as_ref().expect("no unpacking");
             (Some(name.to_string()), name.range(), &keyword.value)
         });
         for (name, name_range, value) in positional.chain(keywords) {
-            let Some(field) = name.and_then(|name| fields.entry_mut(&name)) else {
-                return unread();
-            };
+            let field = name.and_then(|name| fields.entry_mut(&name))?;
             let value = self.value_at(value, depth + 1);
             field.key_source = self.source(name_range);
             field.value = match field.value.hint.clone() {
@@ -244,8 +272,13 @@ impl PythonModule<'_> {
                 None => value,
             };
         }
-        instance
+        Some(instance)
     }
+}
+
+/// A value that hydrust does not read.
+fn unread(source: Source) -> ComposedNode {
+    ComposedNode::untyped(source, ComposedKind::Other)
 }
 
 /// Whether `text` has `name` with a `.` or a `[` after it.

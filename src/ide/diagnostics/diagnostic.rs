@@ -2,41 +2,18 @@
 
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
+use tower_lsp::lsp_types::{Diagnostic, NumberOrString, Range};
 
 use crate::rules::DiagnosticRule;
 
 pub(crate) const DIAGNOSTIC_SOURCE: &str = "hydrust";
 
-pub(crate) fn create_diagnostic(
-    line: u32,
-    start_char: u32,
-    end_char: u32,
-    severity: DiagnosticSeverity,
-    code: Option<DiagnosticRule>,
-    message: String,
-) -> Diagnostic {
-    diagnostic_in(
-        Range::new(
-            Position::new(line, start_char),
-            Position::new(line, end_char),
-        ),
-        severity,
-        code,
-        message,
-    )
-}
-
-pub(crate) fn diagnostic_in(
-    range: Range,
-    severity: DiagnosticSeverity,
-    code: Option<DiagnosticRule>,
-    message: String,
-) -> Diagnostic {
+/// The diagnostic of `rule` at `range`, with the default severity of the rule.
+pub(crate) fn rule_diagnostic(range: Range, rule: DiagnosticRule, message: String) -> Diagnostic {
     Diagnostic {
         range,
-        severity: Some(severity),
-        code: code.map(|c| tower_lsp::lsp_types::NumberOrString::String(c.to_string())),
+        severity: Some(rule.default_severity()),
+        code: Some(NumberOrString::String(rule.to_string())),
         source: Some(DIAGNOSTIC_SOURCE.to_string()),
         message,
         ..Default::default()

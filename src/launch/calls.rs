@@ -1,6 +1,6 @@
 //! The launches that Python files state: `@hydra.main`, and `compose` after `initialize*`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
+use super::main_decorator::{config_root, is_hydra_main, read_decorator};
 use super::python_files::{mentions, python_files};
 use super::python_names::{OVERRIDES, PythonNames, argument, has_unpacking};
 use super::scope::{Scope, function_name, is_within};
@@ -69,20 +69,13 @@ pub(crate) fn workspace_launches(
     python: PythonConfig,
 ) -> Arc<HashMap<String, Vec<PythonLaunch>>> {
     let mut launches: Vec<PythonLaunch> = Vec::new();
-    let mut seen: HashMap<(Context, BTreeSet<DiagnosticRule>), usize> = HashMap::new();
-    for file in python_files(db, python).iter() {
-        for launch in &file_launches(db, python, *file).launches {
-            if launch.problem.is_none() {
-                let key = (launch.context.clone(), launch.call.ignored.clone());
-                if let Some(index) = seen.get(&key) {
-                    let known = &mut launches[*index].call;
-                    if known.is_main && !launch.call.is_main {
-                        *known = launch.call.clone();
-                    }
-                    continue;
-                }
-                seen.insert(key, launches.len());
-            }
+    let mut seen: HashSet<(&Context, &BTreeSet<DiagnosticRule>)> = HashSet::new();
+    let found: Vec<_> = python_files(db, python)
+        .iter()
+        .map(|file| file_launches(db, python, *file))
+        .collect();
+    for launch in found.iter().flat_map(|found| &found.launches) {
+        if launch.problem.is_some() || seen.insert((&launch.context, &launch.call.ignored)) {
             launches.push(launch.clone());
         }
     }
@@ -250,26 +243,20 @@ impl<'a> LaunchFinder<'a> {
             return None;
         }
         let config_path = match argument(call, "config_path", 0) {
-            Some(value) => self.names.literal(value)?.text(),
+            Some(value) => Some(self.names.literal(value)?.text()),
             None => None,
         };
         // Hydra rejects an absolute path here.
-        if config_path.is_some_and(|path| SystemPath::new(path).is_absolute()) {
+        if config_path
+            .flatten()
+            .is_some_and(|path| SystemPath::new(path).is_absolute())
+        {
             return None;
         }
         let version_base = self.names.version_base(call, 3);
-        // `initialize` reads `config_path` as `@hydra.main` does.
-        let as_main = HydraMain {
-            file: self.path.to_path_buf(),
-            config_path: config_path.map(str::to_string),
-            config_path_given: argument(call, "config_path", 0).is_some(),
-            config_name: None,
-            version_base,
-            function: String::new(),
-            unread: Vec::new(),
-        };
         Some(Initialized {
-            root: as_main.config_root(),
+            // `initialize` reads `config_path` as `@hydra.main` does.
+            root: config_root(self.path, config_path, version_base),
             version_base,
         })
     }
@@ -418,16 +405,15 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::python::test_support::test_db;
 
     /// Each context whose primary config has the file name `file_name`, as `root | primary | overrides`.
     fn contexts_of(fixture: &Fixture, file_name: &str) -> Vec<String> {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let root = fixture.path(".");
         workspace_launches(&db, python)
             .get(file_name)
@@ -437,7 +423,7 @@ mod tests {
             .map(|PythonLaunch { context, .. }| {
                 let roots: Vec<String> = context
                     .search_path
-                    .roots()
+                    .roots
                     .iter()
                     .map(|found| match found {
                         SearchPathRoot::Directory(path) => {
@@ -513,6 +499,16 @@ mod tests {
                 "import hydra\n\nPACKAGE = 'app.conf'\nwith hydra.initialize_config_module(config_module=PACKAGE):\n    cfg = hydra.compose(config_name='config')\n"
             ),
             ["pkg://app.conf | config | "]
+        );
+    }
+
+    #[test]
+    fn a_skipped_call_does_not_hide_an_equal_call_after_it() {
+        assert_eq!(
+            from_source(
+                "from hydra import compose, initialize\n\ndef test(overrides):\n    with initialize('conf'):\n        compose('config', overrides)\n        compose('config')\n        compose('config')\n"
+            ),
+            [CONFIG]
         );
     }
 
@@ -596,8 +592,7 @@ mod tests {
                 "from hydra import compose, initialize\n{before}\nwith initialize('conf'):\n    compose('config', {arguments})\n"
             ),
         );
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let launch = workspace_launches(&db, python)["config.yaml"][0].clone();
         match launch.problem {
             Some(problem) => Err(problem),

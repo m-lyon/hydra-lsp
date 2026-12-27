@@ -8,15 +8,14 @@ use tower_lsp::lsp_types::{Position, Range};
 
 use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, resolve_default};
 use crate::config::{
-    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, OpenSet, Source,
-    parent_group, same_path,
+    ConfigDocument, ConfigId, Context, EditorOpen, OpenSet, Source, parent_group, same_path,
 };
 use crate::ide::composed_objects::composed_object;
 use crate::ide::launches::{OpenLaunches, launch_label};
 use crate::launch::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
-use crate::yaml::{DefaultsList, HydraObject};
+use crate::yaml::{DefaultsList, HydraObject, contains};
 
 /// How many launches a label names.
 const NAMED_LAUNCHES: usize = 3;
@@ -88,7 +87,7 @@ impl DocumentCompositions {
         for launch in &self.launches {
             let composition = &launch.composition;
             let mut nodes = Vec::new();
-            walk(&composition.root, &mut Vec::new(), &mut |path, node| {
+            composition.root.walk(&mut Vec::new(), &mut |path, node| {
                 if let Some(merged) = node.mapping()
                     && let Some((target, _)) = merged.target()
                     && merged
@@ -178,7 +177,7 @@ impl DocumentCompositions {
     pub(crate) fn call_mappings(&self) -> BTreeSet<(Position, Position)> {
         let mut found = BTreeSet::new();
         for Launch { composition, .. } in &self.launches {
-            walk(&composition.root, &mut Vec::new(), &mut |_, node| {
+            composition.root.walk(&mut Vec::new(), &mut |_, node| {
                 if let Some(merged) = node.mapping()
                     && merged.target().is_some()
                 {
@@ -254,10 +253,10 @@ pub(crate) fn default_files_without_launch(
     let mut found = Vec::new();
     for root in roots {
         let search_path = ResolvedSearchPath::from_directories([root.to_path_buf()]);
-        let Some(location) = search_path.locate(path) else {
+        let Some(group) = search_path.group_of(path) else {
             continue;
         };
-        for resolved in resolve_default(db, &search_path, &open, &location.group, entry) {
+        for resolved in resolve_default(db, &search_path, &open, &group, entry) {
             if contains(resolved.range, position) && resolved.resolution != Resolution::Dynamic {
                 let file = search_path.find_config(db, &open, &resolved.config_path);
                 found.extend(file.map(|file| start_of(file.path)));
@@ -265,10 +264,6 @@ pub(crate) fn default_files_without_launch(
         }
     }
     without_repeats(found)
-}
-
-fn contains(range: Range, position: Position) -> bool {
-    range.start <= position && position <= range.end
 }
 
 pub(crate) fn without_repeats(places: Vec<ConfigPlace>) -> Vec<ConfigPlace> {
@@ -279,32 +274,6 @@ pub(crate) fn without_repeats(places: Vec<ConfigPlace>) -> Vec<ConfigPlace> {
         }
     }
     unique
-}
-
-/// Call `visit` with each node below `node`, and with its path.
-fn walk<'a>(
-    node: &'a ComposedNode,
-    path: &mut Vec<String>,
-    visit: &mut impl FnMut(&[String], &'a ComposedNode),
-) {
-    visit(path, node);
-    match &node.kind {
-        ComposedKind::Mapping(mapping) => {
-            for entry in &mapping.entries {
-                path.push(entry.key.clone());
-                walk(&entry.value, path, visit);
-                path.pop();
-            }
-        }
-        ComposedKind::Sequence(items) => {
-            for (index, item) in items.iter().enumerate() {
-                path.push(index.to_string());
-                walk(item, path, visit);
-                path.pop();
-            }
-        }
-        ComposedKind::Scalar(_) | ComposedKind::Other => {}
-    }
 }
 
 /// `results` with the equal ones as one, each with the launches that give it. The label is
@@ -333,6 +302,7 @@ fn joined(labels: &[String]) -> String {
     }
     text
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

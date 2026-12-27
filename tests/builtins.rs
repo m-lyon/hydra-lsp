@@ -12,22 +12,11 @@ use tower_lsp::lsp_types::*;
 
 use crate::common::*;
 
-fn extract_code(diagnostic: &Diagnostic) -> String {
-    diagnostic
-        .code
-        .as_ref()
-        .map(|c| match c {
-            NumberOrString::Number(n) => n.to_string(),
-            NumberOrString::String(s) => s.clone(),
-        })
-        .unwrap_or_else(|| "none".to_string())
-}
-
 /// Open `content` as `name` and return the published diagnostics.
 async fn diagnostics_for(name: &str, content: &str) -> Vec<Diagnostic> {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     ctx.initialize().await;
-    ctx.open_document(name, content.to_string()).await;
+    ctx.open_document(name, content).await;
     ctx.recv::<PublishDiagnosticsParams>().await.diagnostics
 }
 
@@ -35,7 +24,7 @@ async fn diagnostics_for(name: &str, content: &str) -> Vec<Diagnostic> {
 fn summarize(diagnostics: &[Diagnostic]) -> Vec<String> {
     diagnostics
         .iter()
-        .map(|d| format!("{}: {}", extract_code(d), d.message))
+        .map(|d| format!("{}: {}", code(d), d.message))
         .collect()
 }
 
@@ -43,29 +32,10 @@ fn summarize(diagnostics: &[Diagnostic]) -> Vec<String> {
 async fn hover_for(name: &str, content: &str, line: u32) -> String {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     ctx.initialize().await;
-    ctx.open_document(name, content.to_string()).await;
+    ctx.open_document(name, content).await;
 
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri(name),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
-
-    match res.expect("expected a hover response").contents {
-        HoverContents::Markup(markup) => markup.value,
-        other => panic!("expected markup hover content, got {other:?}"),
-    }
+    let hover = ctx.hover_text(name, Position::new(line, 13)).await;
+    hover.expect("expected a hover response")
 }
 
 #[tokio::test]
@@ -148,7 +118,7 @@ length:
 
     let positional_only: Vec<_> = diagnostics
         .iter()
-        .filter(|d| extract_code(d) == "positional-only-parameter")
+        .filter(|d| code(d) == "positional-only-parameter")
         .collect();
 
     assert_eq!(
@@ -164,9 +134,7 @@ length:
     );
     // `obj` is a real parameter, so it must not also be reported as unknown.
     assert!(
-        !diagnostics
-            .iter()
-            .any(|d| extract_code(d) == "unknown-argument"),
+        !diagnostics.iter().any(|d| code(d) == "unknown-argument"),
         "positional-only should not also be unknown, got: {:?}",
         summarize(&diagnostics)
     );
@@ -182,7 +150,7 @@ length:
 
     let missing: Vec<_> = diagnostics
         .iter()
-        .filter(|d| extract_code(d) == "missing-argument")
+        .filter(|d| code(d) == "missing-argument")
         .collect();
 
     assert_eq!(
@@ -209,7 +177,7 @@ length:
 
     let invalid: Vec<_> = diagnostics
         .iter()
-        .filter(|d| extract_code(d) == "invalid-hydra-parameter")
+        .filter(|d| code(d) == "invalid-hydra-parameter")
         .collect();
 
     assert_eq!(
@@ -235,7 +203,7 @@ thing:
 
     let invalid: Vec<_> = diagnostics
         .iter()
-        .filter(|d| extract_code(d) == "invalid-hydra-parameter")
+        .filter(|d| code(d) == "invalid-hydra-parameter")
         .collect();
 
     assert_eq!(invalid.len(), 1, "got: {:?}", summarize(&diagnostics));
@@ -291,27 +259,10 @@ async fn test_goto_definition_on_stdlib_target_opens_its_source() {
 dump:
   _target_: json.dumps
 "#;
-    ctx.open_document("stdlib_goto.yaml", content.to_string())
-        .await;
+    ctx.open_document("stdlib_goto.yaml", content).await;
 
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 18,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("stdlib_goto.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("stdlib_goto.yaml", Position::new(2, 18))
         .await;
 
     let Some(GotoDefinitionResponse::Scalar(location)) = res else {
@@ -363,7 +314,7 @@ thing:
 
     let invalid: Vec<_> = diagnostics
         .iter()
-        .filter(|d| extract_code(d) == "invalid-hydra-parameter")
+        .filter(|d| code(d) == "invalid-hydra-parameter")
         .collect();
     assert_eq!(invalid.len(), 1, "got: {:?}", summarize(&diagnostics));
     assert!(
@@ -386,7 +337,7 @@ length:
     assert!(
         !diagnostics
             .iter()
-            .any(|d| extract_code(d) == "positional-only-parameter"),
+            .any(|d| code(d) == "positional-only-parameter"),
         "got: {:?}",
         summarize(&diagnostics)
     );
@@ -419,25 +370,10 @@ length:
   _target_: builtins.len
   _args_: [1]
 "#;
-    ctx.open_document("builtin_sig.yaml", content.to_string())
-        .await;
+    ctx.open_document("builtin_sig.yaml", content).await;
 
     let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 12,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("builtin_sig.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
+        .signature_help("builtin_sig.yaml", Position::new(3, 12))
         .await;
 
     let sig_help = res.expect("expected signature help");
@@ -465,25 +401,10 @@ handle:
   _target_: builtins.open
   file: data.txt
 "#;
-    ctx.open_document("builtin_open_sig.yaml", content.to_string())
-        .await;
+    ctx.open_document("builtin_open_sig.yaml", content).await;
 
     let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("builtin_open_sig.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
+        .signature_help("builtin_open_sig.yaml", Position::new(3, 5))
         .await;
 
     let sig_help = res.expect("expected signature help");
@@ -518,27 +439,10 @@ length:
   _target_: builtins.len
   _args_: [[1, 2, 3]]
 "#;
-    ctx.open_document("builtin_goto.yaml", content.to_string())
-        .await;
+    ctx.open_document("builtin_goto.yaml", content).await;
 
     let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 22,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("builtin_goto.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
+        .goto_definition("builtin_goto.yaml", Position::new(2, 22))
         .await;
 
     let Some(GotoDefinitionResponse::Scalar(location)) = res else {

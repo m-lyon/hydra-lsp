@@ -1,7 +1,7 @@
 //! The check for a defaults-list entry that selects a config no root of the search path has.
 
 use ruff_db::system::SystemPath;
-use tower_lsp::lsp_types::{DiagnosticSeverity, Range};
+use tower_lsp::lsp_types::Range;
 
 use crate::compose::{Composition, Resolution, ResolvedSearchPath, resolve_default};
 use crate::config::OpenDocuments;
@@ -25,10 +25,6 @@ pub struct UnresolvedDefault {
 }
 
 impl UnresolvedDefault {
-    /// The code of the rule this is reported under.
-    pub const CODE: &str = "unresolved-default";
-    pub const DEFAULT_SEVERITY: DiagnosticSeverity = DiagnosticSeverity::ERROR;
-
     pub fn message(&self) -> String {
         let Self {
             config_path,
@@ -105,10 +101,10 @@ pub(super) fn is_selected(
             .iter()
             .any(|unknown| unknown.is_default_not_found(path, unresolved.range))
 }
+
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;
-    use tower_lsp::lsp_types::Position;
 
     use super::*;
     use crate::compose::test_support::{app_fixture, defaults, pairs, resolutions};
@@ -116,9 +112,9 @@ mod tests {
         ConfigDocument, ConfigSearchPath, NoOpenDocuments, SearchPathRoot, VersionBase,
     };
     use crate::database::HydraDatabase;
-    use crate::python::environment::PythonConfig;
     use crate::python::test_support::test_db;
     use crate::yaml::document::Document;
+    use crate::yaml::test_support::range;
 
     fn unresolved(
         db: &HydraDatabase,
@@ -136,10 +132,6 @@ mod tests {
         .into_iter()
         .map(|unresolved| (unresolved.config_path, unresolved.range))
         .collect()
-    }
-
-    fn range(line: u32, start: u32, end: u32) -> Range {
-        Range::new(Position::new(line, start), Position::new(line, end))
     }
 
     #[test]
@@ -170,9 +162,6 @@ mod tests {
             found[3].message(),
             "Could not find the config `missing_base`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
-        let rule = crate::rules::DiagnosticRule::UnresolvedDefault;
-        assert_eq!(UnresolvedDefault::CODE, rule.as_code());
-        assert_eq!(UnresolvedDefault::DEFAULT_SEVERITY, rule.default_severity());
     }
 
     /// `- db: sqlite.yml` names a `.yml` file. Hydra loads it only below
@@ -284,8 +273,7 @@ mod tests {
     #[test]
     fn stays_silent_when_a_root_has_no_known_directory() {
         let fixture = app_fixture();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let content = "defaults:\n  - db: oracle\n";
         let declared = ConfigSearchPath::new(vec![
             SearchPathRoot::parse("conf"),

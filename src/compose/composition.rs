@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ruff_db::files::File;
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use super::error::{Cause, ComposeError};
 use super::loaded_config::{ComposedConfig, Inclusion};
@@ -15,12 +15,12 @@ use super::search_path::ResolvedSearchPath;
 use super::unknown::{Unknown, UnknownKind};
 use super::view::ConfigView;
 use crate::config::{
-    ComposedEntry, ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen,
-    HYDRA_KEY, OpenDocuments, Source, is_group_key, path_key, same_path, select_mut,
-    sweep_function,
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, HYDRA_KEY,
+    OpenDocuments, Override, Source, is_group_key, path_key, same_path, select_mut, sweep_function,
 };
+use crate::launch::ConfigStore;
 use crate::python::environment::PythonConfig;
-use crate::yaml::document::Document;
+use crate::yaml::document::{Document, ParsedYaml};
 use crate::yaml::{ConfigNode, DEFAULTS_KEY, HYDRA_KEYWORDS, TARGET_KEY};
 
 /// Why a launch is not composed.
@@ -51,17 +51,6 @@ pub struct Composition {
     /// Whether the search of the installed packages still runs. It can find a schema for a config
     /// file, which adds keys and converts values.
     pub can_change: bool,
-}
-
-/// A mapping of the composed config that has a `_target_` key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ComposedTarget<'a> {
-    /// The keys from the root of the config to the mapping.
-    pub path: Vec<&'a str>,
-    /// The mapping: its entries are the merged arguments, each with its source.
-    pub node: &'a ComposedNode,
-    /// The `_target_` entry.
-    pub target: &'a ComposedEntry,
 }
 
 impl Composition {
@@ -113,13 +102,14 @@ impl Composition {
         self.not_composed.is_none()
     }
 
-    pub fn is_complete(&self) -> bool {
-        self.unknown.is_empty()
+    #[cfg(test)]
+    pub(crate) fn is_complete(&self) -> bool {
+        self.is_composed() && self.unknown.is_empty()
     }
 
     /// Whether every unknown part is the value at one path.
     pub fn is_mostly_known(&self) -> bool {
-        self.unknown.iter().all(|unknown| unknown.path().is_some())
+        self.unknown.iter().all(|unknown| !unknown.affects_all())
     }
 
     /// Whether the composed config can be checked: Hydra composes it, and hydrust knows all of it
@@ -156,11 +146,6 @@ impl Composition {
 
     pub fn config(&self, id: ConfigId) -> &ComposedConfig {
         &self.configs[id.index()]
-    }
-
-    /// The primary config. `None` when the launch is not composed.
-    pub fn primary(&self) -> Option<&ComposedConfig> {
-        self.configs.first()
     }
 
     /// The file and range that `source` names. `None` for an override.
@@ -207,16 +192,13 @@ impl Composition {
 
     /// Whether the launch reads the file `path`: it loads it, or looked for it.
     pub fn reads(&self, path: &SystemPath) -> bool {
-        let key = path_key(path.as_str(), cfg!(windows));
+        let key = path_key(path);
         self.loads(path) || self.read.binary_search(&key).is_ok()
     }
 
     /// The [`path_key`] of each file that the launch [reads](Self::reads).
     pub(crate) fn read_keys(&self) -> impl Iterator<Item = String> + '_ {
-        let loaded = self
-            .configs
-            .iter()
-            .map(|config| path_key(config.path.as_str(), cfg!(windows)));
+        let loaded = self.configs.iter().map(|config| path_key(&config.path));
         loaded.chain(self.read.iter().cloned())
     }
 
@@ -242,48 +224,10 @@ impl Composition {
     }
 
     /// The value at the end of `path`, a chain of mapping keys from the root.
-    pub fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
+    #[cfg(test)]
+    pub(crate) fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
         self.root.get_path(path)
     }
-
-    /// Every mapping of the composed config that has a `_target_` key, outermost first.
-    pub fn targets(&self) -> Vec<ComposedTarget<'_>> {
-        targets_of(&self.root)
-    }
-}
-
-fn targets_of(root: &ComposedNode) -> Vec<ComposedTarget<'_>> {
-    fn walk<'a>(
-        node: &'a ComposedNode,
-        path: &mut Vec<&'a str>,
-        found: &mut Vec<ComposedTarget<'a>>,
-    ) {
-        match &node.kind {
-            ComposedKind::Mapping(mapping) => {
-                if let Some(target) = mapping.entry(TARGET_KEY) {
-                    found.push(ComposedTarget {
-                        path: path.clone(),
-                        node,
-                        target,
-                    });
-                }
-                for entry in &mapping.entries {
-                    path.push(&entry.key);
-                    walk(&entry.value, path, found);
-                    path.pop();
-                }
-            }
-            ComposedKind::Sequence(items) => {
-                for item in items {
-                    walk(item, path, found);
-                }
-            }
-            ComposedKind::Scalar(_) | ComposedKind::Other => {}
-        }
-    }
-    let mut found = Vec::new();
-    walk(root, &mut Vec::new(), &mut found);
-    found
 }
 
 /// The root of a config before anything is merged into it. Its source is the start of
@@ -340,26 +284,13 @@ fn compose_on(
     open: &dyn OpenDocuments,
     context: &Context,
 ) -> Composition {
-    let sweep = context
-        .overrides
-        .iter()
-        .enumerate()
-        .find_map(|(index, item)| {
-            let function = sweep_function(item.value.as_deref()?)?;
-            Some(NotComposed::SweepFunction {
-                index,
-                function: function.to_string(),
-            })
-        });
-    if let Some(sweep) = sweep {
+    if let Some(sweep) = swept(&context.overrides) {
         return Composition::not_composed(sweep);
     }
     let Some(primary) = &context.primary_config else {
         return Composition::not_composed(NotComposed::NoPrimary);
     };
-    if search_path.find_config(db, open, primary).is_none()
-        && search_path.find_stored(primary).is_none()
-    {
+    if search_path.find(db, open, primary).is_none() {
         return Composition::not_composed(NotComposed::PrimaryNotFound);
     }
 
@@ -376,101 +307,25 @@ fn compose_on(
     let mut loaded_targets = Vec::new();
     let mut python_files = Vec::new();
     for id in &order.order {
-        let config = &order.configs[id.index()];
         let parsed = &order.parsed[id.index()];
-        let tree = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref());
-        let start = match (&config.stored, config.document) {
-            (Some(stored), ConfigDocument::Python(file)) => Source::Python {
-                file,
-                range: stored.definition().range,
-            },
-            _ => Source::File {
-                config: *id,
-                range: Range::new(Position::new(0, 0), Position::new(0, 0)),
-            },
-        };
-        let mut schema = config
-            .stored
-            .as_ref()
-            .and_then(|stored| stored.node.clone());
-        let mut node = match tree {
-            _ if matches!(config.document, ConfigDocument::Python(_)) => {
-                schema.take().expect("the content of a stored config")
-            }
-            Some(tree) => ComposedNode::from_config(tree, *id),
-            None => ComposedNode::empty_mapping(start),
-        };
-        let cause = loaded_by(config, &order.configs);
-        let Some(mapping) = node.mapping_mut() else {
-            // Hydra rejects a config that is not a mapping.
-            merged.unknown.push(Unknown {
-                cause,
-                kind: UnknownKind::NotAMapping {
-                    config_path: config.config_path.clone(),
-                },
-            });
+        let Some((node, cause)) = placed_config(*id, &order.configs, parsed, &mut merged) else {
             continue;
         };
-        mapping.remove(DEFAULTS_KEY);
-        // An empty part is an empty key, as in OmegaConf. Only the empty package has none.
-        let package: Vec<&str> = if config.package.is_empty() {
-            Vec::new()
-        } else {
-            config.package.split('.').collect()
-        };
-        if let Some(schema) = schema {
-            if package.is_empty() {
-                mapping.remove(HYDRA_KEY);
-            }
-            node = merged.onto_schema(schema, node, &package, cause.clone());
-        }
-        let mut node = node.at_package(&package, start);
-        if let Some(mapping) = node.mapping_mut() {
-            mapping.remove(HYDRA_KEY);
-        }
-        loaded_targets.extend(
-            targets_of(&node)
-                .iter()
-                .map(|target| target.target.key_source),
-        );
+        node.walk(&mut Vec::new(), &mut |_, node| {
+            loaded_targets.extend(node.entry(TARGET_KEY).map(|target| target.key_source));
+        });
         add_python_files(db, &node, &mut python_files);
         merged.merge(node, cause);
     }
 
-    let can_change = search_path.store().can_change();
+    let store = search_path.store();
+    let can_change = store.can_change();
     let mut errors = order.errors;
     let known_errors = errors.len();
     errors.extend(merged.take_errors());
-    for index in order.config_overrides {
-        let item = &context.overrides[index];
-        let kind = merged.apply_override(item, index);
-        let rejected = merged.take_errors();
-        let path: Vec<&str> = item.key.split('.').collect();
-        let can_have_group =
-            is_group_key(&item.key) && search_path.store().can_have_group(&item.key);
-        if !rejected.is_empty() && can_have_group && can_select_config(item) {
-            merged.unknown.push(Unknown {
-                cause: Cause::Override(index),
-                kind: UnknownKind::ValueOrGroup {
-                    path: path.iter().map(ToString::to_string).collect(),
-                },
-            });
-            continue;
-        }
-        let can_be_valid = merged
-            .unknown
-            .iter()
-            .any(|unknown| unknown.path().is_none())
-            || merged.is_hidden(&path)
-            || can_have_group;
-        match kind {
-            Some(kind) if !can_be_valid => errors.push(ComposeError {
-                cause: Cause::Override(index),
-                kind,
-            }),
-            _ => errors.extend(rejected),
-        }
-    }
+    let overrides = order.config_overrides.into_iter();
+    let overrides = overrides.map(|index| (index, &context.overrides[index]));
+    errors.extend(apply_overrides(&mut merged, overrides, store));
     let Merged {
         root, mut unknown, ..
     } = merged;
@@ -495,6 +350,114 @@ fn compose_on(
         python_files,
         can_change,
     }
+}
+
+/// The first override that calls a sweep function.
+fn swept(overrides: &[Override]) -> Option<NotComposed> {
+    overrides.iter().enumerate().find_map(|(index, item)| {
+        let function = sweep_function(item.value.as_deref()?)?;
+        Some(NotComposed::SweepFunction {
+            index,
+            function: function.to_string(),
+        })
+    })
+}
+
+/// The content of the config `id` of `configs` at its package, and what loads the config. A
+/// stored config is the schema of its file. `None` if the content is not a mapping.
+fn placed_config(
+    id: ConfigId,
+    configs: &[ComposedConfig],
+    parsed: &ParsedYaml,
+    merged: &mut Merged<'_>,
+) -> Option<(ComposedNode, Cause)> {
+    let config = &configs[id.index()];
+    let stored = config.stored.as_ref();
+    let mut schema = stored.and_then(|stored| stored.node.clone());
+    let (start, mut node) = match (stored, config.document) {
+        (Some(stored), ConfigDocument::Python(file)) => {
+            let range = stored.definition().range;
+            let node = schema.take().expect("the content of a stored config");
+            (Source::Python { file, range }, node)
+        }
+        _ => {
+            let start = Source::File {
+                config: id,
+                range: Range::default(),
+            };
+            let tree = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref());
+            let node = match tree {
+                Some(tree) => ComposedNode::from_config(tree, id),
+                None => ComposedNode::empty_mapping(start),
+            };
+            (start, node)
+        }
+    };
+    let cause = loaded_by(config, configs);
+    let Some(mapping) = node.mapping_mut() else {
+        // Hydra rejects a config that is not a mapping.
+        merged.unknown.push(Unknown {
+            cause,
+            kind: UnknownKind::NotAMapping {
+                config_path: config.config_path.clone(),
+            },
+        });
+        return None;
+    };
+    mapping.remove(DEFAULTS_KEY);
+    // An empty part is an empty key, as in OmegaConf. Only the empty package has none.
+    let package: Vec<&str> = if config.package.is_empty() {
+        Vec::new()
+    } else {
+        config.package.split('.').collect()
+    };
+    if let Some(schema) = schema {
+        if package.is_empty() {
+            mapping.remove(HYDRA_KEY);
+        }
+        node = merged.onto_schema(schema, node, &package, cause.clone());
+    }
+    let mut node = node.at_package(&package, start);
+    if let Some(mapping) = node.mapping_mut() {
+        mapping.remove(HYDRA_KEY);
+    }
+    Some((node, cause))
+}
+
+/// Apply `overrides`, each with its index in the launch, and return what Hydra rejects.
+fn apply_overrides<'a>(
+    merged: &mut Merged<'_>,
+    overrides: impl Iterator<Item = (usize, &'a Override)>,
+    store: &ConfigStore,
+) -> Vec<ComposeError> {
+    let mut errors = Vec::new();
+    for (index, item) in overrides {
+        let kind = merged.apply_override(item, index);
+        let rejected = merged.take_errors();
+        let path: Vec<&str> = item.key.split('.').collect();
+        let can_have_group = is_group_key(&item.key) && store.can_have_group(&item.key);
+        if !rejected.is_empty() && can_have_group && can_select_config(item) {
+            merged.unknown.push(Unknown {
+                cause: Cause::Override(index),
+                kind: UnknownKind::ValueOrGroup {
+                    path: path.iter().map(ToString::to_string).collect(),
+                },
+            });
+            continue;
+        }
+        let mut unknown = merged.unknown.iter();
+        let can_be_valid = unknown.any(|unknown| unknown.affects_all())
+            || merged.is_hidden(&path)
+            || can_have_group;
+        match kind {
+            Some(kind) if !can_be_valid => errors.push(ComposeError {
+                cause: Cause::Override(index),
+                kind,
+            }),
+            _ => errors.extend(rejected),
+        }
+    }
+    errors
 }
 
 /// Whether hydrust cannot read a key such as `_target_` of the mapping `node`.
@@ -576,6 +539,7 @@ fn loaded_by(config: &ComposedConfig, configs: &[ComposedConfig]) -> Cause {
         Inclusion::Override(index) => Cause::Override(*index),
     }
 }
+
 #[cfg(test)]
 mod tests {
     //! The expected configs were checked against Hydra 1.3.2 (`hydra.compose`), with the key
@@ -585,9 +549,10 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::{
-        Fixture, app, composed, context, env, errors, json, loaded_paths, range, supplier, unknown,
+        Fixture, app, composed, context, errors, json, loaded_paths, supplier, unknown,
     };
     use crate::config::add_editor_document;
+    use crate::yaml::test_support::range;
 
     #[test]
     fn the_hydra_package_adds_no_keys_and_causes_no_error() {
@@ -670,7 +635,7 @@ mod tests {
     #[test]
     fn a_launch_with_no_primary_config_is_not_composed() {
         let fixture = app();
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let mut launch = context(&fixture, "absent", &[]);
 
         assert_eq!(
@@ -716,7 +681,7 @@ mod tests {
         );
         assert_eq!(errors(&fixture, "required", &["db=postgres"]), [""; 0]);
         // The skipped override can select the option.
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let mut skipped = context(&fixture, "required", &["db=*"]);
         skipped.unexpanded_wildcards = true;
         let composition = compose(&db, python, &skipped);
@@ -798,7 +763,7 @@ mod tests {
         use crate::config::SearchPathRoot;
 
         let fixture = app();
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let mut launch = context(
             &fixture,
             "config",
@@ -811,6 +776,7 @@ mod tests {
         );
         launch
             .search_path
+            .roots
             .push(SearchPathRoot::parse("pkg://not_installed.conf"));
 
         let composition = compose(&db, python, &launch);
@@ -838,13 +804,10 @@ mod tests {
 
         let composition = composed(&fixture, "config", &["+model.dropout=0.1"]);
 
-        let targets = composition.targets();
-        let paths: Vec<String> = targets.iter().map(|target| target.path.join(".")).collect();
-        assert_eq!(paths, ["model", "model.layers"]);
-        let model = &targets[0];
-        assert_eq!(model.target.value.scalar().unwrap().text, "pkg.ResNet");
+        let model = composition.get_path(&["model"]).unwrap();
+        let target = model.entry("_target_").unwrap();
+        assert_eq!(target.value.scalar().unwrap().text, "pkg.ResNet");
         let arguments: Vec<(&str, String)> = model
-            .node
             .entries()
             .iter()
             .map(|entry| {
@@ -865,12 +828,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            supplier(&fixture, &composition, model.target.key_source),
+            supplier(&fixture, &composition, target.key_source),
             ("conf/model/resnet.yaml".to_string(), Some(range(0, 0, 8)))
         );
 
         // The entry that brings in the file of the target.
-        let resnet = model.target.value.source.config().unwrap();
+        let resnet = target.value.source.config().unwrap();
         assert_eq!(
             composition.inclusion_chain(resnet),
             [
@@ -884,18 +847,13 @@ mod tests {
         );
         assert!(composition.loads(&fixture.path("conf/model/resnet.yaml")));
         assert!(!composition.loads(&fixture.path("conf/model/vit.yaml")));
-        assert_eq!(
-            composition
-                .primary()
-                .map(|config| config.config_path.as_str()),
-            Some("config")
-        );
+        assert_eq!(composition.configs[0].config_path, "config");
     }
 
     #[test]
     fn the_composition_is_cached_and_follows_the_files_the_launch_reaches() {
         let fixture = app();
-        let (mut db, python) = env(&fixture);
+        let (mut db, python) = fixture.env();
         let launch = context(&fixture, "config", &[]);
         let port = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
 
@@ -939,7 +897,7 @@ mod tests {
     #[test]
     fn an_open_document_wins_over_the_file_on_disk() {
         let fixture = app();
-        let (mut db, python) = env(&fixture);
+        let (mut db, python) = fixture.env();
         let launch = context(&fixture, "config", &[]);
         let host = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
         let buffer = Document::new(

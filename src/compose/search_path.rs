@@ -8,9 +8,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
 use super::unknown::UnknownKind;
-use crate::config::{
-    CONFIG_EXTENSION, ConfigDocument, ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase,
-};
+use crate::config::{ConfigDocument, ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase};
 use crate::launch::{ConfigStore, Stored};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
@@ -108,24 +106,18 @@ pub struct ResolvedSearchPath {
     store: Arc<ConfigStore>,
 }
 
-/// Where a config is on a search path.
+/// The config that Hydra loads for a config path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigLocation {
-    /// The index of the root that holds the config.
-    pub root: usize,
-    /// The group of the config: its directory from the root, with `/` separators. Empty for
-    /// a config at the root.
-    pub group: String,
-    /// The name of the config: its file name with no `.yaml`.
-    pub name: String,
+pub(crate) enum FoundConfig {
+    File(ConfigFile),
+    /// No root has the file, and `ConfigStore` has or can have the config.
+    Stored(Stored),
 }
 
-/// A config found on a search path.
+/// A config file found on a search path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigFile {
     pub path: SystemPathBuf,
-    /// The index of the root that holds the config.
-    pub root: usize,
     pub document: ConfigDocument,
 }
 
@@ -192,11 +184,8 @@ impl ResolvedSearchPath {
         &self.unknown_roots
     }
 
-    fn known_directories(&self) -> impl Iterator<Item = (usize, &SystemPath)> {
-        self.directories
-            .iter()
-            .enumerate()
-            .filter_map(|(root, directory)| Some((root, directory.as_deref()?)))
+    fn known_directories(&self) -> impl Iterator<Item = &SystemPath> {
+        self.directories.iter().flatten().map(|path| path.as_path())
     }
 
     /// The config at `config_path`, a path from the root with `/` separators, such as
@@ -212,53 +201,54 @@ impl ResolvedSearchPath {
         config_path: &str,
     ) -> Option<ConfigFile> {
         let file_name = self.version_base.file_name(config_path);
-        self.known_directories().find_map(|(root, directory)| {
+        self.known_directories().find_map(|directory| {
             let path = SystemPath::absolute(&*file_name, directory);
             let document = match open.open_document(&path) {
                 Some(doc) => ConfigDocument::Open(doc),
                 None => ConfigDocument::Disk(system_path_to_file(db, &path).ok()?),
             };
-            Some(ConfigFile {
-                path,
-                root,
-                document,
-            })
+            Some(ConfigFile { path, document })
         })
+    }
+
+    /// The config at `config_path`: a file, else what `ConfigStore` has.
+    pub(crate) fn find(
+        &self,
+        db: &dyn ruff_db::Db,
+        open: &dyn OpenDocuments,
+        config_path: &str,
+    ) -> Option<FoundConfig> {
+        match self.find_config(db, open, config_path) {
+            Some(file) => Some(FoundConfig::File(file)),
+            None => self.find_stored(config_path).map(FoundConfig::Stored),
+        }
     }
 
     /// Whether a root has a directory for the group `group_path`, such as `db` or
     /// `server/apache`, or `ConfigStore` has a config in it. The empty group is the root itself.
     pub fn has_group(&self, db: &dyn ruff_db::Db, group_path: &str) -> bool {
         self.store.has_group(group_path)
-            || self.known_directories().any(|(_, directory)| {
+            || self.known_directories().any(|directory| {
                 let path = SystemPath::absolute(group_path, directory);
                 matches!(system_path_to_file(db, path), Err(FileError::IsADirectory))
             })
     }
 
-    /// Where the config file `path` is on this search path: under the first root that
-    /// contains it.
-    pub fn locate(&self, path: &SystemPath) -> Option<ConfigLocation> {
-        self.known_directories().find_map(|(root, directory)| {
+    /// The group of the config file `path`: its directory from the first root that contains
+    /// it, with `/` separators. Empty for a config at the root.
+    pub fn group_of(&self, path: &SystemPath) -> Option<String> {
+        self.known_directories().find_map(|directory| {
             let relative = path.strip_prefix(directory).ok()?;
-            let file_name = relative.file_name()?;
             let group: Vec<&str> = relative
-                .parent()
-                .into_iter()
-                .flat_map(SystemPath::components)
+                .parent()?
+                .components()
                 .map(|component| component.as_str())
                 .collect();
-            Some(ConfigLocation {
-                root,
-                group: group.join("/"),
-                name: file_name
-                    .strip_suffix(CONFIG_EXTENSION)
-                    .unwrap_or(file_name)
-                    .to_string(),
-            })
+            Some(group.join("/"))
         })
     }
 }
+
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;
@@ -272,8 +262,7 @@ mod tests {
     #[test]
     fn resolves_directory_roots_from_the_base() {
         let fixture = Fixture::new();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let search_path = ConfigSearchPath::new(vec![
             SearchPathRoot::parse("conf"),
             SearchPathRoot::parse("file://../outside/./conf"),
@@ -337,8 +326,8 @@ mod tests {
         assert_eq!(
             resolved
                 .find_config(&db, &NoOpenDocuments, "db/sqlite")
-                .map(|file| file.root),
-            Some(1)
+                .map(|file| file.path),
+            Some(fixture.path("workspace/my_app/data/db/sqlite.yaml"))
         );
     }
 
@@ -354,15 +343,12 @@ mod tests {
         let mysql = search_path
             .find_config(&db, &NoOpenDocuments, "db/mysql")
             .unwrap();
-        assert_eq!(
-            (mysql.root, &mysql.path),
-            (0, &fixture.path("first/db/mysql.yaml"))
-        );
+        assert_eq!(mysql.path, fixture.path("first/db/mysql.yaml"));
 
         let postgres = search_path
             .find_config(&db, &NoOpenDocuments, "db/postgres")
             .unwrap();
-        assert_eq!(postgres.root, 1);
+        assert_eq!(postgres.path, fixture.path("second/db/postgres.yaml"));
 
         let reversed = fixture.search_path(&["second", "first"]);
         let mysql = reversed
@@ -568,22 +554,12 @@ mod tests {
         let fixture = Fixture::new();
         let search_path = fixture.search_path(&["conf", "extra"]);
 
+        let group = |path: &str| search_path.group_of(&fixture.path(path));
+        assert_eq!(group("conf/config.yaml").as_deref(), Some(""));
         assert_eq!(
-            search_path.locate(&fixture.path("conf/config.yaml")),
-            Some(ConfigLocation {
-                root: 0,
-                group: String::new(),
-                name: "config".to_string(),
-            })
+            group("extra/server/apache/site.yaml").as_deref(),
+            Some("server/apache")
         );
-        assert_eq!(
-            search_path.locate(&fixture.path("extra/server/apache/site.yaml")),
-            Some(ConfigLocation {
-                root: 1,
-                group: "server/apache".to_string(),
-                name: "site".to_string(),
-            })
-        );
-        assert_eq!(search_path.locate(&fixture.path("other/config.yaml")), None);
+        assert_eq!(group("other/config.yaml"), None);
     }
 }

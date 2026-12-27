@@ -4,13 +4,16 @@
 //! a directory is given, the exit code, and the shape of the `github` output
 //! format that GitHub turns into inline annotations.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use tempfile::TempDir;
 
-const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
+use crate::common::cli::{CheckOutput, HYDRUST, run, workspace_with};
+use crate::common::files::{write, write_venv};
 
 /// A config whose `_target_` cannot resolve, so it always produces an error.
 const BROKEN_CONFIG: &str = "model:\n  _target_: no_such_module.Thing\n  size: 4\n";
@@ -23,29 +26,9 @@ const PLAIN_YAML: &str = "name: not-a-hydra-config\nvalues:\n  - 1\n  - 2\n";
 const UNPARSEABLE_CONFIG: &str =
     "model:\n  _target_: pkg.Thing\n---\nother:\n  _target_: pkg.Other\n";
 
-struct CheckOutput {
-    code: i32,
-    stdout: String,
-    stderr: String,
-}
-
-/// Run `hydrust check` from inside `dir`, so that reported paths are relative
-/// to it in the same way they are relative to the repository root under CI.
+/// Run `hydrust check` from inside `dir`.
 fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
-    let output = Command::new(HYDRUST)
-        .arg("check")
-        .args(args)
-        // Quiet: the tracing output goes to stderr and would only add noise.
-        .args(["--verbosity", "error"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-
-    CheckOutput {
-        code: output.status.code().unwrap(),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
+    run(dir, &[&["check"], args].concat())
 }
 
 #[test]
@@ -69,8 +52,7 @@ fn test_missing_path_is_a_fatal_error() {
 
 #[test]
 fn test_directory_with_no_yaml_warns_and_succeeds() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("notes.txt"), "nothing to check").unwrap();
+    let dir = workspace_with(&[("notes.txt", "nothing to check")]);
 
     let result = check_in(dir.path(), &["."]);
 
@@ -84,8 +66,7 @@ fn test_directory_with_no_yaml_warns_and_succeeds() {
 
 #[test]
 fn test_diagnostics_exit_one() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("config.yaml", BROKEN_CONFIG)]);
 
     let result = check_in(dir.path(), &["config.yaml", "--output-format", "compact"]);
 
@@ -99,8 +80,7 @@ fn test_diagnostics_exit_one() {
 
 #[test]
 fn test_format_is_not_accepted() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("config.yaml", BROKEN_CONFIG)]);
 
     // `--output-format` is the only spelling. Nothing is published yet, so there
     // is no `--format` alias to keep compatible.
@@ -111,10 +91,10 @@ fn test_format_is_not_accepted() {
 
 #[test]
 fn test_directory_walk_finds_nested_configs() {
-    let dir = TempDir::new().unwrap();
-    fs::create_dir_all(dir.path().join("conf/model")).unwrap();
-    fs::write(dir.path().join("conf/top.yaml"), BROKEN_CONFIG).unwrap();
-    fs::write(dir.path().join("conf/model/deep.yml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[
+        ("conf/top.yaml", BROKEN_CONFIG),
+        ("conf/model/deep.yml", BROKEN_CONFIG),
+    ]);
 
     let result = check_in(dir.path(), &["conf", "--output-format", "compact"]);
 
@@ -125,8 +105,7 @@ fn test_directory_walk_finds_nested_configs() {
 
 #[test]
 fn test_directory_of_only_non_hydra_yaml_warns_and_succeeds() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("plain.yaml"), PLAIN_YAML).unwrap();
+    let dir = workspace_with(&[("plain.yaml", PLAIN_YAML)]);
 
     let result = check_in(dir.path(), &["."]);
 
@@ -140,9 +119,7 @@ fn test_directory_of_only_non_hydra_yaml_warns_and_succeeds() {
 
 #[test]
 fn test_directory_walk_skips_non_hydra_yaml() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("plain.yaml"), PLAIN_YAML).unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("plain.yaml", PLAIN_YAML), ("config.yaml", BROKEN_CONFIG)]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "compact"]);
 
@@ -160,12 +137,12 @@ fn test_directory_walk_skips_non_hydra_yaml() {
 
 #[test]
 fn test_directory_walk_honours_gitignore() {
-    let dir = TempDir::new().unwrap();
-    // Deliberately not a git checkout: `.gitignore` should apply either way.
-    fs::write(dir.path().join(".gitignore"), "vendor/\n").unwrap();
-    fs::create_dir_all(dir.path().join("vendor")).unwrap();
-    fs::write(dir.path().join("vendor/skipped.yaml"), BROKEN_CONFIG).unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[
+        // Deliberately not a git checkout: `.gitignore` should apply either way.
+        (".gitignore", "vendor/\n"),
+        ("vendor/skipped.yaml", BROKEN_CONFIG),
+        ("config.yaml", BROKEN_CONFIG),
+    ]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "compact"]);
 
@@ -183,9 +160,7 @@ fn test_directory_walk_honours_gitignore() {
 
 #[test]
 fn test_overlapping_paths_check_each_file_once() {
-    let dir = TempDir::new().unwrap();
-    fs::create_dir_all(dir.path().join("conf")).unwrap();
-    fs::write(dir.path().join("conf/config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("conf/config.yaml", BROKEN_CONFIG)]);
 
     let result = check_in(
         dir.path(),
@@ -218,9 +193,7 @@ fn test_overlapping_paths_check_each_file_once() {
 
 #[test]
 fn test_explicit_file_wins_when_the_directory_is_listed_first() {
-    let dir = TempDir::new().unwrap();
-    fs::create_dir_all(dir.path().join("conf")).unwrap();
-    fs::write(dir.path().join("conf/plain.yaml"), PLAIN_YAML).unwrap();
+    let dir = workspace_with(&[("conf/plain.yaml", PLAIN_YAML)]);
 
     let result = check_in(
         dir.path(),
@@ -242,9 +215,7 @@ fn test_explicit_file_wins_when_the_directory_is_listed_first() {
 
 #[test]
 fn test_github_format_emits_relative_annotations() {
-    let dir = TempDir::new().unwrap();
-    fs::create_dir_all(dir.path().join("conf")).unwrap();
-    fs::write(dir.path().join("conf/config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("conf/config.yaml", BROKEN_CONFIG)]);
 
     let result = check_in(dir.path(), &["conf", "--output-format", "github"]);
 
@@ -267,8 +238,7 @@ fn test_github_format_emits_relative_annotations() {
 
 #[test]
 fn test_explicit_non_hydra_file_is_checked_with_a_warning() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("plain.yaml"), PLAIN_YAML).unwrap();
+    let dir = workspace_with(&[("plain.yaml", PLAIN_YAML)]);
 
     let result = check_in(dir.path(), &["plain.yaml", "--output-format", "compact"]);
 
@@ -287,8 +257,7 @@ fn test_explicit_non_hydra_file_is_checked_with_a_warning() {
 
 #[test]
 fn test_unparseable_file_is_reported_as_a_github_annotation() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("bad.yaml"), UNPARSEABLE_CONFIG).unwrap();
+    let dir = workspace_with(&[("bad.yaml", UNPARSEABLE_CONFIG)]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "github"]);
 
@@ -307,10 +276,11 @@ fn test_unparseable_file_is_reported_as_a_github_annotation() {
 
 #[test]
 fn test_github_output_escapes_workflow_metacharacters() {
-    let dir = TempDir::new().unwrap();
-    // `%` starts an escape, so it has to be encoded for GitHub to resolve the
-    // annotation's file. Only `%` is portable in a file name across platforms.
-    fs::write(dir.path().join("a%b.yaml"), UNPARSEABLE_CONFIG).unwrap();
+    let dir = workspace_with(&[
+        // `%` starts an escape, so it has to be encoded for GitHub to resolve the
+        // annotation's file. Only `%` is portable in a file name across platforms.
+        ("a%b.yaml", UNPARSEABLE_CONFIG),
+    ]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "github"]);
 
@@ -328,8 +298,7 @@ fn test_github_output_escapes_workflow_metacharacters() {
 
 #[test]
 fn test_unparseable_file_is_reported_as_a_json_failure() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("bad.yaml"), UNPARSEABLE_CONFIG).unwrap();
+    let dir = workspace_with(&[("bad.yaml", UNPARSEABLE_CONFIG)]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "json"]);
 
@@ -350,9 +319,7 @@ fn test_unparseable_file_is_reported_as_a_json_failure() {
 
 #[test]
 fn test_json_summary_total_matches_the_diagnostics_reported() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("a.yaml"), BROKEN_CONFIG).unwrap();
-    fs::write(dir.path().join("bad.yaml"), UNPARSEABLE_CONFIG).unwrap();
+    let dir = workspace_with(&[("a.yaml", BROKEN_CONFIG), ("bad.yaml", UNPARSEABLE_CONFIG)]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "json"]);
     let parsed: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
@@ -377,8 +344,7 @@ fn test_json_summary_total_matches_the_diagnostics_reported() {
 
 #[test]
 fn test_unknown_disable_rule_is_a_usage_error() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("config.yaml", BROKEN_CONFIG)]);
 
     let result = check_in(dir.path(), &[".", "--disable-rule", "no-such-rule"]);
 
@@ -392,9 +358,7 @@ fn test_unknown_disable_rule_is_a_usage_error() {
 
 #[test]
 fn test_json_output_is_a_single_document_for_many_files() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("a.yaml"), BROKEN_CONFIG).unwrap();
-    fs::write(dir.path().join("b.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("a.yaml", BROKEN_CONFIG), ("b.yaml", BROKEN_CONFIG)]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "json"]);
 
@@ -408,8 +372,7 @@ fn test_json_output_is_a_single_document_for_many_files() {
 
 #[test]
 fn test_clean_run_exits_zero() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("config.yaml", BROKEN_CONFIG)]);
 
     // The only diagnostic these configs produce is the unresolved import, so
     // disabling it leaves a clean run.
@@ -434,17 +397,13 @@ fn test_clean_run_exits_zero() {
 
 #[test]
 fn test_missing_values_are_information_that_can_be_disabled() {
-    let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("my_module.py"),
-        "def f(a: int) -> None: ...\n",
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("config.yaml"),
-        "m:\n  _target_: ???\n  a: 1\nn:\n  _target_: my_module.f\n  a: ???\n",
-    )
-    .unwrap();
+    let dir = workspace_with(&[
+        ("my_module.py", "def f(a: int) -> None: ...\n"),
+        (
+            "config.yaml",
+            "m:\n  _target_: ???\n  a: 1\nn:\n  _target_: my_module.f\n  a: ???\n",
+        ),
+    ]);
 
     let result = check_in(dir.path(), &["config.yaml", "--output-format", "compact"]);
     assert_eq!(
@@ -483,19 +442,17 @@ fn test_missing_values_are_information_that_can_be_disabled() {
 /// One diagnostic from each of `missing-value` (warning), `unknown-argument`
 /// (error), `kwargs-argument` (hint) and `unresolved-import` (error).
 fn levels_workspace() -> TempDir {
-    let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("my_module.py"),
-        "def f(a: int) -> None: ...\ndef g(**kwargs) -> None: ...\n",
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("config.yaml"),
-        "m:\n  _target_: my_module.f\n  a: ???\n  b: 1\nk:\n  _target_: my_module.g\n  \
+    workspace_with(&[
+        (
+            "my_module.py",
+            "def f(a: int) -> None: ...\ndef g(**kwargs) -> None: ...\n",
+        ),
+        (
+            "config.yaml",
+            "m:\n  _target_: my_module.f\n  a: ???\n  b: 1\nk:\n  _target_: my_module.g\n  \
          extra: 1\nn:\n  _target_: no_such_module.Thing\n",
-    )
-    .unwrap();
-    dir
+        ),
+    ])
 }
 
 /// The `file:line:col: severity: [code]` prefix of each compact line.
@@ -701,11 +658,10 @@ const MODULE_SOURCE: &str =
 
 /// Lay out `sub/config.yaml` next to `sub/my_module.py`.
 fn module_workspace() -> TempDir {
-    let dir = TempDir::new().unwrap();
-    fs::create_dir_all(dir.path().join("sub")).unwrap();
-    fs::write(dir.path().join("sub/config.yaml"), MODULE_CONFIG).unwrap();
-    fs::write(dir.path().join("sub/my_module.py"), MODULE_SOURCE).unwrap();
-    dir
+    workspace_with(&[
+        ("sub/config.yaml", MODULE_CONFIG),
+        ("sub/my_module.py", MODULE_SOURCE),
+    ])
 }
 
 #[test]
@@ -772,9 +728,7 @@ fn test_several_arguments_resolve_against_the_current_directory() {
 #[test]
 #[cfg(unix)]
 fn test_symlinked_file_is_reported_under_the_path_given() {
-    let dir = TempDir::new().unwrap();
-    fs::create_dir_all(dir.path().join("real")).unwrap();
-    fs::write(dir.path().join("real/actual.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("real/actual.yaml", BROKEN_CONFIG)]);
     std::os::unix::fs::symlink(
         dir.path().join("real/actual.yaml"),
         dir.path().join("link.yaml"),
@@ -795,10 +749,8 @@ fn test_symlinked_file_is_reported_under_the_path_given() {
 fn test_parent_dir_after_symlinked_directory_names_the_file_read() {
     // `link/../x.yaml` reads `real/x.yaml`, since `link` points at `real/sub`;
     // dropping the `..` lexically would name the unrelated `./x.yaml` instead.
-    let dir = TempDir::new().unwrap();
+    let dir = workspace_with(&[("real/x.yaml", BROKEN_CONFIG), ("x.yaml", PLAIN_YAML)]);
     fs::create_dir_all(dir.path().join("real/sub")).unwrap();
-    fs::write(dir.path().join("real/x.yaml"), BROKEN_CONFIG).unwrap();
-    fs::write(dir.path().join("x.yaml"), PLAIN_YAML).unwrap();
     std::os::unix::fs::symlink(dir.path().join("real/sub"), dir.path().join("link")).unwrap();
 
     let result = check_in(dir.path(), &["link/../x.yaml", "--output-format", "github"]);
@@ -812,8 +764,7 @@ fn test_parent_dir_after_symlinked_directory_names_the_file_read() {
 
 #[test]
 fn test_empty_run_still_emits_a_json_document() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("notes.txt"), "nothing to check").unwrap();
+    let dir = workspace_with(&[("notes.txt", "nothing to check")]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "json"]);
 
@@ -867,17 +818,13 @@ fn test_trace_resolution_keeps_json_stdout_parseable() {
 
 #[test]
 fn test_trace_resolution_shows_variadic_prefixes() {
-    let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("config.yaml"),
-        "model:\n  _target_: my_module.build\n",
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("my_module.py"),
-        "def build(size: int = 4, *args, **kwargs):\n    pass\n",
-    )
-    .unwrap();
+    let dir = workspace_with(&[
+        ("config.yaml", "model:\n  _target_: my_module.build\n"),
+        (
+            "my_module.py",
+            "def build(size: int = 4, *args, **kwargs):\n    pass\n",
+        ),
+    ]);
 
     let result = check_in(
         dir.path(),
@@ -898,9 +845,10 @@ fn test_trace_resolution_shows_variadic_prefixes() {
 
 #[test]
 fn test_default_pretty_summary_counts_errors_and_failures() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("broken.yaml"), BROKEN_CONFIG).unwrap();
-    fs::write(dir.path().join("bad.yaml"), UNPARSEABLE_CONFIG).unwrap();
+    let dir = workspace_with(&[
+        ("broken.yaml", BROKEN_CONFIG),
+        ("bad.yaml", UNPARSEABLE_CONFIG),
+    ]);
 
     // No `--output-format`: this exercises the default `pretty` renderer.
     let result = check_in(dir.path(), &["."]);
@@ -925,11 +873,11 @@ fn test_non_utf8_hydra_file_found_by_the_walk_is_an_error() {
     // It carries a `_target_` and cannot be read, so it fails the run just as
     // it would if it had been named on the command line.
     let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("latin1.yaml"),
+    write(
+        dir.path(),
+        "latin1.yaml",
         b"model:\n  _target_: pkg.Thing\n  name: caf\xe9\n",
-    )
-    .unwrap();
+    );
 
     let result = check_in(dir.path(), &["."]);
 
@@ -943,9 +891,8 @@ fn test_non_utf8_hydra_file_found_by_the_walk_is_an_error() {
 
 #[test]
 fn test_non_utf8_non_hydra_file_found_by_the_walk_is_skipped() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("latin1.yaml"), b"name: caf\xe9\n").unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[("config.yaml", BROKEN_CONFIG)]);
+    write(dir.path(), "latin1.yaml", b"name: caf\xe9\n");
 
     let result = check_in(
         dir.path(),
@@ -969,7 +916,7 @@ fn test_non_utf8_non_hydra_file_found_by_the_walk_is_skipped() {
 #[test]
 fn test_non_utf8_file_named_explicitly_is_an_error() {
     let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("latin1.yaml"), b"name: caf\xe9\n").unwrap();
+    write(dir.path(), "latin1.yaml", b"name: caf\xe9\n");
 
     let result = check_in(dir.path(), &["latin1.yaml"]);
 
@@ -986,10 +933,10 @@ fn test_directory_walk_ignores_gitignore_above_the_walk_root() {
     // `parents(false)` and `git_global(false)`: nothing outside the directory
     // being walked decides what gets checked, so a local run and a CI run
     // agree even when the repository ignores the config directory.
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join(".gitignore"), "conf/\n").unwrap();
-    fs::create_dir_all(dir.path().join("conf")).unwrap();
-    fs::write(dir.path().join("conf/config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[
+        (".gitignore", "conf/\n"),
+        ("conf/config.yaml", BROKEN_CONFIG),
+    ]);
 
     let result = check_in(dir.path(), &["conf", "--output-format", "compact"]);
 
@@ -1005,10 +952,10 @@ fn test_directory_walk_ignores_gitignore_above_the_walk_root() {
 fn test_directory_walk_ignores_git_info_exclude() {
     // `.git/info/exclude` belongs to one clone and is never committed, so a
     // fresh CI checkout would not have it: it must not decide what is checked.
-    let dir = TempDir::new().unwrap();
-    fs::create_dir_all(dir.path().join(".git/info")).unwrap();
-    fs::write(dir.path().join(".git/info/exclude"), "config.yaml\n").unwrap();
-    fs::write(dir.path().join("config.yaml"), BROKEN_CONFIG).unwrap();
+    let dir = workspace_with(&[
+        (".git/info/exclude", "config.yaml\n"),
+        ("config.yaml", BROKEN_CONFIG),
+    ]);
 
     let result = check_in(dir.path(), &[".", "--output-format", "compact"]);
 
@@ -1022,8 +969,7 @@ fn test_directory_walk_ignores_git_info_exclude() {
 
 #[test]
 fn test_bad_workspace_is_fatal_even_with_no_yaml() {
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("notes.txt"), "nothing to check").unwrap();
+    let dir = workspace_with(&[("notes.txt", "nothing to check")]);
 
     let result = check_in(dir.path(), &[".", "--workspace", "does-not-exist"]);
 
@@ -1035,20 +981,7 @@ fn test_relative_python_resolves_against_the_current_directory() {
     // A single file makes its own directory the workspace root, but a relative
     // `--python` is still the user's path from where the command was run.
     let dir = TempDir::new().unwrap();
-    let home = dir.path().join("base/bin");
-    fs::create_dir_all(&home).unwrap();
-    let site_packages = if cfg!(windows) {
-        dir.path().join(r"venv\Lib\site-packages")
-    } else {
-        dir.path().join("venv/lib/python3.12/site-packages")
-    };
-    fs::create_dir_all(&site_packages).unwrap();
-    fs::write(
-        dir.path().join("venv/pyvenv.cfg"),
-        format!("home = {}\nversion = 3.12.0\n", home.display()),
-    )
-    .unwrap();
-    fs::write(site_packages.join("ext_module.py"), MODULE_SOURCE).unwrap();
+    write_venv(dir.path(), "venv", &[("ext_module.py", MODULE_SOURCE)]);
     fs::create_dir_all(dir.path().join("conf")).unwrap();
     fs::write(
         dir.path().join("conf/config.yaml"),
