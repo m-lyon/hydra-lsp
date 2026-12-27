@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- A `_target_` now resolves when its module imports it in `if TYPE_CHECKING:` and defines it in the `else` branch, or replaces itself through `sys.modules[__name__]`. For example, `transformers.Trainer` was reported as not found.
+- A `_target_` now resolves when its module imports it in `if TYPE_CHECKING:` and defines it in the `else` branch, or replaces itself through `sys.modules[__name__]`.
 
 ## [0.9.0]
 
