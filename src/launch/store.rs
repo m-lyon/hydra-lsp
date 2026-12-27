@@ -200,6 +200,16 @@ impl ConfigStore {
             })
     }
 
+    /// A call of the workspace that stores a config in `group` or below it.
+    pub(crate) fn call_below(&self, group: &str) -> Option<&StoreCall> {
+        let prefix = format!("{group}/");
+        let mut stored = self.configs.iter();
+        stored
+            .find(|(path, _)| path.starts_with(&prefix))
+            .and_then(|(_, candidates)| Some(&candidates.first()?.config.call))
+            .or_else(|| self.workspace.as_ref()?.call_below(group))
+    }
+
     pub(crate) fn can_have_group(&self, group: &str) -> bool {
         let prefix = format!("{group}/");
         !group.is_empty() && self.configs.keys().any(|path| path.starts_with(&prefix))

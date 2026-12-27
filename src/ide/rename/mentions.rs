@@ -209,10 +209,13 @@ impl<'a> Mentions<'a> {
         }
         let store = scope.search_path.store();
         let stored_call = |path: &str| {
+            if extension.is_none() {
+                return store.call_below(path).map(StoreCall::to_string);
+            }
             let configs = store.find(path)?.into_configs();
             configs.first().map(|config| config.call.to_string())
         };
-        let is_stored = extension.is_some() && stored_call(path).is_some();
+        let is_stored = stored_call(path).is_some();
         let mut found = Vec::new();
         for directory in scope.search_path.directories().iter().flatten() {
             let relative = match &extension {
@@ -245,7 +248,6 @@ impl<'a> Mentions<'a> {
             }
         }
         if let Some(new_name) = self.new_name
-            && extension.is_some()
             && (is_stored || !found.is_empty())
         {
             let new = normalize_config_path(&format!("{}/{new_name}", parent_group(path)));

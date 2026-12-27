@@ -72,11 +72,16 @@ pub(crate) struct ClientEdits {
 }
 
 impl ClientEdits {
-    /// Whether the client can ask the user to confirm the change of `place`.
-    fn can_confirm(self, place: &Place) -> bool {
-        self.annotations
-            && self.document_changes
-            && (self.rename_files || matches!(place, Place::Text(..)))
+    /// Whether the client can ask the user to confirm the change of `place` to `new_name`.
+    fn can_confirm(self, place: &Place, new_name: &str) -> bool {
+        let is_possible = match place {
+            // The place can be an attribute or an argument.
+            Place::Text(path, _) => {
+                !matches!(path.extension(), Some("py" | "pyi")) || is_identifier(new_name)
+            }
+            Place::File(_) | Place::Directory(_) => self.rename_files,
+        };
+        self.annotations && self.document_changes && is_possible
     }
 }
 
@@ -217,7 +222,7 @@ pub(crate) fn rename_at(
     }
     let unconfirmed = found.uncertain.iter();
     let mut unconfirmed = unconfirmed
-        .filter(|place| !client.can_confirm(place))
+        .filter(|place| !client.can_confirm(place, new_name))
         .peekable();
     if unconfirmed.peek().is_some() {
         let places = unconfirmed.map(|place| {
@@ -566,7 +571,7 @@ fn workspace_edit(
     let mut texts: BTreeMap<&SystemPath, Vec<(Range, bool)>> = BTreeMap::new();
     let mut files = Vec::new();
     let uncertain = found.uncertain.iter();
-    let uncertain = uncertain.filter(|place| client.can_confirm(place));
+    let uncertain = uncertain.filter(|place| client.can_confirm(place, new_name));
     let has_uncertain = uncertain.clone().next().is_some();
     let certain = found.sites.iter().map(|place| (place, true));
     for (place, is_certain) in certain.chain(uncertain.map(|place| (place, false))) {

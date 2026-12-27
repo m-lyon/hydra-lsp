@@ -422,6 +422,80 @@ async fn an_option_cannot_get_the_name_of_another_config() {
 }
 
 #[tokio::test]
+async fn a_group_cannot_get_the_name_of_another_group() {
+    let code = "from hydra.core.config_store import ConfigStore\n\ncs = ConfigStore.instance()\ncs.store(group=\"db\", name=\"mysql\", node={\"port\": 1})\ncs.store(group=\"server\", name=\"mysql\", node={\"port\": 2})\ncs.store(group=GROUP, name=\"mysql\", node={})\n";
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let files = [
+        ("launch.py", format!("import app\n{launcher}")),
+        ("hydrust.toml", PROJECT.to_string()),
+        ("app.py", code.to_string()),
+        (
+            "conf/config.yaml",
+            "defaults:\n  - db: mysql\n  - disk: a\n".to_string(),
+        ),
+        ("conf/typo.yaml", "defaults:\n  - absent: a\n".to_string()),
+        ("conf/disk/a.yaml", "size: 1\n".to_string()),
+        ("conf/cache/a.yaml", "size: 1\n".to_string()),
+    ];
+    let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+    let mut ctx = workspace(&files, true).await;
+    let stored = "The call at app.py:5 already stores `server`";
+    for (path, cursor, new_name, message) in [
+        ("conf/config.yaml", "d|b: mysql", "server", stored),
+        ("conf/config.yaml", "di|sk", "server", stored),
+        (
+            "conf/config.yaml",
+            "d|b: mysql",
+            "cache",
+            "`conf/cache` already exists",
+        ),
+    ] {
+        check_error(&mut ctx, path, cursor, new_name, message).await;
+    }
+    check(
+        &mut ctx,
+        &[
+            (
+                ("conf/config.yaml", "d|b: mysql", "database"),
+                &[
+                    "app.py:4: cs.store(group=\"database\", name=\"mysql\", node={\"port\": 1})",
+                    "conf/config.yaml:2: - database: mysql",
+                ],
+            ),
+            (
+                ("conf/typo.yaml", "ab|sent", "server"),
+                &["conf/typo.yaml:2: - server: a"],
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_key_with_no_valid_python_name_stays_in_the_code() {
+    let files = [
+        ("my_app.py", "def run(cfg):\n    print(cfg.db.port)\n"),
+        (
+            "a.yaml",
+            "defaults:\n  - _self_\ndb:\n  port: 1\nurl: ${db.port}\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let message = "hydrust did not change `port` at my_app.py:2, because it does not know what it names there.";
+    for new_name in ["my-port", "lambda"] {
+        let found = rename(&mut ctx, "a.yaml", "|port: 1", new_name).await;
+        let expected = [
+            format!("a.yaml:4: {new_name}: 1"),
+            format!("a.yaml:5: url: ${{db.{new_name}}}"),
+        ];
+        assert_eq!(found.unwrap(), expected);
+        assert_eq!(shown(&mut ctx).await, [message]);
+    }
+    let found = rename(&mut ctx, "a.yaml", "|port: 1", "number").await;
+    assert_eq!(found.unwrap()[2], "my_app.py:2: print(cfg.db.number) (?)");
+}
+
+#[tokio::test]
 async fn a_name_of_an_installed_package_stays() {
     let mut ctx = with_files(&[
         (
