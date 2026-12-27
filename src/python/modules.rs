@@ -32,6 +32,18 @@ pub(super) fn resolve_module_by_name<'db>(
     resolved_module_file(db, ModuleRef::new(db, module.to_string()), environment)
 }
 
+/// Whether `module` can be imported: a file, or a directory with no `__init__.py`.
+pub(super) fn module_exists(
+    db: &dyn ty_module_resolver::Db,
+    module: &str,
+    environment: ResolverEnvironment<'_>,
+) -> bool {
+    resolve_module_by_name(db, module, environment).is_some()
+        || ModuleName::new(module)
+            .and_then(|name| resolve_module_confident(db, environment, &name))
+            .is_some_and(|found| found.file(db).is_none())
+}
+
 /// A module that an import can find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImportedModule {

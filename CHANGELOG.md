@@ -4,6 +4,7 @@
 
 - A `_target_` now resolves when its module imports it in `if TYPE_CHECKING:` and defines it in the `else` branch, or replaces itself through `sys.modules[__name__]`. For example, `transformers.Trainer` was reported as not found.
 - A target with overloads and no implementation, such as `sqlite3.connect` and other targets in stubs, now gets the argument diagnostics. A problem is reported if no overload accepts the arguments.
+- An unresolved `_target_` is now underlined only at the part that fails, and the message names that part. For `mylib.make_model.build`, where `make_model` is a function, the rule is now `unresolved-reference` and not `unresolved-import`. The same applies to a missing method of a class, so change an `ignore[unresolved-import]` comment on such a target.
 
 ## [0.9.0]
 

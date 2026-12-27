@@ -3,14 +3,14 @@ source: tests/diagnostics.rs
 expression: summary
 ---
 - code: unresolved-import
-  end_char: 28
+  end_char: 18
   line: 3
-  message: "Could not resolve module: 'made.up'"
+  message: "Could not resolve module: 'made'"
   severity: Error
   start_char: 14
 - code: unresolved-import
-  end_char: 27
+  end_char: 20
   line: 11
-  message: "Could not resolve module: 'made.up'"
+  message: "Could not resolve module: 'made'"
   severity: Error
   start_char: 16
