@@ -42,7 +42,7 @@ Total OS threads at rest: 1 runtime + up to 5 rayon + however many tokio's block
 
 `numThreads` is that whole count, runtime thread included, so the pools get `numThreads - 1`. See *`numThreads` counts the runtime thread* below.
 
-Two kinds of short-lived threads are not in this count, because they mostly wait for the file system: `hydra-search`, which runs the Python search after `initialized`, and up to 16 threads that read the files of an installed package (`read_ahead` in `src/context/installed.rs`).
+Two kinds of short-lived threads are not in this count, because they mostly wait for the file system: `hydra-search`, which runs the Python search after `initialized`, and up to 16 threads that read the files of an installed package (`read_ahead` in `src/launch_code/installed.rs`).
 
 ## Why there is only one runtime thread
 
@@ -81,7 +81,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `goto_definition` | `composed_lookup` → snapshot → **latency pool** |
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
-| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
+| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/launch_code/search.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
 | `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the search of the workspace files. If that still runs, salsa blocks the job until it ends. See *Diagnostics do not wait for the installed packages* below |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
@@ -230,7 +230,7 @@ Hover, signature help, go to definition, completion and semantic tokens also dec
 
 An open document wins over its file on disk, so a diagnostics job must find the inputs of the other open documents. It must not wait for a lock that an edit can hold during its salsa write: that write waits for every snapshot to drop, and the job holds one, so the job and the edit would wait for each other.
 
-So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `open_set` in `src/backend/session.rs` reads it in the job. It builds an `OpenSet` (`src/compose/source.rs`), which lists the open documents and is used to find contexts. A composition does not use this map: it reads open documents through the salsa input `EditorDocuments`. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document releases the lock before the salsa write. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
+So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `open_set` in `src/backend/session.rs` reads it in the job. It builds an `OpenSet` (`src/config/source.rs`), which lists the open documents and is used to find contexts. A composition does not use this map: it reads open documents through the salsa input `EditorDocuments`. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document releases the lock before the salsa write. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
 
 The lookup and the insert in `get_or_create_document` are separate steps. They are safe because the function runs only on the runtime thread and has no `.await`. With a multi-threaded runtime, two calls for one URI could create two inputs.
 
