@@ -6,7 +6,7 @@ use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticRelatedInformation, Location, Range, Url};
 
 use super::launch::{LaunchCheck, check_launch, label_disagreements};
-use super::launch_diagnostic::{Place, rule_of};
+use super::launch_diagnostic::Place;
 use crate::compose::compose;
 use crate::config::same_path;
 use crate::context::FileContexts;
@@ -14,7 +14,7 @@ use crate::ide::launches::{OpenLaunches, shown_path};
 use crate::python::environment::PythonConfig;
 use crate::rules::RuleSeverities;
 use crate::yaml::InstantiateDefaults;
-use crate::yaml::document::{Document, parsed_yaml};
+use crate::yaml::document::Document;
 
 /// What the known launches that load a document give it.
 #[derive(Debug, Default)]
@@ -33,6 +33,23 @@ pub struct DocumentLaunches {
     /// Whether the search of the installed packages can find a launch that loads the document, or
     /// a config that replaces its values.
     pub can_change: bool,
+}
+
+impl DocumentLaunches {
+    /// Add what the launch of `check`, which loads the config file `path`, says about the file.
+    /// This does not place its diagnostics.
+    pub fn add_launch(&mut self, check: &LaunchCheck, path: &SystemPath) {
+        self.loaded = true;
+        self.is_composed |= check.composition.is_composed();
+        self.rejected |= check.is_rejected();
+        self.composed.extend(check.composed_targets(path));
+    }
+
+    /// Whether a launch loads the document with `contexts`, or a declaration makes it runnable.
+    pub fn reach(&self, contexts: Option<&FileContexts>) -> bool {
+        self.loaded
+            || contexts.is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call)
+    }
 }
 
 /// How the editor shows the diagnostics of launches in a document.
@@ -81,27 +98,19 @@ impl EditorLaunches<'_> {
                 )
             })
             .unzip();
-        found.loaded = own.is_some() || !checks.is_empty();
-        found.is_composed = checks.iter().any(|check| check.composition.is_composed());
-        found.rejected = checks
-            .iter()
-            .any(|check| !check.composition.errors.is_empty());
+        found.loaded = own.is_some();
         label_disagreements(&mut checks);
-
-        let header = parsed_yaml(db, doc)
-            .result()
-            .map(|parsed| parsed.file_suppressions.clone())
-            .unwrap_or_default();
         for (check, declared_at) in checks.iter().zip(declared) {
-            found.composed.extend(check.composed_targets(path));
+            found.add_launch(check, path);
             for launch_diagnostic in &check.diagnostics {
                 let mut diagnostic = launch_diagnostic.diagnostic.clone();
                 match &launch_diagnostic.place {
                     Place::Launch if own.is_some() => {
-                        if rule_of(&diagnostic).is_some_and(|rule| header.contains(&rule)) {
+                        let Some(declared) = launch_diagnostic.declared(db, doc, declared_at)
+                        else {
                             continue;
-                        }
-                        diagnostic.range = declared_at;
+                        };
+                        diagnostic = declared;
                     }
                     Place::File { path: file, .. } if same_path(file, path) => {}
                     Place::File { path: file, range } if own.is_some() => {

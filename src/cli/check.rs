@@ -9,7 +9,7 @@ use anyhow::Context;
 use colored::Colorize;
 use ruff_db::files::{File, FilePath};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 use tracing::{debug, error, info, warn};
 
 use hydrust::{
@@ -446,16 +446,11 @@ fn launch_diagnostics(
     for (check, declarations) in checks.iter().zip(declared) {
         for config in &check.composition.configs {
             let launches = by_path.entry(config.path.as_str().to_string()).or_default();
-            launches.loaded = true;
-            launches.is_composed |= check.composition.is_composed();
-            launches.rejected |= !check.composition.errors.is_empty();
-            launches
-                .composed
-                .extend(check.composed_targets(&config.path));
+            launches.add_launch(check, &config.path);
         }
         for (_, path, _) in &declarations {
             let launches = by_path.entry(path.as_str().to_string()).or_default();
-            launches.rejected |= !check.composition.errors.is_empty();
+            launches.rejected |= check.is_rejected();
         }
         for found in &check.diagnostics {
             if let Place::File { path, .. } = &found.place {
@@ -464,20 +459,16 @@ fn launch_diagnostics(
                 continue;
             }
             for (doc, path, declared_at) in &declarations {
-                let header = doc
-                    .and_then(|doc| {
-                        let parsed = parsed_yaml(db, doc);
-                        let parsed = parsed.result().ok()?;
-                        Some(parsed.file_suppressions.clone())
-                    })
-                    .unwrap_or_default();
-                if header.iter().any(|rule| {
-                    found.diagnostic.code == Some(NumberOrString::String(rule.as_code().into()))
-                }) {
+                let diagnostic = match doc {
+                    Some(doc) => found.declared(db, *doc, *declared_at),
+                    None => Some(Diagnostic {
+                        range: *declared_at,
+                        ..found.diagnostic.clone()
+                    }),
+                };
+                let Some(diagnostic) = diagnostic else {
                     continue;
-                }
-                let mut diagnostic = found.diagnostic.clone();
-                diagnostic.range = *declared_at;
+                };
                 let launches = by_path.entry(path.as_str().to_string()).or_default();
                 launches.diagnostics.push(diagnostic);
             }
@@ -503,11 +494,7 @@ fn check_file(
         is_hydra,
     } = file;
     let doc = *doc;
-    let reached = launches.loaded
-        || contexts
-            .as_ref()
-            .is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call);
-    if !is_hydra && !reached {
+    if !is_hydra && !launches.reach(contexts.as_ref()) {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);
             return CheckOutcome::NotHydra;

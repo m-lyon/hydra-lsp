@@ -47,6 +47,11 @@ impl LaunchCheck {
             .collect()
     }
 
+    /// Whether Hydra rejects the launch.
+    pub fn is_rejected(&self) -> bool {
+        !self.composition.errors.is_empty()
+    }
+
     /// The range of the defaults-list entry in the file `holder` that makes the launch load
     /// the file `path`.
     pub fn entry_loading(&self, holder: &SystemPath, path: &SystemPath) -> Option<Range> {

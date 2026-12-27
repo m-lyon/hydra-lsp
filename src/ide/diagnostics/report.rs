@@ -32,11 +32,7 @@ pub(crate) fn document_diagnostics(
         related_information,
     };
     let launches = editor.document_launches(db, python_config, doc, contexts.as_ref());
-    let reached = launches.loaded
-        || contexts
-            .as_ref()
-            .is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call);
-    if !reached && !is_hydra_file(db, doc) {
+    if !launches.reach(contexts.as_ref()) && !is_hydra_file(db, doc) {
         return Vec::new();
     }
     let document = contexts
