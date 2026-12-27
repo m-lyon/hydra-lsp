@@ -16,5 +16,5 @@ factory:
     x: 1
 point:
   _target_: models.Point
-  _args_: [1, "a"]  # hydrust: ignore[invalid-argument-type]
+  _args_: ["a"]  # hydrust: ignore[invalid-argument-type]
   y: ${train.lr}

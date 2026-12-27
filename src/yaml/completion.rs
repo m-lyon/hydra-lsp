@@ -182,9 +182,7 @@ impl DefaultsLines {
             if value_after_key(line, DEFAULTS_KEY).is_some() {
                 return Some(Self { option_of });
             }
-            let Some(item) = written.strip_prefix('-') else {
-                return None;
-            };
+            let item = written.strip_prefix('-')?;
             if indent_of(line) < indent {
                 if option_of.is_some() {
                     return None;

@@ -175,7 +175,7 @@ The handlers used to parse and find the object under `db.lock()` on the runtime 
 
 An edit of the document that cancels the job gives `ContentModified`, so the client asks again, as semantic tokens does.
 
-Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it will resolve Python once it completes targets and parameters. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
+Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it resolves Python to complete targets and arguments. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
 
 ### `semantic_tokens_full` uses snapshot + pool
 
@@ -224,7 +224,7 @@ When the project file or a config file changes on disk, the runtime thread only 
 
 The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context. It reads an open document through a salsa input, one path at a time; the runtime thread sets that input when it first creates a document. So an edit, or the opening or closing of a file that the launch does not read, leaves the cached result in place. Nothing of it runs on the runtime thread.
 
-Hover, signature help, go to definition, completion and semantic tokens also decide in their job, because a fragment often has none of these marks. Completion looks for a launch only when the cursor is in a `${...}`.
+Hover, signature help, go to definition, completion and semantic tokens also decide in their job, because a fragment often has none of these marks. Completion does this on a copy of the document in which the half-written key or value is replaced, so that the document parses.
 
 ### Diagnostics jobs read open documents without a lock
 

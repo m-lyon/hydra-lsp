@@ -6,6 +6,8 @@
 - A target with overloads and no implementation, such as targets in stubs, now gets the argument diagnostics. A problem is reported if no overload accepts the arguments.
 - An unresolved `_target_` is now underlined only at the part that fails, and the message names that part.
 - Hover on an argument of a `_target_`, or on an item of `_args_`, shows the parameter with its type, default, and description from a Google-style docstring. In a runtime context, this also works if the `_target_` is in another config, and the hover links to it.
+- A dataclass `_target_` now takes its fields as arguments, in hover, signature help and diagnostics. For example, an unknown or missing argument of a dataclass is now an error.
+- Completion now suggests `_target_` paths, argument names, argument values from `bool`, `Literal` and `None` annotations, and the groups and options of a defaults list, including those in `ConfigStore`.
 
 ## [0.9.0]
 
