@@ -293,6 +293,19 @@ async fn the_flags_in_a_flow_mapping_have_their_own_values() {
     assert_eq!(labels(text).await, ["none", "partial", "all", "object"]);
     let text = "m: {_target_: lib.Model, _convert_: all, _partial_: |true}";
     assert_eq!(labels(text).await, ["true", "false"]);
+    let text = "m: {_target_: lib.Model, width: ${x}, _partial_: |}";
+    assert_eq!(labels(text).await, ["true", "false"]);
+}
+
+#[tokio::test]
+async fn an_accepted_value_keeps_the_comma_in_a_flow_mapping_with_several_lines() {
+    for (entry, label, expected) in [
+        ("_partial_: |true,", "false", "  _partial_: false,"),
+        ("activation: re|lu,", "relu", "  activation: relu,"),
+    ] {
+        let text = format!("m: {{\n  _target_: lib.Model,\n  {entry}\n  width: 1}}\n");
+        assert_eq!(accepted(&text, label).await, expected, "{entry}");
+    }
 }
 
 const PRIMARY: &str = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - model: small\n  - _self_\nmodel:\n  _target_: lib.Model\n  depth: 1\n";
