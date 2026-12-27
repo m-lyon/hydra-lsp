@@ -5,7 +5,7 @@ use ruff_db::files::File;
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{self as ast, Expr, Stmt, visitor::Visitor};
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextRange};
 use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
 use std::path::{Component, Path};
@@ -173,16 +173,14 @@ impl<'db> ImportResolver<'db> {
         // alias, such as `if TC:`, so filter those here as well.
         // `test_aliased_type_checking_import_is_not_a_runtime_import` fails
         // without this.
-        let guards = type_checking_blocks(definitions.parsed().suite());
+        let type_only = type_checking_bodies(definitions.parsed().suite());
         imports
             .into_iter()
             .filter(|import| {
                 let range = match import {
                     Import::From(_, alias) | Import::Module(alias) => alias.range(),
                 };
-                !guards
-                    .iter()
-                    .any(|guard| guard.range().contains_range(range))
+                !is_within(&type_only, range)
             })
             .map(|import| match import {
                 Import::From(import_from, alias) => ImportInfo::from_alias(import_from, alias),
@@ -207,15 +205,32 @@ impl<'db> ImportResolver<'db> {
         })
     }
 
-    /// Find an import for `symbol_name` declared inside a module-level
-    /// `if TYPE_CHECKING:` (or `if typing.TYPE_CHECKING:`) block.
+    /// Find an import for `symbol_name` that only type checkers see.
     fn find_type_checking_import_for_symbol(
         definitions: &FileDefinitions<'_>,
         symbol_name: &str,
     ) -> Option<ImportInfo> {
-        type_checking_blocks(definitions.parsed().suite())
+        type_checking_bodies(definitions.parsed().suite())
             .into_iter()
-            .find_map(|if_stmt| find_import(&if_stmt.body, symbol_name))
+            .find_map(|body| find_import(body, symbol_name))
+    }
+
+    /// Whether the file of `definitions` can have `symbol_name` at runtime although ty sees only
+    /// a `TYPE_CHECKING` import of it.
+    fn provides_type_checking_import(definitions: &FileDefinitions<'_>, symbol_name: &str) -> bool {
+        let suite = definitions.parsed().suite();
+        // A lazy export: `__all__` must list the name, because other names can be type-only.
+        let is_lazy_export = Self::has_module_level_getattr(definitions)
+            && dunder_all(suite).is_some_and(|names| names.contains(symbol_name));
+        is_lazy_export || {
+            let mut bindings = RuntimeBindings {
+                symbol_name,
+                type_only: type_checking_bodies(suite),
+                found: false,
+            };
+            bindings.visit_body(suite);
+            bindings.found
+        }
     }
 
     /// The star imports through which the file of `definitions` may bind
@@ -305,16 +320,10 @@ impl<'db> ImportResolver<'db> {
             }
         }
 
-        // Lazy-export fallback: a package can expose a name through a statically
-        // declared `if TYPE_CHECKING:` import backed by a module-level `__getattr__`.
-        // Require the name to also be listed in `__all__` before following that import,
-        // so a type-only import that the module does not actually re-export at runtime
-        // still reports unresolved instead of silently matching.
-        if Self::has_module_level_getattr(&definitions)
-            && let Some(dunder_all) = dunder_all(definitions.parsed().suite())
-            && dunder_all.contains(symbol_name)
-            && let Some(import_info) =
-                Self::find_type_checking_import_for_symbol(&definitions, symbol_name)
+        // A type-only import that the module does not have at runtime stays unresolved.
+        if let Some(import_info) =
+            Self::find_type_checking_import_for_symbol(&definitions, symbol_name)
+            && Self::provides_type_checking_import(&definitions, symbol_name)
             && let Some(result) = self.follow_import(walk, starting_file, &import_info)
         {
             return Some(result);
@@ -368,29 +377,108 @@ impl<'db> ImportResolver<'db> {
     }
 }
 
-/// The module-level `if TYPE_CHECKING:` (or `if typing.TYPE_CHECKING:`)
-/// statements in `suite`.
-fn type_checking_blocks(suite: &[Stmt]) -> Vec<&ast::StmtIf> {
+/// The module-level statement lists in `suite` that only type checkers read: the body of
+/// `if TYPE_CHECKING:`, and the `else` of `if not TYPE_CHECKING:`.
+fn type_checking_bodies(suite: &[Stmt]) -> Vec<&[Stmt]> {
     let aliases = OnceCell::new();
     let aliases = || aliases.get_or_init(|| collect_typing_aliases(suite));
+    let is_guard = |test: &Expr| match test {
+        Expr::Name(name) => {
+            name.id.as_str() == "TYPE_CHECKING"
+                || aliases().type_checking.contains(name.id.as_str())
+        }
+        Expr::Attribute(attr) => {
+            attr.attr.as_str() == "TYPE_CHECKING"
+                && matches!(
+                    attr.value.as_ref(),
+                    Expr::Name(base) if aliases().modules.contains(base.id.as_str())
+                )
+        }
+        _ => false,
+    };
     suite
         .iter()
         .filter_map(Stmt::as_if_stmt)
-        .filter(|if_stmt| match if_stmt.test.as_ref() {
-            Expr::Name(name) => {
-                name.id.as_str() == "TYPE_CHECKING"
-                    || aliases().type_checking.contains(name.id.as_str())
+        .filter_map(|if_stmt| match if_stmt.test.as_ref() {
+            Expr::UnaryOp(not) if not.op == ast::UnaryOp::Not && is_guard(&not.operand) => {
+                match if_stmt.elif_else_clauses.as_slice() {
+                    [clause] if clause.test.is_none() => Some(clause.body.as_slice()),
+                    _ => None,
+                }
             }
-            Expr::Attribute(attr) => {
-                attr.attr.as_str() == "TYPE_CHECKING"
-                    && matches!(
-                        attr.value.as_ref(),
-                        Expr::Name(base) if aliases().modules.contains(base.id.as_str())
-                    )
-            }
-            _ => false,
+            test => is_guard(test).then_some(if_stmt.body.as_slice()),
         })
         .collect()
+}
+
+/// Whether `range` is in one of `bodies`.
+fn is_within(bodies: &[&[Stmt]], range: TextRange) -> bool {
+    bodies.iter().any(|body| {
+        body.iter()
+            .any(|statement| statement.range().contains_range(range))
+    })
+}
+
+/// Finds a statement that gives a module `symbol_name` at runtime, outside the statement lists
+/// `type_only`: one that binds the name, or `sys.modules[__name__] = ...`, with which a package
+/// such as `transformers` loads all its names lazily.
+struct RuntimeBindings<'a> {
+    symbol_name: &'a str,
+    type_only: Vec<&'a [Stmt]>,
+    found: bool,
+}
+
+impl<'a> Visitor<'a> for RuntimeBindings<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if self.found || is_within(&self.type_only, stmt.range()) {
+            return;
+        }
+        match stmt {
+            Stmt::FunctionDef(function) => self.found = function.name.as_str() == self.symbol_name,
+            Stmt::ClassDef(class) => self.found = class.name.as_str() == self.symbol_name,
+            Stmt::Import(import) => {
+                self.found = import
+                    .names
+                    .iter()
+                    .any(|alias| local_name(alias) == self.symbol_name);
+            }
+            Stmt::ImportFrom(import) => {
+                self.found = import
+                    .names
+                    .iter()
+                    .any(|alias| local_name(alias) == self.symbol_name);
+            }
+            // `name: Type` with no value binds nothing.
+            Stmt::AnnAssign(assign) if assign.value.is_none() => {}
+            _ => ast::visitor::walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Name(name) if name.ctx.is_store() => {
+                self.found |= name.id.as_str() == self.symbol_name;
+            }
+            Expr::Subscript(subscript) if subscript.ctx.is_store() => {
+                self.found |= is_module_replacement(subscript);
+            }
+            // The names in these are local to them.
+            Expr::Lambda(_)
+            | Expr::ListComp(_)
+            | Expr::SetComp(_)
+            | Expr::DictComp(_)
+            | Expr::Generator(_) => {}
+            _ => ast::visitor::walk_expr(self, expr),
+        }
+    }
+}
+
+/// Whether `target` is `sys.modules[__name__]`.
+fn is_module_replacement(target: &ast::ExprSubscript) -> bool {
+    matches!(target.slice.as_ref(), Expr::Name(name) if name.id.as_str() == "__name__")
+        && matches!(target.value.as_ref(), Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "modules"
+                && matches!(attribute.value.as_ref(), Expr::Name(module) if module.id.as_str() == "sys"))
 }
 
 /// The names a module lists in `__all__`, if it assigns one.
@@ -978,6 +1066,59 @@ mod tests {
 
         assert!(file_path.ends_with("_implementation.py"));
         assert_eq!(symbol_name, "ExportedClass");
+    }
+
+    /// The type of the `TYPE_CHECKING` import describes the runtime value.
+    #[test]
+    fn test_type_checking_import_with_a_runtime_fallback_resolves() {
+        let guarded = |runtime: &str| {
+            format!(
+                "if TYPE_CHECKING:\n    from ._implementation import ExportedClass\n\
+                 else:\n    {runtime}\n"
+            )
+        };
+        for body in [
+            guarded("class ExportedClass: ..."),
+            guarded("def ExportedClass(): ..."),
+            guarded("ExportedClass = object"),
+            guarded("from ._missing import ExportedClass"),
+            guarded("import sys\n    sys.modules[__name__] = make_lazy_module()"),
+            "if not TYPE_CHECKING:\n    class ExportedClass: ...\n\
+             else:\n    from ._implementation import ExportedClass\n"
+                .to_string(),
+            "if TYPE_CHECKING:\n    from ._implementation import ExportedClass\n\
+             if not TYPE_CHECKING:\n    class ExportedClass: ...\n"
+                .to_string(),
+        ] {
+            let init = format!("from typing import TYPE_CHECKING\n\n{body}");
+            let (_temp, root) = lazy_export_fixture(&init, "ExportedClass");
+            let (file_path, _) = resolve_lazy_export(&root, "ExportedClass")
+                .unwrap_or_else(|| panic!("should resolve with {body}"));
+            assert!(file_path.ends_with("_implementation.py"), "with {body}");
+        }
+    }
+
+    #[test]
+    fn test_type_checking_import_without_a_runtime_binding_remains_unresolved() {
+        for runtime in [
+            "Other = object",
+            "ExportedClass: type",
+            "def helper():\n        ExportedClass = object",
+            "names = [ExportedClass for ExportedClass in ()]",
+            "print(ExportedClass)",
+        ] {
+            let init = format!(
+                "from typing import TYPE_CHECKING\n\n\
+                 if TYPE_CHECKING:\n    from ._implementation import ExportedClass\n\
+                 else:\n    {runtime}\n"
+            );
+            let (_temp, root) = lazy_export_fixture(&init, "ExportedClass");
+            assert_eq!(
+                resolve_lazy_export(&root, "ExportedClass"),
+                None,
+                "{runtime}"
+            );
+        }
     }
 
     /// An import that cannot be followed gives way to a later one.
