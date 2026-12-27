@@ -16,11 +16,12 @@ use super::unknown::{Unknown, UnknownKind};
 use super::view::ConfigView;
 use crate::config::{
     ComposedEntry, ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen,
-    HYDRA_KEY, OpenDocuments, Source, is_group_key, path_key, same_path, select_mut,
+    HYDRA_KEY, OpenDocuments, Override, Source, is_group_key, path_key, same_path, select_mut,
     sweep_function,
 };
+use crate::launch_code::ConfigStore;
 use crate::python::environment::PythonConfig;
-use crate::yaml::document::Document;
+use crate::yaml::document::{Document, ParsedYaml};
 use crate::yaml::{ConfigNode, DEFAULTS_KEY, HYDRA_KEYWORDS, TARGET_KEY};
 
 /// Why a launch is not composed.
@@ -340,18 +341,7 @@ fn compose_on(
     open: &dyn OpenDocuments,
     context: &Context,
 ) -> Composition {
-    let sweep = context
-        .overrides
-        .iter()
-        .enumerate()
-        .find_map(|(index, item)| {
-            let function = sweep_function(item.value.as_deref()?)?;
-            Some(NotComposed::SweepFunction {
-                index,
-                function: function.to_string(),
-            })
-        });
-    if let Some(sweep) = sweep {
+    if let Some(sweep) = swept(&context.overrides) {
         return Composition::not_composed(sweep);
     }
     let Some(primary) = &context.primary_config else {
@@ -374,58 +364,10 @@ fn compose_on(
     let mut loaded_targets = Vec::new();
     let mut python_files = Vec::new();
     for id in &order.order {
-        let config = &order.configs[id.index()];
         let parsed = &order.parsed[id.index()];
-        let tree = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref());
-        let start = match (&config.stored, config.document) {
-            (Some(stored), ConfigDocument::Python(file)) => Source::Python {
-                file,
-                range: stored.definition().range,
-            },
-            _ => Source::File {
-                config: *id,
-                range: Range::default(),
-            },
-        };
-        let mut schema = config
-            .stored
-            .as_ref()
-            .and_then(|stored| stored.node.clone());
-        let mut node = match tree {
-            _ if matches!(config.document, ConfigDocument::Python(_)) => {
-                schema.take().expect("the content of a stored config")
-            }
-            Some(tree) => ComposedNode::from_config(tree, *id),
-            None => ComposedNode::empty_mapping(start),
-        };
-        let cause = loaded_by(config, &order.configs);
-        let Some(mapping) = node.mapping_mut() else {
-            // Hydra rejects a config that is not a mapping.
-            merged.unknown.push(Unknown {
-                cause,
-                kind: UnknownKind::NotAMapping {
-                    config_path: config.config_path.clone(),
-                },
-            });
+        let Some((node, cause)) = placed_config(*id, &order.configs, parsed, &mut merged) else {
             continue;
         };
-        mapping.remove(DEFAULTS_KEY);
-        // An empty part is an empty key, as in OmegaConf. Only the empty package has none.
-        let package: Vec<&str> = if config.package.is_empty() {
-            Vec::new()
-        } else {
-            config.package.split('.').collect()
-        };
-        if let Some(schema) = schema {
-            if package.is_empty() {
-                mapping.remove(HYDRA_KEY);
-            }
-            node = merged.onto_schema(schema, node, &package, cause.clone());
-        }
-        let mut node = node.at_package(&package, start);
-        if let Some(mapping) = node.mapping_mut() {
-            mapping.remove(HYDRA_KEY);
-        }
         loaded_targets.extend(
             targets_of(&node)
                 .iter()
@@ -435,40 +377,14 @@ fn compose_on(
         merged.merge(node, cause);
     }
 
-    let can_change = search_path.store().can_change();
+    let store = search_path.store();
+    let can_change = store.can_change();
     let mut errors = order.errors;
     let known_errors = errors.len();
     errors.extend(merged.take_errors());
-    for index in order.config_overrides {
-        let item = &context.overrides[index];
-        let kind = merged.apply_override(item, index);
-        let rejected = merged.take_errors();
-        let path: Vec<&str> = item.key.split('.').collect();
-        let can_have_group =
-            is_group_key(&item.key) && search_path.store().can_have_group(&item.key);
-        if !rejected.is_empty() && can_have_group && can_select_config(item) {
-            merged.unknown.push(Unknown {
-                cause: Cause::Override(index),
-                kind: UnknownKind::ValueOrGroup {
-                    path: path.iter().map(ToString::to_string).collect(),
-                },
-            });
-            continue;
-        }
-        let can_be_valid = merged
-            .unknown
-            .iter()
-            .any(|unknown| unknown.path().is_none())
-            || merged.is_hidden(&path)
-            || can_have_group;
-        match kind {
-            Some(kind) if !can_be_valid => errors.push(ComposeError {
-                cause: Cause::Override(index),
-                kind,
-            }),
-            _ => errors.extend(rejected),
-        }
-    }
+    let overrides = order.config_overrides.into_iter();
+    let overrides = overrides.map(|index| (index, &context.overrides[index]));
+    errors.extend(apply_overrides(&mut merged, overrides, store));
     let Merged {
         root, mut unknown, ..
     } = merged;
@@ -493,6 +409,114 @@ fn compose_on(
         python_files,
         can_change,
     }
+}
+
+/// The first override that calls a sweep function.
+fn swept(overrides: &[Override]) -> Option<NotComposed> {
+    overrides.iter().enumerate().find_map(|(index, item)| {
+        let function = sweep_function(item.value.as_deref()?)?;
+        Some(NotComposed::SweepFunction {
+            index,
+            function: function.to_string(),
+        })
+    })
+}
+
+/// The content of the config `id` of `configs` at its package, and what loads the config. A
+/// stored config is the schema of its file. `None` if the content is not a mapping.
+fn placed_config(
+    id: ConfigId,
+    configs: &[ComposedConfig],
+    parsed: &ParsedYaml,
+    merged: &mut Merged<'_>,
+) -> Option<(ComposedNode, Cause)> {
+    let config = &configs[id.index()];
+    let stored = config.stored.as_ref();
+    let mut schema = stored.and_then(|stored| stored.node.clone());
+    let (start, mut node) = match (stored, config.document) {
+        (Some(stored), ConfigDocument::Python(file)) => {
+            let range = stored.definition().range;
+            let node = schema.take().expect("the content of a stored config");
+            (Source::Python { file, range }, node)
+        }
+        _ => {
+            let start = Source::File {
+                config: id,
+                range: Range::default(),
+            };
+            let tree = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref());
+            let node = match tree {
+                Some(tree) => ComposedNode::from_config(tree, id),
+                None => ComposedNode::empty_mapping(start),
+            };
+            (start, node)
+        }
+    };
+    let cause = loaded_by(config, configs);
+    let Some(mapping) = node.mapping_mut() else {
+        // Hydra rejects a config that is not a mapping.
+        merged.unknown.push(Unknown {
+            cause,
+            kind: UnknownKind::NotAMapping {
+                config_path: config.config_path.clone(),
+            },
+        });
+        return None;
+    };
+    mapping.remove(DEFAULTS_KEY);
+    // An empty part is an empty key, as in OmegaConf. Only the empty package has none.
+    let package: Vec<&str> = if config.package.is_empty() {
+        Vec::new()
+    } else {
+        config.package.split('.').collect()
+    };
+    if let Some(schema) = schema {
+        if package.is_empty() {
+            mapping.remove(HYDRA_KEY);
+        }
+        node = merged.onto_schema(schema, node, &package, cause.clone());
+    }
+    let mut node = node.at_package(&package, start);
+    if let Some(mapping) = node.mapping_mut() {
+        mapping.remove(HYDRA_KEY);
+    }
+    Some((node, cause))
+}
+
+/// Apply `overrides`, each with its index in the launch, and return what Hydra rejects.
+fn apply_overrides<'a>(
+    merged: &mut Merged<'_>,
+    overrides: impl Iterator<Item = (usize, &'a Override)>,
+    store: &ConfigStore,
+) -> Vec<ComposeError> {
+    let mut errors = Vec::new();
+    for (index, item) in overrides {
+        let kind = merged.apply_override(item, index);
+        let rejected = merged.take_errors();
+        let path: Vec<&str> = item.key.split('.').collect();
+        let can_have_group = is_group_key(&item.key) && store.can_have_group(&item.key);
+        if !rejected.is_empty() && can_have_group && can_select_config(item) {
+            merged.unknown.push(Unknown {
+                cause: Cause::Override(index),
+                kind: UnknownKind::ValueOrGroup {
+                    path: path.iter().map(ToString::to_string).collect(),
+                },
+            });
+            continue;
+        }
+        let mut unknown = merged.unknown.iter();
+        let can_be_valid = unknown.any(|unknown| unknown.path().is_none())
+            || merged.is_hidden(&path)
+            || can_have_group;
+        match kind {
+            Some(kind) if !can_be_valid => errors.push(ComposeError {
+                cause: Cause::Override(index),
+                kind,
+            }),
+            _ => errors.extend(rejected),
+        }
+    }
+    errors
 }
 
 /// Whether hydrust cannot read a key such as `_target_` of the mapping `node`.
