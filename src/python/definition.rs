@@ -133,6 +133,7 @@ pub fn target_shape<'db>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::HydraDatabase;
     use ruff_db::system::SystemPath;
     use salsa::Setter;
 
@@ -156,11 +157,16 @@ mod tests {
         assert_eq!(t1.value(&db), "my.Module");
     }
 
+    /// A database, and the `simple` test workspace.
+    fn simple_env() -> (HydraDatabase, PythonConfig) {
+        let db = test_db();
+        let config = PythonConfig::frozen(&db, system_path(&get_simple_test_dir()), None);
+        (db, config)
+    }
+
     #[test]
     fn test_cached_definition_info_valid_target() {
-        let db = test_db();
-        let workspace = get_simple_test_dir();
-        let config = PythonConfig::frozen(&db, system_path(&workspace), None);
+        let (db, config) = simple_env();
         let target = TargetString::new(&db, "my_module.DataLoader".to_string());
         let result = resolved_definition(&db, config, target);
 
@@ -181,9 +187,7 @@ mod tests {
 
     #[test]
     fn test_cached_definition_info_cache_hit() {
-        let db = test_db();
-        let workspace = get_simple_test_dir();
-        let config = PythonConfig::frozen(&db, system_path(&workspace), None);
+        let (db, config) = simple_env();
         let target = TargetString::new(&db, "my_module.DataLoader".to_string());
 
         let result1 = resolved_definition(&db, config, target);
@@ -195,9 +199,7 @@ mod tests {
 
     #[test]
     fn test_cached_definition_info_function_target() {
-        let db = test_db();
-        let workspace = get_simple_test_dir();
-        let config = PythonConfig::frozen(&db, system_path(&workspace), None);
+        let (db, config) = simple_env();
         let target = TargetString::new(&db, "my_module.create_model".to_string());
         let result = resolved_definition(&db, config, target);
 

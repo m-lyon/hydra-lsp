@@ -354,20 +354,15 @@ impl<'a, C: Fn(Range) -> StoreCall> Visitor<'a> for StepFinder<'a, '_, C> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
     use crate::compose::test_support::Fixture;
     use crate::launch_code::execution::workspace_store;
-    use crate::python::test_support::test_db;
 
     /// Each stored config as `path @package line,line`, and each call that is not read as
     /// `? line`.
     fn stored(files: &[(&str, &str)]) -> Vec<String> {
-        let fixture = Fixture::new();
-        for (path, source) in files {
-            fixture.write(path, source);
-        }
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let fixture = Fixture::with_files(files);
+        let (db, python) = fixture.env();
         let store = workspace_store(&db, python);
         let configs = store.configs.iter().map(|(path, configs)| {
             let package = configs[0].config.package.as_ref();

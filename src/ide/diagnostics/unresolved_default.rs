@@ -105,7 +105,6 @@ pub(super) fn is_selected(
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;
-    use tower_lsp::lsp_types::Position;
 
     use super::*;
     use crate::compose::test_support::{app_fixture, defaults, pairs, resolutions};
@@ -113,9 +112,10 @@ mod tests {
         ConfigDocument, ConfigSearchPath, NoOpenDocuments, SearchPathRoot, VersionBase,
     };
     use crate::database::HydraDatabase;
-    use crate::python::environment::PythonConfig;
+
     use crate::python::test_support::test_db;
     use crate::yaml::document::Document;
+    use crate::yaml::test_support::range;
 
     fn unresolved(
         db: &HydraDatabase,
@@ -133,10 +133,6 @@ mod tests {
         .into_iter()
         .map(|unresolved| (unresolved.config_path, unresolved.range))
         .collect()
-    }
-
-    fn range(line: u32, start: u32, end: u32) -> Range {
-        Range::new(Position::new(line, start), Position::new(line, end))
     }
 
     #[test]
@@ -278,8 +274,7 @@ mod tests {
     #[test]
     fn stays_silent_when_a_root_has_no_known_directory() {
         let fixture = app_fixture();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let content = "defaults:\n  - db: oracle\n";
         let declared = ConfigSearchPath::new(vec![
             SearchPathRoot::parse("conf"),

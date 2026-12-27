@@ -181,19 +181,8 @@ mod tests {
     use super::*;
     use crate::database::HydraDatabase;
     use crate::python::environment::program;
-    use crate::python::test_support::{canonicalize, system_path, test_db, write_file};
+    use crate::python::test_support::{canonicalize, database, write_file};
     use crate::yaml::{Scalar, TARGET_KEY};
-
-    fn database(workspace: &std::path::Path) -> (HydraDatabase, PythonConfig) {
-        let mut db = test_db();
-        let config = PythonConfig::frozen(
-            &db,
-            system_path(workspace),
-            Some("/nonexistent/python".into()),
-        );
-        db.set_python_config(config);
-        (db, config)
-    }
 
     fn scalar(text: &str, style: ScalarStyle) -> ConfigValue {
         ConfigValue::Scalar(Scalar {

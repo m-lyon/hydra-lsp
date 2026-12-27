@@ -226,9 +226,8 @@ mod tests {
 
     use tower_lsp::lsp_types::Position;
 
-    use crate::yaml::lookup::ResolvedParameterContext;
     use crate::yaml::parse;
-    use crate::yaml::test_support::{positional, target_and_parameter};
+    use crate::yaml::test_support::{keyword, positional, target_and_parameter};
 
     /// The position on `line` just after the first `needle`.
     fn after(content: &str, line: u32, needle: &str) -> Position {
@@ -242,10 +241,6 @@ mod tests {
     fn completion(parsed: &ParsedContent, content: &str, position: Position) -> CompletionContext {
         let line = content.lines().nth(position.line as usize).unwrap();
         parsed.completion_context_at(position, line).unwrap()
-    }
-
-    fn keyword(key: &str) -> ResolvedParameterContext {
-        ResolvedParameterContext::Keyword(key.to_string())
     }
 
     fn parameter_value(target: &str, parameter: &str, partial: &str) -> CompletionContext {

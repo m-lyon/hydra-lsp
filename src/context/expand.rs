@@ -180,17 +180,11 @@ mod tests {
         ContextOrigin, FileContext, FileContexts, WildcardOptions, file_contexts,
     };
     use crate::database::HydraDatabase;
-    use crate::python::test_support::test_db;
+
     use crate::yaml::ContextDirectives;
 
     const BLOCK: &str =
         "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";
-
-    fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        (db, python)
-    }
 
     /// A project whose block has `keys` after the config path and name, a primary config
     /// and the group `experiment` with two files.
@@ -248,7 +242,7 @@ mod tests {
     }
 
     fn launches(fixture: &Fixture, path: &str) -> Vec<String> {
-        let (db, python) = env(fixture);
+        let (db, python) = fixture.env();
         launches_in(fixture, &db, python, path)
     }
 
@@ -259,7 +253,7 @@ mod tests {
         fixture.write("conf/experiment/notes.txt", "");
         fixture.write("conf/experiment/archive/old.yaml", "");
 
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let primary = found(&fixture, &db, python, "conf/config.yaml");
 
         assert_eq!(
@@ -420,7 +414,7 @@ mod tests {
             (&unknown_root, "+scheduler=*"),
         ];
         for (fixture, expected) in cases {
-            let (db, python) = env(fixture);
+            let (db, python) = fixture.env();
             let primary = found(fixture, &db, python, "conf/config.yaml");
             assert_eq!(
                 launches_in(fixture, &db, python, "conf/config.yaml"),
@@ -445,7 +439,7 @@ mod tests {
     fn each_pattern_expands_on_its_own() {
         let fixture =
             project("overrides = [\"+experiment=*\", \"data.glob=*.csv\", \"db.prot=1\"]\n");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let primary = found(&fixture, &db, python, "conf/config.yaml");
         assert_eq!(
             launches_in(&fixture, &db, python, "conf/config.yaml"),
@@ -461,7 +455,7 @@ mod tests {
         }
 
         let fixture = project("overrides = [\"+experiment=*\", \"scheduler=*\"]\n");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let primary = found(&fixture, &db, python, "conf/config.yaml");
         assert_eq!(
             launches_in(&fixture, &db, python, "conf/config.yaml"),
@@ -484,7 +478,7 @@ mod tests {
     fn the_known_roots_are_listed_when_another_root_is_not_known() {
         let fixture =
             project("config-dir = \"pkg://not_installed.conf\"\noverrides = [\"+experiment=*\"]\n");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
 
         let primary = found(&fixture, &db, python, "conf/config.yaml");
 

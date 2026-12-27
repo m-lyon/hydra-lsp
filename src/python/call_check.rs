@@ -279,9 +279,7 @@ fn display<'db>(
 mod tests {
     use super::*;
     use crate::database::HydraDatabase;
-    use crate::python::test_support::{
-        canonicalize, fixture_dir, system_path, test_db, write_file,
-    };
+    use crate::python::test_support::{canonicalize, database, fixture_dir, write_file};
     use crate::yaml::{ConvertMode, parse};
 
     /// The `reexport` and `simple` fixtures, plus `shapes.py` and a minimal `omegaconf`.
@@ -337,17 +335,6 @@ def stack(layers: list[Model]) -> None: ...
 ",
         );
         tmp
-    }
-
-    fn database(workspace: &std::path::Path) -> (HydraDatabase, PythonConfig) {
-        let mut db = test_db();
-        let config = PythonConfig::frozen(
-            &db,
-            system_path(workspace),
-            Some("/nonexistent/python".into()),
-        );
-        db.set_python_config(config);
-        (db, config)
     }
 
     /// `target:line argument: expected <- found` for each mismatch in `yaml`, with

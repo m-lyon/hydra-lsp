@@ -47,13 +47,21 @@ pub(crate) use position::{
 pub use scalar::{ConfigScalar, MISSING, Scalar};
 pub use tree::{ConfigEntry, ConfigNode, NodeKind};
 
-/// Helpers shared by the yaml tests.
+/// Helpers for the tests that use YAML.
 #[cfg(test)]
-mod test_support {
-    use tower_lsp::lsp_types::Position;
+pub(crate) mod test_support {
+    use tower_lsp::lsp_types::{Position, Range};
 
     use crate::yaml::lookup::ResolvedParameterContext;
     use crate::yaml::model::ParsedContent;
+
+    pub(crate) fn range(line: u32, start: u32, end: u32) -> Range {
+        Range::new(Position::new(line, start), Position::new(line, end))
+    }
+
+    pub(crate) fn keyword(key: &str) -> ResolvedParameterContext {
+        ResolvedParameterContext::Keyword(key.to_string())
+    }
 
     pub(crate) fn positional(
         index: u32,

@@ -896,12 +896,6 @@ overrides = [[], ["predictor=baseline"]]
         );
     }
 
-    fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        (db, python)
-    }
-
     fn load(fixture: &Fixture, db: &HydraDatabase) -> Result<Option<ProjectFile>, String> {
         load_project_file(db, &fixture.path("."))
     }
@@ -909,7 +903,7 @@ overrides = [[], ["predictor=baseline"]]
     #[test]
     fn hydrust_toml_wins_over_pyproject() {
         let fixture = Fixture::with_launcher();
-        let (mut db, _) = env(&fixture);
+        let (mut db, _) = fixture.env();
         assert_eq!(load(&fixture, &db), Ok(None));
 
         let pyproject = fixture.write(
@@ -942,7 +936,7 @@ overrides = [[], ["predictor=baseline"]]
     fn a_pyproject_with_no_hydrust_table_is_no_project_file() {
         let fixture = Fixture::new();
         fixture.write("pyproject.toml", "[project]\nname = \"app\"\n");
-        let (db, _) = env(&fixture);
+        let (db, _) = fixture.env();
         assert_eq!(load(&fixture, &db), Ok(None));
     }
 
@@ -1007,7 +1001,7 @@ overrides = [[], ["predictor=baseline"]]
             "app/hydrust.toml",
             "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\n",
         );
-        let (db, _) = env(&fixture);
+        let (db, _) = fixture.env();
         assert_eq!(load(&fixture, &db), Ok(None));
     }
 
@@ -1018,7 +1012,7 @@ overrides = [[], ["predictor=baseline"]]
             "hydrust.toml",
             "[[context]]\nmain = \"launch:main\"\nconfig-path = \"one\"\n",
         );
-        let (mut db, _) = env(&fixture);
+        let (mut db, _) = fixture.env();
         let config_path = |db: &HydraDatabase| {
             load(&fixture, db).map(|project| project.unwrap().blocks[0].config_path.clone())
         };
@@ -1053,7 +1047,7 @@ overrides = [[], ["predictor=baseline"]]
     /// The status of `path` and its contexts as `primary | roots | overrides`, with paths
     /// from the fixture.
     fn contexts(fixture: &Fixture, path: &str) -> (FileStatus, Vec<String>) {
-        let (db, python) = env(fixture);
+        let (db, python) = fixture.env();
         let project = load(fixture, &db).unwrap().unwrap();
         let found = skipped_wildcards(&project, &db, python, &fixture.path(path));
         let root = fixture.path(".");
@@ -1223,7 +1217,7 @@ overrides = [[], ["predictor=baseline"]]
             );
         }
 
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let project = load(&fixture, &db).unwrap().unwrap();
         let primary = skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
         let composition = compose(&db, python, &primary.contexts[0].context);
@@ -1250,7 +1244,7 @@ overrides = [[], ["predictor=baseline"]]
                 "hydrust.toml",
                 &format!("[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"{item}\"]\n"),
             );
-            let (db, python) = env(&fixture);
+            let (db, python) = fixture.env();
             let project = load(&fixture, &db).unwrap().unwrap();
             let primary =
                 skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));

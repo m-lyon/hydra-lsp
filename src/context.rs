@@ -342,19 +342,12 @@ mod tests {
     use crate::compose::compose;
     use crate::compose::test_support::Fixture;
     use crate::config::NoOpenDocuments;
-    use crate::database::HydraDatabase;
-    use crate::python::test_support::test_db;
-    use crate::yaml::parse;
 
-    fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        (db, python)
-    }
+    use crate::yaml::parse;
 
     /// Read the file at `path` from disk and find its contexts, with no project file.
     fn contexts_of(fixture: &Fixture, path: &str) -> FileContexts {
-        let (db, python) = env(fixture);
+        let (db, python) = fixture.env();
         let path = fixture.path(path);
         let content = std::fs::read_to_string(path.as_std_path()).unwrap();
         let parsed = parse(&content).unwrap();
@@ -478,7 +471,7 @@ mod tests {
             "conf/config.yaml",
             "# hydrust: run[--main launch:main -cp . -cn config db=postgres]\na: 1\n",
         );
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let project = load_project_file(&db, &fixture.path(".")).unwrap().unwrap();
         let contexts = |path: &str| {
             let path = fixture.path(path);
@@ -525,7 +518,7 @@ mod tests {
         );
         fixture.write("conf/base.yaml", "# hydrust: fragment\na: 1\n");
         fixture.write("other/base.yaml", "# hydrust: fragment\na: 1\n");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let project = load_project_file(&db, &fixture.path(".")).unwrap().unwrap();
         for path in ["conf/base.yaml", "other/base.yaml"] {
             let path = fixture.path(path);
@@ -795,7 +788,7 @@ mod tests {
     fn the_primary_file_is_found_on_the_search_path() {
         let fixture = Fixture::with_launcher();
         fixture.write("conf/config.yaml", "a: 1\n");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let primary_file = |text: &str| {
             let context = Launch::parse_line(&format!("--main launch:main {text}"))
                 .unwrap()
@@ -824,7 +817,7 @@ mod tests {
             "# hydrust: run[--main launch:main -cp . -cn config]\nhydra:\n  searchpath:\n    - file://shared\n",
         );
         fixture.write("shared/db/mysql.yaml", "");
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let found = contexts_of(&fixture, "conf/config.yaml");
         let context = &found.contexts[0].context;
 
@@ -871,7 +864,7 @@ mod tests {
             "conf/config.yaml",
             "# hydrust: run[--main launch:main -cp . -cn config +experiment=*]\ndefaults:\n  - db: mysql\n",
         );
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let path = fixture.path("conf/config.yaml");
         let parsed = parse(&std::fs::read_to_string(path.as_std_path()).unwrap()).unwrap();
 

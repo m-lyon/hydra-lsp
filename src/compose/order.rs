@@ -875,9 +875,10 @@ mod tests {
     use super::*;
     use crate::compose::composition::compose;
     use crate::compose::test_support::{
-        Fixture, app, composed, config, context, env, errors, json, loaded_paths, range, unknown,
+        Fixture, app, composed, config, context, errors, json, loaded_paths, unknown,
     };
     use crate::config::VersionBase;
+    use crate::yaml::test_support::range;
 
     #[test]
     fn composes_depth_first_with_an_implicit_self_at_the_end() {
@@ -1109,7 +1110,7 @@ mod tests {
             "conf/model/vit.yaml",
             "# @package _group_._name_\ndepth: 12\n",
         );
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let of = |primary: &str, version_base| {
             let mut launch = context(&fixture, primary, &[]);
             launch.version_base = version_base;

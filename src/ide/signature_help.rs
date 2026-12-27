@@ -218,44 +218,25 @@ fn signature_information(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::python::test_support::sig_param;
+    use crate::yaml::test_support::{keyword, positional};
 
     // ==================== active_parameter tests ====================
-
-    fn param(name: &str, kind: ParameterKind) -> ParameterInfo {
-        ParameterInfo {
-            name: name.to_string(),
-            kind,
-            type_annotation: None,
-            default_value: None,
-        }
-    }
 
     /// `def f(a, /, b, *args, c, **kwargs)`
     fn full_signature() -> Vec<ParameterInfo> {
         vec![
-            param("a", ParameterKind::PositionalOnly),
-            param("b", ParameterKind::PositionalOrKeyword),
-            param("args", ParameterKind::VarPositional),
-            param("c", ParameterKind::KeywordOnly),
-            param("kwargs", ParameterKind::VarKeyword),
+            sig_param("a", ParameterKind::PositionalOnly),
+            sig_param("b", ParameterKind::PositionalOrKeyword),
+            sig_param("args", ParameterKind::VarPositional),
+            sig_param("c", ParameterKind::KeywordOnly),
+            sig_param("kwargs", ParameterKind::VarKeyword),
         ]
     }
 
     fn active(params: &[ParameterInfo], ctx: ResolvedParameterContext) -> u32 {
         let refs: Vec<&ParameterInfo> = params.iter().collect();
         active_parameter(&refs, &ctx)
-    }
-
-    fn keyword(key: &str) -> ResolvedParameterContext {
-        ResolvedParameterContext::Keyword(key.to_string())
-    }
-
-    fn positional(index: u32, num_args: u32, keyword_keys: &[&str]) -> ResolvedParameterContext {
-        ResolvedParameterContext::Positional {
-            index,
-            num_args,
-            keyword_keys: keyword_keys.iter().map(|k| k.to_string()).collect(),
-        }
     }
 
     #[test]
@@ -275,7 +256,7 @@ mod tests {
 
     #[test]
     fn test_active_parameter_keyword_no_match() {
-        let params = vec![param("a", ParameterKind::PositionalOrKeyword)];
+        let params = vec![sig_param("a", ParameterKind::PositionalOrKeyword)];
         assert_eq!(active(&params, keyword("unknown")), 1);
         assert_eq!(active(&[], keyword("unknown")), 0);
     }
@@ -301,8 +282,8 @@ mod tests {
     fn test_active_parameter_positional_stops_at_keyword_only() {
         // `def f(a, *, c)`: no `*args`, so a second `_args_` entry fills nothing.
         let params = vec![
-            param("a", ParameterKind::PositionalOrKeyword),
-            param("c", ParameterKind::KeywordOnly),
+            sig_param("a", ParameterKind::PositionalOrKeyword),
+            sig_param("c", ParameterKind::KeywordOnly),
         ];
         assert_eq!(active(&params, positional(1, 2, &[])), 2);
     }

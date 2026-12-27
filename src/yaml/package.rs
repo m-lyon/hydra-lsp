@@ -50,16 +50,12 @@ pub(super) fn package_header(content: &str) -> Option<PackageHeader> {
 
 #[cfg(test)]
 mod tests {
-    use tower_lsp::lsp_types::Position;
 
     use super::*;
+    use crate::yaml::test_support::range;
 
     fn header(content: &str) -> Option<(String, Range)> {
         package_header(content).map(|header| (header.package, header.range))
-    }
-
-    fn range(line: u32, start: u32, end: u32) -> Range {
-        Range::new(Position::new(line, start), Position::new(line, end))
     }
 
     #[test]

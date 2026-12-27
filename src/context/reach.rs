@@ -137,33 +137,18 @@ pub fn reach(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compose::test_support::Fixture;
-    use crate::config::{ConfigSearchPath, NoOpenDocuments, SearchPathRoot};
-    use crate::python::test_support::test_db;
+    use crate::compose::test_support::{self, Fixture};
+    use crate::config::{NoOpenDocuments, SearchPathRoot, VersionBase};
 
     fn context(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Context {
         Context {
-            primary_config: Some(primary.to_string()),
-            search_path: ConfigSearchPath::new(vec![SearchPathRoot::Directory(
-                fixture.path("conf"),
-            )]),
-            overrides: overrides
-                .iter()
-                .map(|text| Override::parse(text).unwrap())
-                .collect(),
-            base_directory: fixture.path("."),
-            version_base: crate::config::VersionBase::Unknown,
-            unexpanded_wildcards: false,
-            entry: crate::config::EntryPoint {
-                path: fixture.path("app.py"),
-                code: crate::config::EntryCode::Main,
-            },
+            version_base: VersionBase::Unknown,
+            ..test_support::context(fixture, primary, overrides)
         }
     }
 
     fn reach_of(fixture: &Fixture, context: &Context, path: &str) -> Reach {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         reach(&db, python, &NoOpenDocuments, context, &fixture.path(path))
     }
 

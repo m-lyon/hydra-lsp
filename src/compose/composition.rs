@@ -549,9 +549,10 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::{
-        Fixture, app, composed, context, env, errors, json, loaded_paths, range, supplier, unknown,
+        Fixture, app, composed, context, errors, json, loaded_paths, supplier, unknown,
     };
     use crate::config::add_editor_document;
+    use crate::yaml::test_support::range;
 
     #[test]
     fn the_hydra_package_adds_no_keys_and_causes_no_error() {
@@ -634,7 +635,7 @@ mod tests {
     #[test]
     fn a_launch_with_no_primary_config_is_not_composed() {
         let fixture = app();
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let mut launch = context(&fixture, "absent", &[]);
 
         assert_eq!(
@@ -680,7 +681,7 @@ mod tests {
         );
         assert_eq!(errors(&fixture, "required", &["db=postgres"]), [""; 0]);
         // The skipped override can select the option.
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let mut skipped = context(&fixture, "required", &["db=*"]);
         skipped.unexpanded_wildcards = true;
         let composition = compose(&db, python, &skipped);
@@ -762,7 +763,7 @@ mod tests {
         use crate::config::SearchPathRoot;
 
         let fixture = app();
-        let (db, python) = env(&fixture);
+        let (db, python) = fixture.env();
         let mut launch = context(
             &fixture,
             "config",
@@ -852,7 +853,7 @@ mod tests {
     #[test]
     fn the_composition_is_cached_and_follows_the_files_the_launch_reaches() {
         let fixture = app();
-        let (mut db, python) = env(&fixture);
+        let (mut db, python) = fixture.env();
         let launch = context(&fixture, "config", &[]);
         let port = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
 
@@ -896,7 +897,7 @@ mod tests {
     #[test]
     fn an_open_document_wins_over_the_file_on_disk() {
         let fixture = app();
-        let (mut db, python) = env(&fixture);
+        let (mut db, python) = fixture.env();
         let launch = context(&fixture, "config", &[]);
         let host = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
         let buffer = Document::new(

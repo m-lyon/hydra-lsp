@@ -102,7 +102,6 @@ pub(super) fn mentions(db: &dyn ruff_db::Db, file: File, text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::python::test_support::test_db;
 
     #[test]
     fn hidden_ignored_and_environment_directories_are_not_scanned() {
@@ -121,8 +120,7 @@ mod tests {
         ] {
             fixture.write(path, "");
         }
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let found: Vec<SystemPathBuf> = python_files(&db, python)
             .iter()
             .map(|file| file.path(&db).as_system_path().unwrap().to_path_buf())

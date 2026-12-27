@@ -113,7 +113,6 @@ mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
     use crate::config::NoOpenDocuments;
-    use crate::python::test_support::test_db;
 
     #[test]
     fn equal_calls_give_one_context() {
@@ -125,8 +124,7 @@ mod tests {
                 "from hydra import compose, initialize\n\nwith initialize('conf'):\n    compose('config')\n",
             );
         }
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let config = fixture.path("app/conf/config.yaml");
         let launches = python_launches(&db, python, &NoOpenDocuments, &config);
         assert_eq!(launches.len(), 1);

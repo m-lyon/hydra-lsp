@@ -171,14 +171,11 @@ mod tests {
     use super::*;
     use crate::yaml::parse;
     use crate::yaml::scalar::ConfigScalar;
+    use crate::yaml::test_support::range;
     use saphyr::ScalarStyle;
 
     fn tree(content: &str) -> ConfigNode {
         parse(content).unwrap().tree.expect("a tree")
-    }
-
-    fn range(line: u32, start: u32, end: u32) -> Range {
-        Range::new(Position::new(line, start), Position::new(line, end))
     }
 
     #[test]

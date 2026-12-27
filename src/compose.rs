@@ -42,7 +42,7 @@ pub(crate) mod test_support {
     use crate::python::test_support::{canonicalize, system_path, test_db, write_file};
     use crate::yaml::{ConfigScalar, DefaultsList, parse};
     use std::sync::Arc;
-    use tower_lsp::lsp_types::{Position, Range};
+    use tower_lsp::lsp_types::Range;
 
     /// A temporary directory to write config roots in.
     pub(crate) struct Fixture {
@@ -55,6 +55,22 @@ pub(crate) mod test_support {
             let tmp = tempfile::TempDir::new().expect("tempdir");
             let root = canonicalize(tmp.path());
             Self { _tmp: tmp, root }
+        }
+
+        /// A fixture with `files`, each a path and its content.
+        pub(crate) fn with_files(files: &[(&str, &str)]) -> Self {
+            let fixture = Self::new();
+            for (path, contents) in files {
+                fixture.write(path, contents);
+            }
+            fixture
+        }
+
+        /// A database, and the fixture as the workspace with no installed package.
+        pub(crate) fn env(&self) -> (HydraDatabase, PythonConfig) {
+            let db = test_db();
+            let python = PythonConfig::frozen(&db, self.path("."), Some("/nonexistent".into()));
+            (db, python)
         }
 
         /// A fixture with `launch:main`, a `@hydra.main` whose arguments hydrust does not know.
@@ -140,12 +156,6 @@ pub(crate) mod test_support {
         fixture
     }
 
-    pub(crate) fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        (db, python)
-    }
-
     /// The launch of `primary` in the root `conf` of `fixture`, with `overrides`.
     pub(crate) fn context(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Context {
         Context {
@@ -169,7 +179,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn composed(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Composition {
-        let (db, python) = env(fixture);
+        let (db, python) = fixture.env();
         let context = context(fixture, primary, overrides);
         Arc::unwrap_or_clone(compose(&db, python, &context))
     }
@@ -211,10 +221,6 @@ pub(crate) mod test_support {
             }
             ComposedKind::Other => "\"<other>\"".to_string(),
         }
-    }
-
-    pub(crate) fn range(line: u32, start: u32, end: u32) -> Range {
-        Range::new(Position::new(line, start), Position::new(line, end))
     }
 
     /// The config of the launch, as JSON. The launch must have no error.

@@ -410,12 +410,10 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::python::test_support::test_db;
 
     /// Each context whose primary config has the file name `file_name`, as `root | primary | overrides`.
     fn contexts_of(fixture: &Fixture, file_name: &str) -> Vec<String> {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let root = fixture.path(".");
         workspace_launches(&db, python)
             .get(file_name)
@@ -594,8 +592,7 @@ mod tests {
                 "from hydra import compose, initialize\n{before}\nwith initialize('conf'):\n    compose('config', {arguments})\n"
             ),
         );
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let launch = workspace_launches(&db, python)["config.yaml"][0].clone();
         match launch.problem {
             Some(problem) => Err(problem),

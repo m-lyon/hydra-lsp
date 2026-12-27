@@ -289,7 +289,6 @@ mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
     use crate::config::NoOpenDocuments;
-    use crate::python::test_support::test_db;
 
     fn launch(text: &str) -> Launch {
         Launch::parse_line(text).unwrap()
@@ -369,8 +368,7 @@ mod tests {
             "bare.py",
             "import hydra\n\n@hydra.main(version_base=None)\ndef main(cfg): ...\n\n@hydra.main()\ndef compat(cfg): ...\n",
         );
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let base = fixture.path("exp");
         let contexts = |text: &str| launch(text).contexts(&db, python, &base).unwrap();
         let directory = |path: &str| SearchPathRoot::Directory(fixture.path(path));
@@ -414,8 +412,7 @@ mod tests {
     #[test]
     fn a_comma_list_gives_one_context_per_choice() {
         let fixture = Fixture::with_launcher();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let contexts = launch("--main launch:main -cp conf -cn config db=mysql,postgres")
             .contexts(&db, python, &fixture.path("."))
             .unwrap();
@@ -430,8 +427,7 @@ mod tests {
     #[test]
     fn no_name_gives_no_primary() {
         let fixture = Fixture::with_launcher();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let contexts = launch("--main launch:main -cd conf")
             .contexts(&db, python, &fixture.path("."))
             .unwrap();
@@ -444,8 +440,7 @@ mod tests {
         fixture.write("conf/config.yaml", "a: 1\n");
         fixture.write("conf/db/mysql.yaml", "host: x\n");
         fixture.write("other/b.yaml", "b: 1\n");
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let base = fixture.path(".");
         let launch = launch("--main launch:main -cp conf -cn config db=mysql,postgres");
         let file_contexts = |path: &str| {
@@ -466,8 +461,7 @@ mod tests {
             "app.py",
             "from hydra import compose, initialize\n\nwith initialize(config_path='conf', version_base=None):\n    compose('config')\n\nclass Test:\n    def fit(self):\n        with initialize(config_path='conf', version_base=None):\n            compose('train')\n            compose(name())\n\ndef plain(): ...\n",
         );
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let contexts = |text: &str| {
             let contexts = launch(text).contexts(&db, python, &fixture.path("."));
             contexts.map_err(|error| error.to_string())

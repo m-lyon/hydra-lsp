@@ -846,8 +846,9 @@ mod tests {
     use super::*;
     use crate::compose::composition::Composition;
     use crate::compose::test_support::{
-        Fixture, app, composed, config, errors, json, range, supplier, unknown,
+        Fixture, app, composed, config, errors, json, supplier, unknown,
     };
+    use crate::yaml::test_support::range;
     use tower_lsp::lsp_types::Range;
 
     /// The path from the fixture, range and text of the scalar at `path`.

@@ -197,7 +197,8 @@ impl Unknown {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compose::test_support::{app, composed, range, unknown};
+    use crate::compose::test_support::{app, composed, unknown};
+    use crate::yaml::test_support::range;
 
     #[test]
     fn each_part_that_is_not_read_has_a_reason() {

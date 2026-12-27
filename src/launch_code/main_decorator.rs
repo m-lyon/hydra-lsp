@@ -199,14 +199,12 @@ pub(super) fn read_decorator<'a>(
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::python::test_support::test_db;
 
     fn read(source: &str, main: &str) -> Result<HydraMain, HydraMainError> {
         let fixture = Fixture::new();
         fixture.write("app/__init__.py", "");
         fixture.write("app/cli.py", source);
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         hydra_main(&db, python, main)
     }
 

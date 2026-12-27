@@ -262,8 +262,7 @@ mod tests {
     #[test]
     fn resolves_directory_roots_from_the_base() {
         let fixture = Fixture::new();
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
+        let (db, python) = fixture.env();
         let search_path = ConfigSearchPath::new(vec![
             SearchPathRoot::parse("conf"),
             SearchPathRoot::parse("file://../outside/./conf"),
