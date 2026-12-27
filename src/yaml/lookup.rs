@@ -3,12 +3,12 @@
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::defaults::DEFAULTS_KEY;
-use super::keywords::{ARGS_KEY, HYDRA_KEYWORDS};
+use super::keywords::{ARGS_KEY, HYDRA_KEYWORDS, TARGET_KEY};
 use super::model::{
     ArgKind, EntryKind, HydraObject, InlineArgsText, LineEntry, Parameter, ParsedContent,
 };
 use super::position::utf16_col_to_byte_offset;
-use super::tree::ConfigNode;
+use super::tree::{ConfigEntry, ConfigNode};
 
 impl ParsedContent {
     /// The entry under the cursor position.
@@ -52,7 +52,7 @@ impl ParsedContent {
             |index| ResolvedParameterContext::positional(index, &hydra_object.parameters);
         let resolved = match &entry.kind {
             // Instantiate flags support completion, not Python signature help.
-            EntryKind::Target | EntryKind::InstantiateFlag(_) => return None,
+            EntryKind::Target | EntryKind::InstantiateFlag => return None,
             EntryKind::Keyword(key) => ResolvedParameterContext::Keyword(key.clone()),
             EntryKind::Positional(index) => positional(*index),
             EntryKind::InlineArgs(InlineArgsText {
@@ -119,6 +119,106 @@ impl ParsedContent {
         }
         found.into_iter().rev().map(|(_, entry)| entry).collect()
     }
+}
+
+/// The argument that the cursor is on. Its mapping can have no `_target_`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ArgumentAtCursor {
+    pub(crate) entry: MappingEntry,
+    /// The key with its value, or the item of `_args_`.
+    pub(crate) range: Range,
+    /// Where the `_target_` key of the mapping is.
+    pub(crate) target_key: Option<Position>,
+}
+
+impl ParsedContent {
+    /// The mapping entries that have the cursor on them, innermost first. An entry counts only on
+    /// the line of its key, and an item of `_args_` only on its first line.
+    pub(crate) fn arguments_at(&self, position: Position) -> Vec<ArgumentAtCursor> {
+        let mut found = Vec::new();
+        if let Some(tree) = &self.tree {
+            collect_arguments(tree, tree, position, &mut found);
+        }
+        found.reverse();
+        found
+    }
+
+    /// The keys that the mapping at `mapping` has in the document.
+    pub(crate) fn keys_of(&self, mapping: Range) -> Vec<&str> {
+        let tree = self.tree.as_ref();
+        let found = tree.and_then(|tree| tree.mapping_at(mapping));
+        let entries = found.into_iter().flat_map(ConfigNode::entries_written_here);
+        entries.filter_map(ConfigEntry::key_text).collect()
+    }
+
+    /// The object whose `_target_` key is at `key`.
+    pub(crate) fn object_with_target_at(&self, key: Position) -> Option<&HydraObject> {
+        self.hydra_objects
+            .iter()
+            .find(|object| Position::new(object.target.line, object.target.key_start) == key)
+    }
+}
+
+/// Add the entries in `node` that have the cursor on them, outermost first.
+fn collect_arguments(
+    root: &ConfigNode,
+    node: &ConfigNode,
+    position: Position,
+    found: &mut Vec<ArgumentAtCursor>,
+) {
+    if position.line < node.range.start.line || node.range.end.line < position.line {
+        return;
+    }
+    let is_on = |range: Range| {
+        range.start.line == position.line && range.start <= position && position < range.end
+    };
+    let target = node
+        .entries_written_here()
+        .find(|entry| entry.key_text() == Some(TARGET_KEY));
+    let mut add = |range, argument| {
+        if is_on(range) {
+            found.push(ArgumentAtCursor {
+                entry: MappingEntry {
+                    mapping: node.range,
+                    argument,
+                },
+                range,
+                target_key: target.map(|entry| entry.key.range.start),
+            });
+        }
+    };
+    for entry in node.entries_written_here() {
+        let key = entry.key_text().unwrap_or_default();
+        let is_defaults_list = key == DEFAULTS_KEY && std::ptr::eq(node, root);
+        let argument = if HYDRA_KEYWORDS.contains(&key) || is_defaults_list || entry.is_merge_key()
+        {
+            EntryArgument::HydraKeyword
+        } else {
+            EntryArgument::Keyword(key.to_string())
+        };
+        add(entry_range(entry), argument);
+        if key == ARGS_KEY {
+            for (index, item) in entry.value.items_written_here().enumerate() {
+                // An item with no position has the range of the whole list.
+                if item.range != entry.value.range {
+                    add(item.range, EntryArgument::Positional(index as u32));
+                }
+            }
+        }
+    }
+    for entry in node.entries_written_here() {
+        collect_arguments(root, &entry.value, position, found);
+    }
+    for item in node.items_written_here() {
+        collect_arguments(root, item, position, found);
+    }
+}
+
+/// The key of `entry`, with its value if that starts on the same line.
+fn entry_range(entry: &ConfigEntry) -> Range {
+    let (key, value) = (entry.key.range, entry.value.range);
+    let is_beside = value.start.line == key.end.line && value.start >= key.end;
+    Range::new(key.start, if is_beside { value.end } else { key.end })
 }
 
 /// Add the entries of the mappings in `node` that start on the line of the cursor, each with
@@ -244,6 +344,7 @@ mod tests {
     use tower_lsp::lsp_types::Position;
 
     use crate::yaml::parse::parse;
+    use crate::yaml::position::utf16_len;
     use crate::yaml::test_support::{positional, target_and_parameter};
 
     #[test]
@@ -533,6 +634,103 @@ model:
             .into_iter()
             .map(|entry| (entry.mapping.start, entry.argument))
             .collect()
+    }
+
+    /// `argument [range on its line] target line` for each argument at each `|` of `content`,
+    /// innermost first.
+    fn arguments(content: &str) -> Vec<Vec<String>> {
+        let mut positions = Vec::new();
+        for (line, text) in content.lines().enumerate() {
+            for (index, _) in text.match_indices('|') {
+                let before = text[..index].replace('|', "");
+                positions.push(Position::new(line as u32, utf16_len(&before)));
+            }
+        }
+        let parsed = parse(&content.replace('|', "")).unwrap();
+        let shown = |found: ArgumentAtCursor| {
+            let argument = match found.entry.argument {
+                EntryArgument::Keyword(key) => key,
+                EntryArgument::Positional(index) => format!("#{index}"),
+                EntryArgument::HydraKeyword => "-".to_string(),
+            };
+            let (start, end) = (found.range.start, found.range.end);
+            let target = found.target_key.map(|key| key.line);
+            format!(
+                "{argument} {}..{} {target:?}",
+                start.character, end.character
+            )
+        };
+        let positions = positions.into_iter();
+        positions
+            .map(|at| parsed.arguments_at(at).into_iter().map(shown).collect())
+            .collect()
+    }
+
+    #[test]
+    fn arguments_at_is_on_the_key_and_its_value() {
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            arguments("m:\n|  |_target_: a.B\n|  |lr|: |0.|1|  # |note\n  |b:\n    - |1\n"),
+            [
+                none.clone(),
+                vec!["- 2..15 Some(1)".to_string()],
+                none.clone(),
+                vec!["lr 2..9 Some(1)".to_string()],
+                vec!["lr 2..9 Some(1)".to_string()],
+                vec!["lr 2..9 Some(1)".to_string()],
+                vec!["lr 2..9 Some(1)".to_string()],
+                none.clone(),
+                none.clone(),
+                vec!["b 2..3 Some(1)".to_string()],
+                none,
+            ]
+        );
+    }
+
+    #[test]
+    fn arguments_at_gives_the_items_of_args() {
+        assert_eq!(
+            arguments("x: &x 1\n|_args_: [|'é😀', |*x,| |[1, 2]]\n_target_: a.B\n"),
+            [
+                vec!["- 0..27 Some(2)"],
+                vec!["#0 9..14 Some(2)", "- 0..27 Some(2)"],
+                vec!["#1 16..18 Some(2)", "- 0..27 Some(2)"],
+                vec!["- 0..27 Some(2)"],
+                vec!["#2 20..26 Some(2)", "- 0..27 Some(2)"],
+            ]
+        );
+        assert_eq!(
+            arguments("|_args_:\n  - |3\n  - |a: 1\n    |b: 2\n"),
+            [
+                vec!["- 0..6 None"],
+                vec!["#0 4..5 None"],
+                vec!["a 4..8 None", "#1 4..8 None"],
+                vec!["b 4..8 None"],
+            ]
+        );
+    }
+
+    #[test]
+    fn arguments_at_gives_the_innermost_mapping_of_a_line_first() {
+        assert_eq!(
+            arguments("m: {_target_: a.B, |inner: {_target_: a.C, |lr: 1}}\n"),
+            [
+                vec!["inner 19..48 Some(0)", "m 0..49 None"],
+                vec!["lr 42..47 Some(0)", "inner 19..48 Some(0)", "m 0..49 None"],
+            ]
+        );
+    }
+
+    #[test]
+    fn arguments_at_leaves_out_merge_keys_and_the_defaults_list() {
+        assert_eq!(
+            arguments("|defaults: [a]\nm:\n  |<<: {b: 1}\n  |defaults: 1\n"),
+            [
+                vec!["- 0..13 None"],
+                vec!["- 2..12 None"],
+                vec!["defaults 2..13 None"],
+            ]
+        );
     }
 
     #[test]

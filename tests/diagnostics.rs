@@ -1464,3 +1464,52 @@ shadowed_missing:
         );
     }
 }
+
+#[tokio::test]
+async fn test_dataclass_fields_are_arguments() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.write(
+        "optim.py",
+        r#"from dataclasses import dataclass, field
+
+@dataclass
+class Base:
+    lr: float
+
+@dataclass
+class Adam(Base):
+    """Adam.
+
+    Args:
+        eps: Avoids a division by zero.
+    """
+    eps: float = 1e-8
+    steps: int = field(init=False, default=0)
+"#,
+    );
+    ctx.initialize().await;
+    let content = "# @hydra\noptim:\n  _target_: optim.Adam\n  eps: 1.0\n  steps: 3\n";
+    let diagnostics = ctx.open_and_check("test.yaml", content).await;
+    let mut found: Vec<_> = diagnostics
+        .iter()
+        .map(|d| format!("{} {}", code(d), d.message))
+        .collect();
+    found.sort();
+    insta::assert_snapshot!(found.join("\n"), @"
+    missing-argument Missing required parameter 'lr' for 'Adam.__init__'
+    unknown-argument Unknown parameter 'steps' for 'Adam.__init__'
+    ");
+
+    let hover = ctx.hover("test.yaml", Position::new(3, 3)).await.unwrap();
+    let HoverContents::Markup(hover) = hover.contents else {
+        panic!("expected markup");
+    };
+    insta::assert_snapshot!(hover.value, @"
+    ```python
+    (parameter) eps: float = 0.00000001
+    ```
+    Avoids a division by zero.
+    ");
+    let help = ctx.signature_help("test.yaml", Position::new(3, 3)).await;
+    insta::assert_snapshot!(help.unwrap().signatures[0].label, @"Adam(lr: float, eps: float)");
+}

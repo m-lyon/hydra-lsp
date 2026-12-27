@@ -6,7 +6,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use salsa::Setter;
 use tracing::debug;
 
-use super::{ParsedContent, YamlParseError, is_hydra_text, parse};
+use super::{LineEdit, ParsedContent, YamlParseError, is_hydra_text, parse};
 
 /// A salsa input representing a document's source text.
 ///
@@ -123,6 +123,12 @@ pub fn parsed_yaml(db: &dyn salsa::Database, doc: Document) -> ParsedYaml {
     debug!("parsed_yaml: executing (cache miss)");
     let text = doc.text(db);
     ParsedYaml::new(parse(text))
+}
+
+/// The parse of `doc` with `edit` made in it.
+#[salsa::tracked(returns(clone), no_eq, lru = 16)]
+pub fn edited_yaml(db: &dyn salsa::Database, doc: Document, edit: LineEdit) -> ParsedYaml {
+    ParsedYaml::new(parse(&edit.apply(doc.text(db))))
 }
 
 /// Cached YAML parsing for a file on disk, for a config that is not open in the editor.

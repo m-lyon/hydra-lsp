@@ -11,13 +11,15 @@ use salsa::Setter;
 
 use super::path::path_key;
 use crate::rules::DiagnosticRule;
-use crate::yaml::document::{Document, ParsedYaml, parsed_yaml, parsed_yaml_file};
-use crate::yaml::inline_suppressions;
+use crate::yaml::document::{Document, ParsedYaml, edited_yaml, parsed_yaml, parsed_yaml_file};
+use crate::yaml::{LineEdit, inline_suppressions};
 
 /// The text of a config: an open editor buffer, or a file on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigDocument {
     Open(Document),
+    /// An open editor buffer, with a change that completion makes in it.
+    Edited(Document, LineEdit),
     Disk(File),
     /// The Python file of a config that only `ConfigStore` holds.
     Python(File),
@@ -27,6 +29,7 @@ impl ConfigDocument {
     pub fn parsed(self, db: &dyn ruff_db::Db) -> ParsedYaml {
         match self {
             Self::Open(doc) => parsed_yaml(db, doc),
+            Self::Edited(doc, edit) => edited_yaml(db, doc, edit),
             Self::Disk(file) => parsed_yaml_file(db, file),
             Self::Python(_) => ParsedYaml::empty(),
         }
@@ -39,7 +42,7 @@ impl ConfigDocument {
             line.map(inline_suppressions).unwrap_or_default()
         };
         match self {
-            Self::Open(doc) => rules(doc.text(db)),
+            Self::Open(doc) | Self::Edited(doc, _) => rules(doc.text(db)),
             Self::Disk(file) | Self::Python(file) => rules(source_text(db, file).as_str()),
         }
     }
@@ -54,6 +57,10 @@ impl ConfigDocument {
 /// the file on disk.
 pub trait OpenDocuments {
     fn open_document(&self, path: &SystemPath) -> Option<Document>;
+
+    fn config_document(&self, path: &SystemPath) -> Option<ConfigDocument> {
+        self.open_document(path).map(ConfigDocument::Open)
+    }
 }
 
 /// No document is open: every config is read from disk.
@@ -100,6 +107,26 @@ impl OpenSet {
 impl OpenDocuments for OpenSet {
     fn open_document(&self, path: &SystemPath) -> Option<Document> {
         self.by_path.get(&path_key(path)).copied()
+    }
+}
+
+/// The documents of `open`, with `edit` made in `doc`.
+pub(crate) struct EditedOpen<'a> {
+    pub(crate) open: &'a OpenSet,
+    pub(crate) doc: Document,
+    pub(crate) edit: LineEdit,
+}
+
+impl OpenDocuments for EditedOpen<'_> {
+    fn open_document(&self, path: &SystemPath) -> Option<Document> {
+        self.open.open_document(path)
+    }
+
+    fn config_document(&self, path: &SystemPath) -> Option<ConfigDocument> {
+        Some(match self.open_document(path)? {
+            doc if doc == self.doc => ConfigDocument::Edited(doc, self.edit),
+            doc => ConfigDocument::Open(doc),
+        })
     }
 }
 

@@ -372,7 +372,7 @@ fn extract_docstring(body: &[Stmt]) -> Option<String> {
 }
 
 /// Convert an expression to a string representation
-fn expr_to_string(expr: &Expr) -> String {
+pub(super) fn expr_to_string(expr: &Expr) -> String {
     match expr {
         Expr::Name(name) => name.id.to_string(),
         Expr::Attribute(attr) => {
@@ -393,7 +393,14 @@ fn expr_to_string(expr: &Expr) -> String {
             let elements: Vec<String> = list.elts.iter().map(expr_to_string).collect();
             format!("[{}]", elements.join(", "))
         }
-        Expr::StringLiteral(s) => format!("'{}'", s.value),
+        Expr::StringLiteral(s) => {
+            let text = s.value.to_str();
+            let quote = match text.contains('\'') && !text.contains('"') {
+                true => '"',
+                false => '\'',
+            };
+            format!("{quote}{text}{quote}")
+        }
         Expr::NumberLiteral(n) => match &n.value {
             ast::Number::Int(i) => i.to_string(),
             ast::Number::Float(f) => f.to_string(),
@@ -407,6 +414,9 @@ fn expr_to_string(expr: &Expr) -> String {
             }
         }
         Expr::NoneLiteral(_) => "None".to_string(),
+        Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::USub => {
+            format!("-{}", expr_to_string(&unary.operand))
+        }
         Expr::BinOp(binop) => {
             format!(
                 "{} | {}",

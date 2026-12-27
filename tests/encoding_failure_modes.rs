@@ -8,7 +8,7 @@
 //! These diverge for any non-ASCII char (bytes) and for astral chars
 //! (codepoints vs UTF-16).
 
-use hydrust::{CompletionContext, KeywordValue, parse_yaml};
+use hydrust::{CompletionPlace, KeywordValue, parse_yaml};
 use tower_lsp::lsp_types::Position;
 
 /// FM1 (Group C) — cursor column vs byte slicing on a `_target_` value line.
@@ -21,22 +21,17 @@ use tower_lsp::lsp_types::Position;
 #[test]
 fn fm1_completion_at_multibyte_target_value() {
     let content = "# @hydra\nm:\n  _target_: café";
-    let parsed = parse_yaml(content).expect("parse should succeed");
-    let line_text = "  _target_: café";
+    let place = CompletionPlace::at(content, Position::new(2, 16));
 
-    let ctx = parsed.completion_context_at(
-        Position {
-            line: 2,
-            character: 16,
-        },
-        line_text,
-    );
-
-    match ctx {
-        Some(CompletionContext::TargetValue { partial }) => {
-            assert_eq!(partial, "café", "partial should be the full typed value");
+    match place {
+        Some(CompletionPlace::Value { key, text, .. }) => {
+            assert_eq!(key, "_target_");
+            assert_eq!(
+                text.partial, "café",
+                "partial should be the full typed value"
+            );
         }
-        other => panic!("expected TargetValue, got {other:?}"),
+        other => panic!("expected a value, got {other:?}"),
     }
 }
 

@@ -1,5 +1,6 @@
 //! Rendering signatures as text
 
+use super::docstring::ParameterDoc;
 use super::model::{
     ClassInfo, DefaultStyle, FunctionSignature, MethodInfo, ParameterInfo, ParameterKind,
 };
@@ -101,6 +102,37 @@ pub(crate) fn format_method(method: &MethodInfo) -> String {
     };
 
     python_block(&format_callable(&method.signature, decorator, None))
+}
+
+/// Format the parameter `param` for hover. `key` is the keyword argument that `**kwargs` takes.
+pub(crate) fn format_parameter(
+    param: &ParameterInfo,
+    key: Option<&str>,
+    doc: Option<&ParameterDoc>,
+) -> String {
+    let type_hint = doc.and_then(|doc| doc.type_hint.clone());
+    let shown = match key {
+        Some(key) => ParameterInfo {
+            name: key.to_string(),
+            kind: ParameterKind::KeywordOnly,
+            type_annotation: type_hint,
+            default_value: None,
+        },
+        None => ParameterInfo {
+            type_annotation: param.type_annotation.clone().or(type_hint),
+            ..param.clone()
+        },
+    };
+    let label = shown.label(DefaultStyle::Value);
+    let mut text = python_block(&format!("(parameter) {label}"));
+    if key.is_some() {
+        text.push_str(&format!("\npassed via `**{}`", param.name));
+    }
+    if let Some(doc) = doc.filter(|doc| !doc.description.is_empty()) {
+        text.push_str(if key.is_some() { "\n\n" } else { "\n" });
+        text.push_str(&doc.description);
+    }
+    text
 }
 
 fn python_block(code: &str) -> String {

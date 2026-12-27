@@ -18,7 +18,7 @@ mod scalar;
 mod tree;
 
 pub(crate) use comments::inline_suppressions;
-pub use completion::{CompletionContext, completion_context_from_text};
+pub use completion::{CompletedText, CompletionPlace, DefaultPlace, LineEdit};
 pub use defaults::{
     DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, RangedText,
     normalize_config_path,
@@ -33,8 +33,8 @@ pub use keywords::{
 };
 pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
 pub(crate) use load::MAX_DEPTH;
-pub(crate) use lookup::EntryArgument;
 pub use lookup::ResolvedParameterContext;
+pub(crate) use lookup::{ArgumentAtCursor, EntryArgument};
 pub use model::{
     ArgKind, ConfigValue, ContextDirectives, HydraObject, HydraParameter, InstantiateDirectives,
     Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,

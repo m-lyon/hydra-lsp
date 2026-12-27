@@ -1,17 +1,23 @@
 //! Completion in a Hydra document.
 
-use tower_lsp::lsp_types::{CompletionItem, CompletionItemKind, CompletionResponse, Position};
+mod arguments;
+mod defaults;
+mod targets;
+
+use tower_lsp::lsp_types::{
+    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, Position, Range,
+    TextEdit,
+};
 
 use crate::config::OpenSet;
 use crate::database::HydraDatabase;
 use crate::ide::composed_calls::DocumentCompositions;
 use crate::ide::interpolations::{key_completions, unfinished_interpolation};
 use crate::python::environment::PythonConfig;
-use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
-use crate::yaml::{CompletionContext, ConvertMode, InstantiateFlag, completion_context_from_text};
+use crate::yaml::document::{Document, edited_yaml, is_hydra_file};
+use crate::yaml::{CompletedText, CompletionPlace, TARGET_KEY};
 
-/// The completions at `position` of `doc`: the keys of an interpolation that is not closed, else
-/// the values of an instantiate flag.
+/// The completions at `position` of `doc`.
 pub(crate) fn completion_at(
     db: &HydraDatabase,
     python_config: PythonConfig,
@@ -19,87 +25,72 @@ pub(crate) fn completion_at(
     doc: Document,
     position: Position,
 ) -> Option<CompletionResponse> {
-    let line = position.line as usize;
-    let line = doc.text(db).lines().nth(line).unwrap_or_default();
-    let Some(unfinished) = unfinished_interpolation(line, position) else {
-        return completion_context(db, doc, position).and_then(completion_items);
-    };
-    let launches = DocumentCompositions::find(db, python_config, open, doc);
+    let text = doc.text(db);
+    let line = text.lines().nth(position.line as usize).unwrap_or_default();
+    if let Some(unfinished) = unfinished_interpolation(line, position) {
+        let launches = DocumentCompositions::find(db, python_config, open, doc);
+        if launches.is_none() && !is_hydra_file(db, doc) {
+            return None;
+        }
+        return key_completions(db, doc, &unfinished, launches.as_ref());
+    }
+
+    let place = CompletionPlace::at(text, position)?;
+    if let CompletionPlace::Value { key, text, .. } = &place
+        && key == TARGET_KEY
+    {
+        let items = targets::completions(db, python_config, line, text);
+        return Some(CompletionResponse::Array(items));
+    }
+    let edit = place.edit(text, position.line);
+    let launches = DocumentCompositions::find_edited(db, python_config, open, doc, edit);
     if launches.is_none() && !is_hydra_file(db, doc) {
         return None;
     }
-    key_completions(db, doc, &unfinished, launches.as_ref())
+    let parsed = edited_yaml(db, doc, edit);
+    let content = parsed.result().ok();
+    let lookup = arguments::Lookup {
+        db,
+        python_config,
+        content,
+        launches: launches.as_ref(),
+    };
+    let items = match &place {
+        CompletionPlace::Key { text, has_colon } => lookup.names(edit.start(), text, *has_colon),
+        CompletionPlace::Value {
+            key,
+            key_start,
+            text,
+        } => lookup.values(*key_start, key, text),
+        CompletionPlace::Default(place) => {
+            defaults::completions(db, python_config, doc, launches.as_ref(), place)
+        }
+    };
+    (!items.is_empty()).then_some(CompletionResponse::Array(items))
 }
 
-/// What the cursor at `position` completes, or `None` outside a Hydra file.
-///
-/// The cached parse answers on the common path. A line that the parse does
-/// not cover, such as one that is mid-edit, falls back to a scan of the raw
-/// text.
-fn completion_context(
-    db: &dyn salsa::Database,
-    doc: Document,
-    position: Position,
-) -> Option<CompletionContext> {
-    if !is_hydra_file(db, doc) {
-        return None;
+/// The item `label`, which writes `new_text` in `range`.
+fn item(
+    label: impl Into<String>,
+    kind: CompletionItemKind,
+    range: Range,
+    new_text: String,
+) -> CompletionItem {
+    CompletionItem {
+        label: label.into(),
+        kind: Some(kind),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(range, new_text))),
+        ..CompletionItem::default()
     }
-    let text = doc.text(db);
-    let parsed = parsed_yaml(db, doc);
-    if let Ok(content) = parsed.result() {
-        let line_text = text.lines().nth(position.line as usize).unwrap_or("");
-        if let Some(context) = content.completion_context_at(position, line_text) {
-            return Some(context);
-        }
-    }
-    Some(completion_context_from_text(text, position))
 }
 
-/// The items for `context`. Only the values of instantiate flags complete
-/// today.
-fn completion_items(context: CompletionContext) -> Option<CompletionResponse> {
-    match context {
-        CompletionContext::TargetValue { partial } => {
-            // TODO: Implement module/class completion
-            tracing::debug!(%partial, "target completion requested");
-            None
-        }
-        CompletionContext::ParameterKey { target, partial } => {
-            // TODO: Resolve target and get parameter completions
-            tracing::debug!(%target, %partial, "parameter completion requested");
-            None
-        }
-        CompletionContext::InstantiateFlagValue { flag, .. } => {
-            let items = match flag {
-                InstantiateFlag::Partial | InstantiateFlag::Recursive => ["true", "false"]
-                    .into_iter()
-                    .map(|label| CompletionItem {
-                        label: label.to_string(),
-                        kind: Some(CompletionItemKind::VALUE),
-                        detail: Some("Boolean value".to_string()),
-                        ..Default::default()
-                    })
-                    .collect(),
-                InstantiateFlag::Convert => ConvertMode::NAMES
-                    .iter()
-                    .map(|v| CompletionItem {
-                        label: v.to_string(),
-                        kind: Some(CompletionItemKind::ENUM_MEMBER),
-                        detail: Some(format!("{} convert mode", v)),
-                        ..Default::default()
-                    })
-                    .collect(),
-            };
-            Some(CompletionResponse::Array(items))
-        }
-        CompletionContext::ParameterValue {
-            target,
-            parameter,
-            partial,
-        } => {
-            tracing::debug!(%target, %parameter, %partial, "parameter value completion requested");
-            None
-        }
-        CompletionContext::Unknown => None,
-    }
+/// `new_text` for `range` of `text`, with the space that must be before it.
+fn spaced(text: &CompletedText, range: Range, new_text: &str) -> String {
+    let is_at_start = range.start == text.range.start;
+    let space = if text.needs_space && is_at_start {
+        " "
+    } else {
+        ""
+    };
+    format!("{space}{new_text}")
 }

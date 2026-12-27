@@ -13,6 +13,7 @@ mod search_path;
 mod unknown;
 mod view;
 
+pub(crate) use composition::compose_with;
 pub use composition::{Composition, NotComposed, compose};
 pub use defaults::Resolution;
 pub(crate) use defaults::resolve_default;

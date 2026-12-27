@@ -203,8 +203,8 @@ impl ResolvedSearchPath {
         let file_name = self.version_base.file_name(config_path);
         self.known_directories().find_map(|directory| {
             let path = SystemPath::absolute(&*file_name, directory);
-            let document = match open.open_document(&path) {
-                Some(doc) => ConfigDocument::Open(doc),
+            let document = match open.config_document(&path) {
+                Some(document) => document,
                 None => ConfigDocument::Disk(system_path_to_file(db, &path).ok()?),
             };
             Some(ConfigFile { path, document })
