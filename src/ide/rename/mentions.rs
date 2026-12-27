@@ -261,7 +261,7 @@ impl ScopeReader<'_, '_> {
             if !matches!(config.document, ConfigDocument::Python(_)) {
                 self.config(&config.path, config.document, &keys(&config.package));
             }
-            self.defaults(config);
+            self.defaults(id, config);
             self.placement(config);
         }
         for (path, document) in &scope.fragments {
@@ -499,17 +499,23 @@ impl ScopeReader<'_, '_> {
         }
     }
 
-    /// The group and the package of the override key at `span` of `text`.
-    fn choice_key(&mut self, text: &str, span: Span<usize>, site: &dyn Fn(Span<usize>) -> Site) {
+    /// The group and the package of the override key at `span` of `text`. Returns the group.
+    fn choice_key(
+        &mut self,
+        text: &str,
+        span: Span<usize>,
+        site: &dyn Fn(Span<usize>) -> Site,
+    ) -> String {
         let key = &text[span];
         let (group, package) = match key.split_once('@') {
             Some((group, package)) => (group, Some(package)),
             None => (key, None),
         };
-        self.config_path("", text, span_in(text, group), false, site);
+        let path = self.config_path("", text, span_in(text, group), false, site);
         if let Some(package) = package {
-            self.package(&[], Some(group), text, span_in(text, package), site);
+            self.package(&[], Some(group), None, text, span_in(text, package), site);
         }
+        path
     }
 
     /// The interpolations of `text`, the value at `value`.
@@ -591,11 +597,13 @@ impl ScopeReader<'_, '_> {
     }
 
     /// The keys in the package at `span` of `text`, for a config of the group `group` in a config
-    /// at `parent`. With no `group`, `_group_` is a key like any other.
+    /// at `parent`. With no `group`, `_group_` is a key like any other, and so is `_name_` with no
+    /// `config_path` or from `version_base` 1.2.
     fn package(
         &mut self,
         parent: &[String],
         group: Option<&str>,
+        config_path: Option<&str>,
         text: &str,
         span: Span<usize>,
         site: &dyn Fn(Span<usize>) -> Site,
@@ -605,11 +613,12 @@ impl ScopeReader<'_, '_> {
             true => Vec::new(),
             false => parent.to_vec(),
         };
+        let config_path = config_path.filter(|_| self.legacy);
         for part in package.split('.') {
-            match (part, group) {
-                (GLOBAL, _) => path.clear(),
-                ("_here_", _) if part == package => {}
-                ("_group_", Some(group)) => {
+            match (part, group, config_path) {
+                (GLOBAL, ..) => path.clear(),
+                ("_here_", ..) if part == package => {}
+                ("_group_", Some(group), _) => {
                     let group = normalize_config_path(group);
                     let mut above = String::new();
                     for part in group.split('/') {
@@ -624,6 +633,16 @@ impl ScopeReader<'_, '_> {
                         above.push('/');
                     }
                 }
+                ("_name_", _, Some(config_path)) => {
+                    let option = strip_extension(config_path);
+                    let name = self.stem(option.rsplit('/').next().unwrap_or(option));
+                    path.push(name.to_string());
+                    if self.wants(name) {
+                        let link = Site::Link(option.into(), path.join("."), self.mentions.app);
+                        self.mentions.add(Name::Key(path.clone()), link.clone());
+                        self.mentions.add(Name::Option(option.to_string()), link);
+                    }
+                }
                 _ => {
                     if self.wants(part) {
                         self.mentions
@@ -635,8 +654,8 @@ impl ScopeReader<'_, '_> {
         }
     }
 
-    /// The entries of the defaults list of `config`.
-    fn defaults(&mut self, config: &ComposedConfig) {
+    /// The entries of the defaults list of `config`, which is the config `id`.
+    fn defaults(&mut self, id: ConfigId, config: &ComposedConfig) {
         let Some(defaults) = config.defaults(self.mentions.db) else {
             return;
         };
@@ -654,20 +673,33 @@ impl ScopeReader<'_, '_> {
                 None => written.site(span),
             }
         };
+        let dependent = |text: &RangedText| match &stored {
+            Some(stored) => stored.call.to_string(),
+            None => format!("{shown}:{}", text.range.start.line + 1),
+        };
         let holder = parent_group(&config.config_path);
         let parent = keys(&config.package);
-        for DefaultsEntry { kind, .. } in &defaults.entries {
+        for DefaultsEntry { kind, range, .. } in &defaults.entries {
             match kind {
                 DefaultKind::Config(entry) => {
                     let text = &entry.path.text;
-                    if !is_dynamic(text) {
+                    if text.contains("${") {
+                        let site = place(&entry.path);
+                        self.option_interpolations(text, &dependent(&entry.path), &site);
+                    } else if !is_dynamic(text) {
                         self.config_path(holder, text, 0..text.len(), true, &place(&entry.path));
                     }
                     if let Some(package) = &entry.package {
                         let path = entry.config_path(holder);
-                        let span = 0..package.text.len();
-                        let group = Some(parent_group(&path));
-                        self.package(&parent, group, &package.text, span, &place(package));
+                        let group = parent_group(&path);
+                        self.entry_package(
+                            id,
+                            *range,
+                            &parent,
+                            group,
+                            &package.text,
+                            &place(package),
+                        );
                     }
                 }
                 DefaultKind::Group(entry) => {
@@ -677,17 +709,19 @@ impl ScopeReader<'_, '_> {
                         self.config_path(holder, text, 0..text.len(), false, &place(&entry.group));
                     }
                     if let Some(package) = &entry.package {
-                        let span = 0..package.text.len();
-                        self.package(&parent, Some(&group), &package.text, span, &place(package));
+                        self.entry_package(
+                            id,
+                            *range,
+                            &parent,
+                            &group,
+                            &package.text,
+                            &place(package),
+                        );
                     }
                     for option in entry.options.selected() {
                         let span = 0..option.text.len();
                         if option.text.contains("${") {
-                            let line = option.range.start.line + 1;
-                            let entry = match &stored {
-                                Some(stored) => stored.call.to_string(),
-                                None => format!("{shown}:{line}"),
-                            };
+                            let entry = dependent(option);
                             self.option_interpolations(&option.text, &entry, &place(option));
                         } else if !is_dynamic(&option.text) && !is_dynamic(text) {
                             self.config_path(&group, &option.text, span, true, &place(option));
@@ -699,8 +733,37 @@ impl ScopeReader<'_, '_> {
         }
     }
 
-    /// The groups that `text`, the option of a defaults list, names: `${db}` is the option of
-    /// the group `db`. `entry` is where the entry of the option is.
+    /// The keys in `package`, the package of the entry `entry` of the config `id`, for each config
+    /// that the entry selects.
+    fn entry_package(
+        &mut self,
+        id: ConfigId,
+        entry: Range,
+        parent: &[String],
+        group: &str,
+        package: &str,
+        site: &dyn Fn(Span<usize>) -> Site,
+    ) {
+        let configs = self.scope.composition.configs.iter();
+        let selected = configs.filter(|config| {
+            matches!(&config.included_by, Inclusion::Entry { config, entry: range, .. }
+                if *config == id && *range == entry)
+        });
+        let mut paths: Vec<_> = selected
+            .map(|config| Some(config.config_path.as_str()))
+            .collect();
+        if paths.is_empty() {
+            paths.push(None);
+        }
+        for path in paths {
+            let span = 0..package.len();
+            self.package(parent, Some(group), path, package, span, site);
+        }
+    }
+
+    /// The groups that `text`, the option or the path of a defaults list, names: `${db}` is the
+    /// option of the group `db`, and `${db@backup}` is its option at the package `backup`.
+    /// `entry` is where the entry is.
     fn option_interpolations(
         &mut self,
         text: &str,
@@ -709,15 +772,12 @@ impl ScopeReader<'_, '_> {
     ) {
         for found in interpolations(text) {
             if let Some(names) = found.key_path()
-                && let [(name, span)] = names.keys.as_slice()
+                && let [(_, span)] = names.keys.as_slice()
                 && names.dots == 0
             {
-                if self.wants(name) {
-                    let name = Name::Group(name.clone());
-                    self.mentions.add(name, site(span.clone()));
-                }
+                let group = self.choice_key(text, span.clone(), site);
                 if let Some(wanted) = self.mentions.wanted {
-                    let option = Name::Option(format!("{name}/{wanted}"));
+                    let option = Name::Option(format!("{group}/{wanted}"));
                     let site = Site::Dependent(entry.to_string());
                     self.mentions.add(option, site);
                 }
@@ -759,6 +819,7 @@ impl ScopeReader<'_, '_> {
         }
         // Hydra replaces `_group_` in a header only below 1.2.
         let header_group = self.legacy.then_some(config_group);
+        let config_path = Some(config.config_path.as_str());
         let package = keys(&config.package);
         let is_stored = matches!(config.document, ConfigDocument::Python(_));
         if is_stored {
@@ -767,9 +828,14 @@ impl ScopeReader<'_, '_> {
                 stored.and_then(|stored| Some((stored, stored.package.as_ref()?)))
             {
                 let text = &header.package;
-                self.package(&[], header_group, text, 0..text.len(), &|span| {
-                    stored_site(stored, &text[span])
-                });
+                self.package(
+                    &[],
+                    header_group,
+                    config_path,
+                    text,
+                    0..text.len(),
+                    &|span| stored_site(stored, &text[span]),
+                );
                 return;
             }
         } else {
@@ -783,7 +849,7 @@ impl ScopeReader<'_, '_> {
                 };
                 let written = self.written(&config.path, &text);
                 let span = 0..text.text.len();
-                self.package(&[], header_group, &text.text, span, &|span| {
+                self.package(&[], header_group, config_path, &text.text, span, &|span| {
                     written.site(span)
                 });
                 return;

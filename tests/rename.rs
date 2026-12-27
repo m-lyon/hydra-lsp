@@ -503,6 +503,106 @@ async fn a_group_header_gives_the_key_of_the_group_only_below_1_2() {
 }
 
 #[tokio::test]
+async fn an_interpolation_of_a_defaults_list_changes_with_each_part_of_its_group() {
+    let mut ctx = launched(&[
+        (
+            "config.yaml",
+            "defaults:\n  - db/engine: inno\n  - db/engine@backup: my\n  - tuning: ${db/engine}_fast\n  - copies: ${db/engine@backup}\n  - combos/${db/engine}_x\n",
+        ),
+        ("db/engine/inno.yaml", "size: 1\n"),
+        ("db/engine/my.yaml", "size: 2\n"),
+        ("tuning/inno_fast.yaml", "a: 1\n"),
+        ("copies/my.yaml", "b: 1\n"),
+        ("combos/inno_x.yaml", "c: 1\n"),
+    ])
+    .await;
+    let config = "conf/config.yaml";
+    let motor: &[&str] = &[
+        "conf/config.yaml:2: - db/motor: inno",
+        "conf/config.yaml:3: - db/motor@backup: my",
+        "conf/config.yaml:4: - tuning: ${db/motor}_fast",
+        "conf/config.yaml:5: - copies: ${db/motor@backup}",
+        "conf/config.yaml:6: - combos/${db/motor}_x",
+        "conf/db/engine -> conf/db/motor",
+    ];
+    let data: &[&str] = &[
+        "conf/config.yaml:2: - data/engine: inno",
+        "conf/config.yaml:3: - data/engine@backup: my",
+        "conf/config.yaml:4: - tuning: ${data/engine}_fast",
+        "conf/config.yaml:5: - copies: ${data/engine@backup}",
+        "conf/config.yaml:6: - combos/${data/engine}_x",
+        "conf/db -> conf/data",
+    ];
+    let copy: &[&str] = &[
+        "conf/config.yaml:3: - db/engine@copy: my",
+        "conf/config.yaml:5: - copies: ${db/engine@copy}",
+    ];
+    let renames = [
+        (config, "db/engi|ne: inno", "motor", motor),
+        (config, "combos/${db/engi|ne", "motor", motor),
+        (config, "d|b/engine: inno", "data", data),
+        (config, "back|up: my", "copy", copy),
+    ];
+    check(&mut ctx, &renames).await;
+
+    let found = rename(&mut ctx, config, "engine: in|no", "innodb").await;
+    let expected = [
+        "conf/config.yaml:2: - db/engine: innodb",
+        "conf/db/engine/inno.yaml -> conf/db/engine/innodb.yaml",
+    ];
+    assert_eq!(found.unwrap(), expected);
+    let message = "The defaults-list entries at conf/config.yaml:4, conf/config.yaml:5, conf/config.yaml:6 use `inno` in the name of a config. Check the files that they select.";
+    assert_eq!(shown(&mut ctx).await, [message]);
+}
+
+#[tokio::test]
+async fn an_option_changes_with_the_key_that_a_name_package_gives_only_below_1_2() {
+    for (version, is_linked) in [("'1.1'", true), ("'1.2'", false)] {
+        let launcher = LAUNCHER.replace("VERSION", version);
+        let files = [
+            ("launch.py", launcher.as_str()),
+            ("hydrust.toml", PROJECT),
+            (
+                "conf/config.yaml",
+                "defaults:\n  - model: vit\n  - db@_group_._name_.x: mysql\n  - _self_\na: ${model.vit.depth}\nb: ${db.mysql.x.port}\n",
+            ),
+            (
+                "conf/model/vit.yaml",
+                "# @package _group_._name_\ndepth: 1\n",
+            ),
+            ("conf/db/mysql.yaml", "port: 1\n"),
+        ];
+        let mut ctx = workspace(&files, true).await;
+        let config = "conf/config.yaml";
+        let vit: &[&str] = &[
+            "conf/config.yaml:2: - model: vit2",
+            "conf/config.yaml:5: a: ${model.vit2.depth}",
+            "conf/model/vit.yaml -> conf/model/vit2.yaml",
+        ];
+        let mysql: &[&str] = &[
+            "conf/config.yaml:3: - db@_group_._name_.x: maria",
+            "conf/config.yaml:6: b: ${db.maria.x.port}",
+            "conf/db/mysql.yaml -> conf/db/maria.yaml",
+        ];
+        if is_linked {
+            let renames = [
+                (config, "model: v|it", "vit2", vit),
+                (config, "model.v|it", "vit2", vit),
+                (config, "x: my|sql", "maria", mysql),
+                (config, "db.my|sql", "maria", mysql),
+            ];
+            check(&mut ctx, &renames).await;
+        } else {
+            let renames = [
+                (config, "model: v|it", "vit2", &[vit[0], vit[2]][..]),
+                (config, "x: my|sql", "maria", &[mysql[0], mysql[2]][..]),
+            ];
+            check(&mut ctx, &renames).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_key_changes_in_the_resolvers_that_read_it() {
     let project = format!("{PROJECT}overrides = [\"+o=${{oc.select:db.port,1}}\"]\n");
     let launcher = LAUNCHER.replace("VERSION", "None");
