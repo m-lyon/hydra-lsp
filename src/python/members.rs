@@ -34,6 +34,16 @@ pub(crate) fn target_members(
     config: PythonConfig,
     owner: &str,
 ) -> BTreeMap<String, MemberKind> {
+    members_of(db, config, TargetString::new(db, owner.to_string()))
+}
+
+#[salsa::tracked(returns(clone), lru = 64)]
+fn members_of<'db>(
+    db: &'db dyn ty_python_semantic::Db,
+    config: PythonConfig,
+    owner: TargetString<'db>,
+) -> BTreeMap<String, MemberKind> {
+    let owner = owner.value(db);
     let environment = resolver_environment(db, config);
     if owner.is_empty() {
         let modules = list_modules(db, environment).iter().map(|module| {

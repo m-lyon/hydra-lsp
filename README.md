@@ -32,7 +32,10 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Values (string, number, and property tokens)
   - Interpolations (variable and function tokens)
 - ✅ **Completion**: Provides suggestions for:
-  - the keys of an interpolation
+  - `_target_` paths
+  - Argument names and values
+  - Defaults-list groups and options
+  - The keys of an interpolation
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features
