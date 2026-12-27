@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0]
 
 - A config can now be checked in the context it runs in.
 - Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main`, `--compose` and Hydra overrides.
@@ -56,6 +56,10 @@
 - Fix: Definitions under `if sys.version_info` and `if sys.platform` branches now resolve, and imports under them are followed, according to the environment's Python version and the host platform.
 - Fix: A method or nested class no longer stands in for a name that the module binds itself, such as through `from x import Name`. Before, `pkg.Name` could resolve to a method `Name` in some class of `pkg`.
 - Fix: A config named with its `.yml` extension, such as `- model: resnet.yml`, `model=resnet.yml` or `config_name="config.yml"`, is no longer reported as missing when Hydra loads it.
+- Fix: A YAML file with deep nesting, or with nested aliases that expand to a very large config, no longer stops the server or `hydrust check`. It gets a `yaml-syntax-error`.
+- Fix: A `# hydrust: ignore[...]` comment no longer changes which overload hover, signature help and the checks use.
+- Fix: `hydrust check` now applies `--ignore`, `--warn`, `--info` and `--hint` to `yaml-syntax-error`.
+- Fix: The booleans `yes`, `no`, `on` and `off` now have the semantic token of a boolean.
 
 ## [0.8.0]
 

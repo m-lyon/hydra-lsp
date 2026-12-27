@@ -2,7 +2,7 @@ mod classify;
 pub(crate) mod definition;
 mod env;
 pub(crate) mod environment;
-mod extract;
+pub(crate) mod extract;
 pub(crate) mod format;
 mod import_resolver;
 pub(crate) mod location;

@@ -11,10 +11,10 @@ use crate::compose::Composition;
 use crate::config::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
 use crate::rules::DiagnosticRule;
 use crate::yaml::{
-    ARGS_KEY, ArgKind, CONVERT_KEY, ConfigScalar, ConfigValue, ConvertMode, HYDRA_KEYWORDS,
-    HydraObject, HydraParameter, InlineArgsText, InstantiateOptions, KeywordValue, MissingValue,
-    PARTIAL_KEY, Parameter, PositionedValue, RECURSIVE_KEY, Scalar, TARGET_KEY, YamlValue,
-    is_interpolation, line_range, utf16_len,
+    ARGS_KEY, ArgKind, CONVERT_KEY, ConfigValue, ConvertMode, HYDRA_KEYWORDS, HydraObject,
+    HydraParameter, InlineArgsText, InstantiateOptions, KeywordValue, MissingValue, PARTIAL_KEY,
+    Parameter, PositionedValue, RECURSIVE_KEY, Scalar, TARGET_KEY, YamlValue, is_interpolation,
+    line_range, utf16_len,
 };
 
 /// The call that `node`, a node of `composition`, describes. Its positions are made up.
@@ -173,8 +173,8 @@ impl<'a> ComposedObjects<'a> {
             target: self.target(target, text),
             parameters: Vec::new(),
             suppressed_rules: self.ignored(target.key_source),
-            partial: self.keyword(mapping, PARTIAL_KEY, bool_value),
-            recursive: self.keyword(mapping, RECURSIVE_KEY, bool_value),
+            partial: self.keyword(mapping, PARTIAL_KEY, Scalar::as_bool),
+            recursive: self.keyword(mapping, RECURSIVE_KEY, Scalar::as_bool),
             convert: self.keyword(mapping, CONVERT_KEY, convert_value),
             args: None,
             instantiate_options: options.or(self.file_options(target.key_source)),
@@ -319,15 +319,7 @@ impl<'a> ComposedObjects<'a> {
 
     fn yaml_value(&self, node: &ComposedNode) -> YamlValue {
         match &node.kind {
-            ComposedKind::Scalar(scalar) => match scalar.config_value() {
-                ConfigScalar::Null => YamlValue::Null,
-                ConfigScalar::Bool(value) => YamlValue::Bool(value),
-                ConfigScalar::Int(Some(value)) => YamlValue::Integer(value),
-                ConfigScalar::Int(None) | ConfigScalar::Float => {
-                    YamlValue::Float(scalar.text.replace('_', "").parse().unwrap_or_default())
-                }
-                ConfigScalar::Str(text) => YamlValue::String(text.to_string()),
-            },
+            ComposedKind::Scalar(scalar) => YamlValue::of(scalar),
             ComposedKind::Sequence(items) => YamlValue::Sequence(
                 items
                     .iter()
@@ -428,7 +420,7 @@ fn with_keys_of(mapping: &ComposedMapping, options: InstantiateOptions) -> Insta
     let value = |key| mapping.entry(key).map(|entry| &entry.value);
     options.overridden_by(
         value(CONVERT_KEY).map(|node| keyword_value(node, convert_value)),
-        value(RECURSIVE_KEY).map(|node| keyword_value(node, bool_value)),
+        value(RECURSIVE_KEY).map(|node| keyword_value(node, Scalar::as_bool)),
     )
 }
 
@@ -449,13 +441,6 @@ fn plain_value(node: &ComposedNode) -> ConfigValue {
         }
         ComposedKind::Scalar(scalar) => ConfigValue::Scalar(scalar.clone()),
         ComposedKind::Other => ConfigValue::Other,
-    }
-}
-
-fn bool_value(scalar: &Scalar) -> Option<bool> {
-    match scalar.config_value() {
-        ConfigScalar::Bool(value) => Some(value),
-        _ => None,
     }
 }
 

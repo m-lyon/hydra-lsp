@@ -6,8 +6,7 @@ use crate::common::*;
 
 #[tokio::test]
 async fn test_signature_help_class() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -38,8 +37,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_function() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -68,8 +66,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_not_on_target_line() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -89,8 +86,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_active_parameter() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -116,8 +112,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_unknown_parameter() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -149,8 +144,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_positional_args_highlights_star_args() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // complex_function(pos_only, /, regular, *args, keyword_only, another_kw=None, **kwargs)
     let content = r#"# @hydra
@@ -189,8 +183,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_keyword_only_with_complex_function() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // complex_function(pos_only, /, regular, *args, keyword_only, another_kw=None, **kwargs)
     let content = r#"# @hydra
@@ -226,8 +219,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_variadic_function() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // variadic_function(*args, **kwargs)
     let content = r#"# @hydra
@@ -274,8 +266,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_positional_args_highlights_star_args_inline() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // complex_function(pos_only, /, regular, *args, keyword_only, another_kw=None, **kwargs)
     let content = r#"# @hydra
@@ -305,8 +296,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_inline_args_cursor_per_item() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // complex_function(pos_only, /, regular, *args, keyword_only, another_kw=None, **kwargs)
     // Signature params (after filtering): pos_only, regular, *args, keyword_only, another_kw, **kwargs
@@ -362,8 +352,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_args_trigger_dash() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -389,8 +378,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_args_trigger_bracket() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -409,8 +397,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_args_trigger_comma() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -429,8 +416,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_keyword_args_should_not_match_star_args() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // variadic_function(*args, **kwargs)
     // A YAML key "args" should NOT match "*args" — it's an unknown keyword parameter
@@ -465,8 +451,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_no_trigger_on_args_colon() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Document state when user has just typed "_args_:" (no bracket yet)
     let content = r#"# @hydra
@@ -487,8 +472,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_inline_args_comma_advances_highlight() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Simulate the state after the user types a comma: _args_: [1,]
     // (editor auto-closes the bracket)
@@ -516,8 +500,7 @@ test:
 
 #[tokio::test]
 async fn test_signature_help_empty_args_list() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // _args_: [] — empty inline flow sequence
     let content = r#"# @hydra
@@ -551,8 +534,7 @@ test:
 /// and an instantiate flag on the same line gets none.
 #[tokio::test]
 async fn test_signature_help_flow_mapping_entries() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test: {_target_: my_module.DataLoader, _partial_: true, shuffle: true, batch_size: 32}

@@ -210,102 +210,63 @@ fn format_definition(
 mod tests {
     use super::*;
     use crate::python::model::SourceRange;
+    use crate::python::test_support::{sig_for, sig_param};
 
-    // ==================== format_signature tests ====================
+    fn param(name: &str, annotation: Option<&str>, default: Option<&str>) -> ParameterInfo {
+        ParameterInfo {
+            type_annotation: annotation.map(str::to_string),
+            default_value: default.map(str::to_string),
+            ..sig_param(name, ParameterKind::PositionalOrKeyword)
+        }
+    }
+
+    fn class(docstring: Option<&str>, init_parameters: Option<Vec<ParameterInfo>>) -> ClassInfo {
+        ClassInfo {
+            name: "TestClass".to_string(),
+            base_classes: vec![],
+            docstring: docstring.map(str::to_string),
+            init_signature: init_parameters.map(|parameters| sig_for("__init__", parameters)),
+            new_signature: None,
+            all_bases_resolved: true,
+            range: SourceRange::default(),
+        }
+    }
 
     #[test]
     fn test_format_simple_signature() {
-        let sig = FunctionSignature {
-            name: "test_func".to_string(),
-            parameters: vec![],
-            return_type: None,
-            docstring: None,
-            is_overloaded: false,
-            overloads: Vec::new(),
-            range: SourceRange::default(),
-        };
-
-        let formatted = format_function(&sig);
-        assert!(formatted.contains("def test_func()"));
-        assert!(formatted.starts_with("```python"));
-        assert!(formatted.contains("```"));
+        let formatted = format_function(&sig_for("test_func", vec![]));
+        assert!(formatted.starts_with("```python\ndef test_func()"));
+        assert!(formatted.trim_end().ends_with("```"));
     }
 
     #[test]
     fn test_format_signature_with_params() {
-        let sig = FunctionSignature {
-            name: "test_func".to_string(),
-            parameters: vec![
-                ParameterInfo {
-                    name: "x".to_string(),
-                    kind: ParameterKind::PositionalOrKeyword,
-                    type_annotation: Some("int".to_string()),
-                    default_value: None,
-                },
-                ParameterInfo {
-                    name: "y".to_string(),
-                    kind: ParameterKind::PositionalOrKeyword,
-                    type_annotation: Some("str".to_string()),
-                    default_value: Some("'hello'".to_string()),
-                },
-            ],
+        let parameters = vec![
+            param("x", Some("int"), None),
+            param("y", Some("str"), Some("'hello'")),
+        ];
+        let formatted = format_function(&FunctionSignature {
             return_type: Some("bool".to_string()),
             docstring: Some("Test docstring".to_string()),
-            is_overloaded: false,
-            overloads: Vec::new(),
-            range: SourceRange::default(),
-        };
-
-        let formatted = format_function(&sig);
+            ..sig_for("test_func", parameters)
+        });
         assert!(formatted.contains("def test_func(x: int, y: str = 'hello') -> bool"));
         assert!(formatted.contains("Test docstring"));
     }
 
     #[test]
     fn test_format_signature_with_variadic() {
-        let sig = FunctionSignature {
-            name: "test_func".to_string(),
-            parameters: vec![
-                ParameterInfo {
-                    name: "args".to_string(),
-                    kind: ParameterKind::VarPositional,
-                    type_annotation: None,
-                    default_value: None,
-                },
-                ParameterInfo {
-                    name: "kwargs".to_string(),
-                    kind: ParameterKind::VarKeyword,
-                    type_annotation: None,
-                    default_value: None,
-                },
-            ],
-            return_type: None,
-            docstring: None,
-            is_overloaded: false,
-            overloads: Vec::new(),
-            range: SourceRange::default(),
-        };
-
-        let formatted = format_function(&sig);
-        assert!(formatted.contains("*args"));
-        assert!(formatted.contains("**kwargs"));
+        let parameters = vec![
+            sig_param("args", ParameterKind::VarPositional),
+            sig_param("kwargs", ParameterKind::VarKeyword),
+        ];
+        let formatted = format_function(&sig_for("test_func", parameters));
+        assert!(formatted.contains("def test_func(*args, **kwargs)"));
     }
-
-    // ==================== format_class tests ====================
 
     #[test]
     fn test_format_simple_class() {
-        let class_info = ClassInfo {
-            name: "TestClass".to_string(),
-            base_classes: vec![],
-            docstring: Some("A test class".to_string()),
-            init_signature: None,
-            new_signature: None,
-            all_bases_resolved: true,
-            range: SourceRange::default(),
-        };
-
-        let formatted = format_class(&class_info);
+        let formatted = format_class(&class(Some("A test class"), None));
         assert!(formatted.contains("class TestClass"));
         assert!(formatted.contains("A test class"));
         assert!(formatted.starts_with("```python"));
@@ -313,116 +274,43 @@ mod tests {
 
     #[test]
     fn test_format_class_with_init() {
-        let class_info = ClassInfo {
-            name: "TestClass".to_string(),
-            base_classes: vec![],
-            docstring: Some("A test class".to_string()),
-            range: SourceRange::default(),
-            init_signature: Some(FunctionSignature {
-                name: "__init__".to_string(),
-                parameters: vec![
-                    ParameterInfo {
-                        name: "self".to_string(),
-                        kind: ParameterKind::PositionalOrKeyword,
-                        type_annotation: None,
-                        default_value: None,
-                    },
-                    ParameterInfo {
-                        name: "value".to_string(),
-                        kind: ParameterKind::PositionalOrKeyword,
-                        type_annotation: Some("int".to_string()),
-                        default_value: None,
-                    },
-                ],
-                return_type: None,
-                docstring: None,
-                is_overloaded: false,
-                overloads: Vec::new(),
-                range: SourceRange::default(),
-            }),
-            new_signature: None,
-            all_bases_resolved: true,
-        };
-
-        let formatted = format_class(&class_info);
+        let parameters = vec![param("self", None, None), param("value", Some("int"), None)];
+        let formatted = format_class(&class(Some("A test class"), Some(parameters)));
         assert!(formatted.contains("class TestClass:"));
         assert!(
             formatted.contains("def __init__(self, value: int):"),
-            "Expected __init__ method in formatted output, got: \"{}\"",
-            formatted
+            "got: {formatted}"
         );
         assert!(formatted.contains("A test class"));
     }
 
     #[test]
     fn test_format_class_with_defaults() {
-        let class_info = ClassInfo {
-            name: "TestClass".to_string(),
-            base_classes: vec![],
-            docstring: None,
-            range: SourceRange::default(),
-            init_signature: Some(FunctionSignature {
-                name: "__init__".to_string(),
-                parameters: vec![
-                    ParameterInfo {
-                        name: "self".to_string(),
-                        kind: ParameterKind::PositionalOrKeyword,
-                        type_annotation: None,
-                        default_value: None,
-                    },
-                    ParameterInfo {
-                        name: "name".to_string(),
-                        kind: ParameterKind::PositionalOrKeyword,
-                        type_annotation: Some("str".to_string()),
-                        default_value: Some("'default'".to_string()),
-                    },
-                ],
-                return_type: None,
-                docstring: None,
-                is_overloaded: false,
-                overloads: Vec::new(),
-                range: SourceRange::default(),
-            }),
-            new_signature: None,
-            all_bases_resolved: true,
-        };
-
-        let formatted = format_class(&class_info);
+        let parameters = vec![
+            param("self", None, None),
+            param("name", Some("str"), Some("'default'")),
+        ];
+        let formatted = format_class(&class(None, Some(parameters)));
         assert!(formatted.contains("name: str = 'default'"));
     }
 
     #[test]
     fn test_format_classmethod() {
-        let method_info = MethodInfo {
+        let parameters = vec![
+            param("cls", None, None),
+            param("config", Some("dict"), None),
+        ];
+        let formatted = format_method(&MethodInfo {
             class_name: "MyClass".to_string(),
             method_name: "from_config".to_string(),
             signature: FunctionSignature {
-                name: "from_config".to_string(),
-                parameters: vec![
-                    ParameterInfo {
-                        name: "cls".to_string(),
-                        kind: ParameterKind::PositionalOrKeyword,
-                        type_annotation: None,
-                        default_value: None,
-                    },
-                    ParameterInfo {
-                        name: "config".to_string(),
-                        kind: ParameterKind::PositionalOrKeyword,
-                        type_annotation: Some("dict".to_string()),
-                        default_value: None,
-                    },
-                ],
                 return_type: Some("MyClass".to_string()),
                 docstring: Some("Create from config".to_string()),
-                is_overloaded: false,
-                overloads: Vec::new(),
-                range: SourceRange::default(),
+                ..sig_for("from_config", parameters)
             },
             is_classmethod: true,
             is_staticmethod: false,
-        };
-
-        let formatted = format_method(&method_info);
+        });
         assert!(formatted.contains("@classmethod"));
         assert!(formatted.contains("def from_config(cls, config: dict) -> MyClass"));
         assert!(formatted.contains("Create from config"));
@@ -430,28 +318,16 @@ mod tests {
 
     #[test]
     fn test_format_staticmethod() {
-        let method_info = MethodInfo {
+        let formatted = format_method(&MethodInfo {
             class_name: "MyClass".to_string(),
             method_name: "helper".to_string(),
             signature: FunctionSignature {
-                name: "helper".to_string(),
-                parameters: vec![ParameterInfo {
-                    name: "value".to_string(),
-                    kind: ParameterKind::PositionalOrKeyword,
-                    type_annotation: Some("int".to_string()),
-                    default_value: None,
-                }],
                 return_type: Some("int".to_string()),
-                docstring: None,
-                is_overloaded: false,
-                overloads: Vec::new(),
-                range: SourceRange::default(),
+                ..sig_for("helper", vec![param("value", Some("int"), None)])
             },
             is_classmethod: false,
             is_staticmethod: true,
-        };
-
-        let formatted = format_method(&method_info);
+        });
         assert!(formatted.contains("@staticmethod"));
         assert!(formatted.contains("def helper(value: int) -> int"));
     }

@@ -1,12 +1,14 @@
 //! The launches that the open documents and the project file give.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 
 use crate::compose::{Composition, compose};
-use crate::config::{Context, OpenDocuments, OpenSet, path_key, same_path};
+use crate::config::{Context, OpenDocuments, OpenSet, path_key, same_path, slashed};
 use crate::context::{
     ContextOrigin, FileContext, FileContexts, ProjectFile, WildcardOptions, can_find_primary,
     file_contexts, load_project_file,
@@ -15,7 +17,8 @@ use crate::python::environment::PythonConfig;
 use crate::yaml::ContextDirectives;
 use crate::yaml::document::{Document, parsed_yaml};
 
-/// The contexts of the document `doc`: from its `run` directives, else from `project`.
+/// The contexts of the document `doc`: those of its `run` directives, of `project` and of the
+/// Python calls that name it.
 /// A document that does not parse has none. `None` when `doc` has no path.
 pub fn document_file_contexts(
     db: &dyn ty_python_semantic::Db,
@@ -38,8 +41,10 @@ pub fn document_file_contexts(
 
 /// The launches that the open documents and the project file give.
 pub struct OpenLaunches<'a> {
-    open: &'a OpenSet,
+    pub(super) open: &'a OpenSet,
     project: Option<ProjectFile>,
+    /// The contexts of each document that were found before.
+    contexts: RefCell<HashMap<Document, Option<Rc<FileContexts>>>>,
 }
 
 impl<'a> OpenLaunches<'a> {
@@ -47,7 +52,11 @@ impl<'a> OpenLaunches<'a> {
     /// cannot be read is logged where it is parsed, and gives no launch.
     pub fn new(db: &dyn ty_python_semantic::Db, python: PythonConfig, open: &'a OpenSet) -> Self {
         let project = load_project_file(db, python.workspace_root(db)).unwrap_or(None);
-        Self { open, project }
+        Self {
+            open,
+            project,
+            contexts: RefCell::default(),
+        }
     }
 
     /// The composed launches that load `doc`: those of its contexts, or if it has none, those
@@ -62,7 +71,7 @@ impl<'a> OpenLaunches<'a> {
             return Vec::new();
         };
         let own = self.runnable_contexts(db, python, doc);
-        self.launches(db, python, doc, own.as_ref())
+        self.launches(db, python, doc, own.as_deref())
             .into_iter()
             .map(|FileContext { context, .. }| {
                 let composition = compose(db, python, &context);
@@ -89,12 +98,13 @@ impl<'a> OpenLaunches<'a> {
             let Some(contexts) = contexts else {
                 continue;
             };
-            for FileContext { context, origin } in contexts.contexts {
+            for FileContext { context, origin } in &contexts.contexts {
                 // The directive and the pattern are of the other document.
                 let origin = ContextOrigin {
-                    python_call: origin.python_call,
+                    python_call: origin.python_call.clone(),
                     ..ContextOrigin::default()
                 };
+                let context = context.clone();
                 let launch = FileContext { context, origin };
                 if !launches.contains(&launch) {
                     launches.push(launch);
@@ -218,9 +228,9 @@ impl<'a> OpenLaunches<'a> {
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         doc: Document,
-    ) -> Option<FileContexts> {
+    ) -> Option<Rc<FileContexts>> {
         self.contexts(db, python, doc)
-            .filter(FileContexts::is_runnable)
+            .filter(|contexts| contexts.is_runnable())
     }
 
     /// The contexts of `doc`. `None` when it has no path.
@@ -229,15 +239,16 @@ impl<'a> OpenLaunches<'a> {
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         doc: Document,
-    ) -> Option<FileContexts> {
-        document_file_contexts(
-            db,
-            python,
-            self.open,
-            self.project.as_ref(),
-            WildcardOptions::Skip,
-            doc,
-        )
+    ) -> Option<Rc<FileContexts>> {
+        if let Some(found) = self.contexts.borrow().get(&doc) {
+            return found.clone();
+        }
+        let project = self.project.as_ref();
+        let wildcards = WildcardOptions::Skip;
+        let found = document_file_contexts(db, python, self.open, project, wildcards, doc);
+        let found = found.map(Rc::new);
+        self.contexts.borrow_mut().insert(doc, found.clone());
+        found
     }
 
     /// Whether the file `path` is open and has no context of its own, so it shows the
@@ -260,10 +271,8 @@ pub(crate) fn shown_path(
     python: PythonConfig,
     path: &SystemPath,
 ) -> String {
-    path.strip_prefix(python.workspace_root(db))
-        .unwrap_or(path)
-        .as_str()
-        .replace('\\', "/")
+    let shown = path.strip_prefix(python.workspace_root(db)).unwrap_or(path);
+    slashed(shown)
 }
 
 /// The launch as a command line: its primary config and overrides.

@@ -238,6 +238,15 @@ pub(super) fn assigned_value<'a>(stmt: &'a Stmt, name: &str) -> Option<Option<&'
     }
 }
 
+/// Whether `*args` or `**kwargs` can set any argument of `call`.
+pub(crate) fn has_unpacking(call: &ast::ExprCall) -> bool {
+    call.arguments
+        .keywords
+        .iter()
+        .any(|keyword| keyword.arg.is_none())
+        || call.arguments.args.iter().any(Expr::is_starred_expr)
+}
+
 /// Whether `expr` is the bare name `name`.
 fn is_bare_name(expr: &Expr, name: &str) -> bool {
     matches!(expr, Expr::Name(n) if n.id.as_str() == name)

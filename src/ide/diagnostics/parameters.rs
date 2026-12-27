@@ -18,7 +18,8 @@ struct KeywordArg<'a> {
 struct ArgumentBinding<'a> {
     hydra_obj: &'a HydraObject,
     display_name: &'a str,
-    suppressions: &'a HashSet<DiagnosticRule>,
+    /// The rules that are off for the file. `None` when no rule is off, also not for a node.
+    suppressions: Option<&'a HashSet<DiagnosticRule>>,
     params: Vec<&'a ParameterInfo>,
     has_var_positional: bool,
     has_var_keyword: bool,
@@ -32,7 +33,7 @@ impl<'a> ArgumentBinding<'a> {
         signature: &'a FunctionSignature,
         display_name: &'a str,
         implicit_param: Option<&str>,
-        suppressions: &'a HashSet<DiagnosticRule>,
+        suppressions: Option<&'a HashSet<DiagnosticRule>>,
     ) -> Self {
         let has_kind = |kind| signature.parameters.iter().any(|p| p.kind == kind);
         let keywords = hydra_obj
@@ -69,12 +70,14 @@ impl<'a> ArgumentBinding<'a> {
 
     /// Whether `rule` is off for the whole file or this node.
     fn rule_suppressed(&self, rule: DiagnosticRule) -> bool {
-        self.hydra_obj.rule_suppressed(rule, self.suppressions)
+        self.suppressions
+            .is_some_and(|rules| self.hydra_obj.rule_suppressed(rule, rules))
     }
 
     /// Whether `rule` is off for `arg`, which may also suppress it itself.
     fn suppressed_at(&self, rule: DiagnosticRule, arg: &KeywordArg) -> bool {
-        self.rule_suppressed(rule) || arg.param.suppressed_rules.contains(&rule)
+        self.rule_suppressed(rule)
+            || self.suppressions.is_some() && arg.param.suppressed_rules.contains(&rule)
     }
 
     /// A diagnostic on `arg`'s key.
@@ -130,6 +133,31 @@ pub(crate) fn validate_parameters(
     implicit_param: Option<&str>,
     suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
+    let binding = ArgumentBinding::new(
+        hydra_obj,
+        signature,
+        display_name,
+        implicit_param,
+        Some(suppressions),
+    );
+    problems(&binding, signature)
+}
+
+/// Whether `signature` accepts the arguments that `hydra_obj` passes: its keys, its `_args_`
+/// count and, unless it is `_partial_`, every required parameter. An `ignore` comment does not
+/// change this.
+pub(crate) fn accepts_arguments(
+    hydra_obj: &HydraObject,
+    signature: &FunctionSignature,
+    implicit_param: Option<&str>,
+) -> bool {
+    let binding = ArgumentBinding::new(hydra_obj, signature, "", implicit_param, None);
+    problems(&binding, signature)
+        .iter()
+        .all(|found| DiagnosticRule::of(found) == Some(DiagnosticRule::KwargsArgument))
+}
+
+fn problems(binding: &ArgumentBinding, signature: &FunctionSignature) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
     // An overloaded symbol is only represented here by its first declaration,
@@ -138,18 +166,11 @@ pub(crate) fn validate_parameters(
         return diagnostics;
     }
 
-    let binding = ArgumentBinding::new(
-        hydra_obj,
-        signature,
-        display_name,
-        implicit_param,
-        suppressions,
-    );
-    check_positional_only_keywords(&binding, &mut diagnostics);
-    check_unknown_keywords(&binding, &mut diagnostics);
-    check_missing_arguments(&binding, &mut diagnostics);
-    check_already_assigned(&binding, &mut diagnostics);
-    check_too_many_positional(&binding, &mut diagnostics);
+    check_positional_only_keywords(binding, &mut diagnostics);
+    check_unknown_keywords(binding, &mut diagnostics);
+    check_missing_arguments(binding, &mut diagnostics);
+    check_already_assigned(binding, &mut diagnostics);
+    check_too_many_positional(binding, &mut diagnostics);
     diagnostics
 }
 

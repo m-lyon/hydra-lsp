@@ -318,6 +318,39 @@ fn test_unparseable_file_is_reported_as_a_json_failure() {
 }
 
 #[test]
+fn test_the_level_of_yaml_syntax_error_applies_to_an_unparseable_file() {
+    let dir = workspace_with(&[("bad.yaml", UNPARSEABLE_CONFIG)]);
+    let check = |level: &str| {
+        let args = [
+            ".",
+            level,
+            "yaml-syntax-error",
+            "--output-format",
+            "compact",
+        ];
+        let result = check_in(dir.path(), &args);
+        (result.code, result.stdout)
+    };
+
+    let (code, stdout) = check("--ignore");
+    assert_eq!((code, stdout.contains("OK")), (0, true), "got: {stdout}");
+    let (code, stdout) = check("--warn");
+    let expected = "bad.yaml:1:1: warning: [yaml-syntax-error] YAML syntax error: ";
+    assert_eq!(
+        (code, stdout.starts_with(expected)),
+        (0, true),
+        "got: {stdout}"
+    );
+    let (code, stdout) = check("--error");
+    let expected = "bad.yaml:1:1: error: [parse-error] Failed to parse YAML: ";
+    assert_eq!(
+        (code, stdout.starts_with(expected)),
+        (1, true),
+        "got: {stdout}"
+    );
+}
+
+#[test]
 fn test_json_summary_total_matches_the_diagnostics_reported() {
     let dir = workspace_with(&[("a.yaml", BROKEN_CONFIG), ("bad.yaml", UNPARSEABLE_CONFIG)]);
 

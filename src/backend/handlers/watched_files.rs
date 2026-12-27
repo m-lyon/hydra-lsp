@@ -3,6 +3,7 @@ use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType};
 
 use crate::backend::HydraLspBackend;
+use crate::backend::capabilities::DiagnosticDelivery;
 use crate::context::{PROJECT_FILE_NAMES, is_project_file_name};
 use crate::yaml::is_yaml_path;
 
@@ -129,29 +130,18 @@ impl HydraLspBackend {
             return;
         }
 
-        // Pull clients with refresh support: a single `workspace/diagnostic/refresh`
-        // nudges the client to re-pull every open document — no per-doc work here.
-        if negotiated.pull_diagnostics && negotiated.diagnostic_refresh {
-            self.outbox.workspace_diagnostic_refresh();
-            return;
-        }
-
-        // A pull client without `workspace/diagnostic/refresh` has no
-        // server-driven refresh channel: we cannot nudge it to re-pull, and
-        // pushing would duplicate diagnostics into a second client-side
-        // collection. Diagnostics derived from the changed Python file stay
-        // stale until the client re-pulls on its own (next edit, open, or
-        // focus change).
-        if negotiated.pull_diagnostics {
-            tracing::warn!(
+        match negotiated.diagnostic_delivery() {
+            DiagnosticDelivery::Push => self.publish_open_documents(caller).await,
+            // One request makes the client pull the diagnostics of every open document.
+            DiagnosticDelivery::PullWithRefresh => self.outbox.workspace_diagnostic_refresh(),
+            // The server cannot ask the client to pull again, and publishing would show each
+            // diagnostic twice.
+            DiagnosticDelivery::PullOnly => tracing::warn!(
                 "analysis inputs changed but client supports pull diagnostics without \
                  workspace/diagnostic/refresh; diagnostics may be stale until the \
                  client re-pulls"
-            );
-            return;
+            ),
         }
-
-        self.publish_open_documents(caller).await;
     }
 }
 

@@ -6,42 +6,24 @@ use crate::common::*;
 
 #[tokio::test]
 async fn test_hover_on_class_target() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
     // Find the line with _target_: my_module.DataLoader
-    let target_line = content
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("_target_: my_module.DataLoader"))
-        .map(|(idx, _)| idx)
-        .unwrap();
+    let target_line = line_with(&content, "_target_: my_module.DataLoader");
 
-    let res = ctx
-        .hover("config.yaml", Position::new(target_line as u32, 13))
-        .await;
-
-    if let Some(hover) = res {
-        match hover.contents {
-            HoverContents::Markup(markup) => {
-                insta::assert_snapshot!("hover_on_class", markup.value);
-            }
-            _ => {
-                panic!("Expected Markup hover content but got something else");
-            }
-        }
-    } else {
-        panic!("Expected hover response but got None");
-    }
+    let text = ctx
+        .hover_text("config.yaml", Position::new(target_line, 13))
+        .await
+        .expect("a hover");
+    insta::assert_snapshot!("hover_on_class", text);
 }
 
 #[tokio::test]
 async fn test_hover_on_function_target() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -52,26 +34,16 @@ test:
     ctx.open_document("test.yaml", content).await;
 
     // Position should be on line 2 where _target_ is (0-indexed)
-    let res = ctx.hover("test.yaml", Position::new(2, 13)).await;
-
-    if let Some(hover) = res {
-        match hover.contents {
-            HoverContents::Markup(markup) => {
-                insta::assert_snapshot!("hover_on_function", markup.value);
-            }
-            _ => {
-                panic!("Expected Markup hover content but got something else");
-            }
-        }
-    } else {
-        panic!("Expected hover response but got None");
-    }
+    let text = ctx
+        .hover_text("test.yaml", Position::new(2, 13))
+        .await
+        .expect("a hover");
+    insta::assert_snapshot!("hover_on_function", text);
 }
 
 #[tokio::test]
 async fn test_no_hover_outside_target() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -88,8 +60,7 @@ test:
 
 #[tokio::test]
 async fn test_hover_long_function_signature() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -98,25 +69,16 @@ test:
 "#;
     ctx.open_document("test.yaml", content).await;
 
-    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
-    if let Some(hover) = res {
-        match hover.contents {
-            HoverContents::Markup(markup) => {
-                insta::assert_snapshot!("hover_on_long_function", markup.value);
-            }
-            _ => {
-                panic!("Expected Markup hover content but got something else");
-            }
-        }
-    } else {
-        panic!("Expected hover response but got None");
-    }
+    let text = ctx
+        .hover_text("test.yaml", Position::new(2, 16))
+        .await
+        .expect("a hover");
+    insta::assert_snapshot!("hover_on_long_function", text);
 }
 
 #[tokio::test]
 async fn test_hover_long_class_signature() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -125,25 +87,16 @@ test:
 "#;
     ctx.open_document("test.yaml", content).await;
 
-    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
-    if let Some(hover) = res {
-        match hover.contents {
-            HoverContents::Markup(markup) => {
-                insta::assert_snapshot!("hover_on_long_class", markup.value);
-            }
-            _ => {
-                panic!("Expected Markup hover content but got something else");
-            }
-        }
-    } else {
-        panic!("Expected hover response but got None");
-    }
+    let text = ctx
+        .hover_text("test.yaml", Position::new(2, 16))
+        .await
+        .expect("a hover");
+    insta::assert_snapshot!("hover_on_long_class", text);
 }
 
 #[tokio::test]
 async fn test_hover_on_child_class_inherits_init() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Test that hovering on ChildWithoutInit shows parent's __init__ signature
     let content = r#"# @hydra
@@ -154,27 +107,16 @@ test:
 "#;
     ctx.open_document("test.yaml", content).await;
 
-    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
-
-    if let Some(hover) = res {
-        match hover.contents {
-            HoverContents::Markup(markup) => {
-                // Should show parent's __init__ signature with name and value params
-                insta::assert_snapshot!("hover_on_inherited_init", markup.value);
-            }
-            _ => {
-                panic!("Expected Markup hover content but got something else");
-            }
-        }
-    } else {
-        panic!("Expected hover response but got None");
-    }
+    let text = ctx
+        .hover_text("test.yaml", Position::new(2, 16))
+        .await
+        .expect("a hover");
+    insta::assert_snapshot!("hover_on_inherited_init", text);
 }
 
 #[tokio::test]
 async fn test_hover_on_grandchild_class_inherits_init() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Test that hovering on GrandchildWithoutInit shows grandparent's __init__ signature
     let content = r#"# @hydra
@@ -185,28 +127,17 @@ test:
 "#;
     ctx.open_document("test.yaml", content).await;
 
-    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
-
-    if let Some(hover) = res {
-        match hover.contents {
-            HoverContents::Markup(markup) => {
-                // Should show grandparent's __init__ signature with name and value params
-                insta::assert_snapshot!("hover_on_grandchild_inherited_init", markup.value);
-            }
-            _ => {
-                panic!("Expected Markup hover content but got something else");
-            }
-        }
-    } else {
-        panic!("Expected hover response but got None");
-    }
+    let text = ctx
+        .hover_text("test.yaml", Position::new(2, 16))
+        .await
+        .expect("a hover");
+    insta::assert_snapshot!("hover_on_grandchild_inherited_init", text);
 }
 
 /// Two targets on one line each answer for their own value.
 #[tokio::test]
 async fn test_hover_on_flow_mapping_targets_on_one_line() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test: {loader: {_target_: my_module.DataLoader}, model: {_target_: my_module.create_model}}

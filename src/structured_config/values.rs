@@ -12,6 +12,7 @@ use super::{MAX_DEPTH, PythonModule, last_name};
 use crate::config::{
     ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source, StructuredClass, schema,
 };
+use crate::python::extract::has_unpacking;
 use crate::python::location::ClassRef;
 use crate::yaml::MISSING;
 
@@ -154,13 +155,7 @@ impl PythonModule<'_> {
     }
 
     fn call_value(&self, call: &ast::ExprCall, source: Source, depth: usize) -> ComposedNode {
-        let arguments = &call.arguments;
-        let is_unpacked = arguments.args.iter().any(Expr::is_starred_expr)
-            || arguments
-                .keywords
-                .iter()
-                .any(|keyword| keyword.arg.is_none());
-        if is_unpacked {
+        if has_unpacking(call) {
             return unread(source);
         }
         self.omegaconf_value(call, source, depth)

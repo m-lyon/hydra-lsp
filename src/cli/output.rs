@@ -91,7 +91,7 @@ fn output_pretty(reports: &[FileReport]) {
         if let Some(ref failure) = report.failure {
             println!("\n{} {}", "Diagnostics for".bold(), report.path.underline());
             println!("{}", "─".repeat(60));
-            println!("\n  {} {}", "ERROR".red().bold(), failure);
+            println!("\n  {} {}", "ERROR".red().bold(), failure.message);
             continue;
         }
 
@@ -194,8 +194,8 @@ fn output_json(reports: &[FileReport]) -> anyhow::Result<()> {
         "files": reports.iter().map(|report| {
             serde_json::json!({
                 "file": report.path.to_string(),
-                "error": report.failure,
-                "error_code": report.failure_code,
+                "error": report.failure.as_ref().map(|failure| &failure.message),
+                "error_code": report.failure.as_ref().map(|failure| failure.code),
                 "diagnostics": report.diagnostics.iter().map(|d| {
                     let (end_line, end_column) = inclusive_end(d);
                     serde_json::json!({
@@ -230,8 +230,8 @@ fn output_compact(reports: &[FileReport]) {
             println!(
                 "{}:1:1: error: [{}] {}",
                 report.path,
-                report.failure_code.unwrap_or("check-error"),
-                failure.replace('\n', " ")
+                failure.code,
+                failure.message.replace('\n', " ")
             );
             continue;
         }
@@ -291,7 +291,7 @@ fn output_github(reports: &[FileReport]) {
             println!(
                 "::error file={},line=1,col=1,title=hydrust::{}",
                 file,
-                escape_workflow_data(failure)
+                escape_workflow_data(&failure.message)
             );
             continue;
         }

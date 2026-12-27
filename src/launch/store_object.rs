@@ -472,6 +472,25 @@ enum Value {
     Class(File, String),
 }
 
+/// The value of a name that a file or a class binds.
+enum Bound {
+    Value(Value),
+    NotRead,
+}
+
+impl Bound {
+    fn of(value: Option<Value>) -> Self {
+        value.map_or(Self::NotRead, Self::Value)
+    }
+
+    fn value(self) -> Option<Value> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::NotRead => None,
+        }
+    }
+}
+
 /// Where a file uses a name.
 #[derive(Clone, Copy)]
 struct Place<'a> {
@@ -522,13 +541,13 @@ impl Search<'_> {
         self.steps = self.steps.checked_sub(1)?;
         match object {
             Object::None => None,
-            Object::Name(name) => self.name(place, name)?,
+            Object::Name(name) => self.name(place, name)?.value(),
             Object::Attribute(value, name) => match self.value(place, value)? {
                 Value::Module(module) => self.member(module, name),
                 Value::StoreClass | Value::Store if name == "instance" => {
                     Some(Value::StoreInstance)
                 }
-                Value::Class(file, class) => self.attribute(file, &class, name)?,
+                Value::Class(file, class) => self.attribute(file, &class, name)?.value(),
                 _ => None,
             },
             Object::Call(callee) => match self.value(place, callee)? {
@@ -588,7 +607,7 @@ impl Search<'_> {
     }
 
     /// The value of `name` at `place`. `None` if the file does not bind it.
-    fn name(&mut self, place: Place, name: &str) -> Option<Option<Value>> {
+    fn name(&mut self, place: Place, name: &str) -> Option<Bound> {
         let names = file_names(self.db, self.python, place.file);
         let (scope, is_later, bindings) = visible_scopes(place.scope)
             .find_map(|scope| {
@@ -610,11 +629,11 @@ impl Search<'_> {
             let module = module_of(self.db, place.file, *level, module)?;
             self.exported(&module, name)
         });
-        star.or_else(|| last.map(|_| self.agreed(place.file, bindings)))
+        star.or_else(|| last.map(|_| Bound::of(self.agreed(place.file, bindings))))
     }
 
     /// The value of the attribute `name` of `class`, or of its bases. `None` if no class has it.
-    fn attribute(&mut self, file: File, class: &str, name: &str) -> Option<Option<Value>> {
+    fn attribute(&mut self, file: File, class: &str, name: &str) -> Option<Bound> {
         self.steps = self.steps.checked_sub(1)?;
         let names = file_names(self.db, self.python, file);
         let own: Vec<&Binding> = [&names.names, &names.attributes]
@@ -623,7 +642,7 @@ impl Search<'_> {
             .flatten()
             .collect();
         if !own.is_empty() {
-            return Some(self.agreed(file, own));
+            return Some(Bound::of(self.agreed(file, own)));
         }
         names.bases.get(class)?.iter().find_map(|(start, base)| {
             let place = Place {
@@ -640,15 +659,16 @@ impl Search<'_> {
 
     /// The name `name` of `module`, else its submodule.
     fn member(&mut self, mut module: Module, name: &str) -> Option<Value> {
-        self.exported(&module, name).unwrap_or_else(|| {
-            module.names.push(name.to_string());
-            Some(Value::Module(module))
-        })
+        if let Some(bound) = self.exported(&module, name) {
+            return bound.value();
+        }
+        module.names.push(name.to_string());
+        Some(Value::Module(module))
     }
 
-    fn exported(&mut self, module: &Module, name: &str) -> Option<Option<Value>> {
+    fn exported(&mut self, module: &Module, name: &str) -> Option<Bound> {
         if module.level == 0 && name == STORE_CLASS && module.names.join(".") == STORE_MODULE {
-            return Some(Some(Value::StoreClass));
+            return Some(Bound::Value(Value::StoreClass));
         }
         let file = self.file_of(module)?;
         let end = Place {

@@ -17,49 +17,44 @@ fn get_filepath_components(uri: &Url, n: usize) -> String {
         .join("/")
 }
 
+/// The one location that the definition of the text at `position` has.
+async fn definition(ctx: &mut TestContext, path: &str, position: Position) -> Location {
+    let mut locations = ctx.definitions(path, position).await;
+    assert_eq!(locations.len(), 1, "got: {locations:?}");
+    locations.remove(0)
+}
+
+/// The range of `location`, with the last `components` parts of its path.
+fn described_location(location: &Location, components: usize) -> String {
+    let Range { start, end } = location.range;
+    format!(
+        "File: {}\nStart Line: {}\nStart Character: {}\nEnd Line: {}\nEnd Character: {}",
+        get_filepath_components(&location.uri, components),
+        start.line,
+        start.character,
+        end.line,
+        end.character
+    )
+}
+
 #[tokio::test]
 async fn test_goto_definition_class() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
     // Find the line with _target_: my_module.DataLoader
-    let target_line = content
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("_target_: my_module.DataLoader"))
-        .map(|(idx, _)| idx)
-        .unwrap();
+    let target_line = line_with(&content, "_target_: my_module.DataLoader");
 
-    let res = ctx
-        .goto_definition("config.yaml", Position::new(target_line as u32, 23))
-        .await;
+    let location = definition(&mut ctx, "config.yaml", Position::new(target_line, 23)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            let file_name = get_filepath_components(&location.uri, 1);
-            insta::assert_snapshot!(
-                "goto_definition_class",
-                format!(
-                    "File: {}\nStart Line: {}\nStart Character: {}\nEnd Line: {}\nEnd Character: {}",
-                    file_name,
-                    location.range.start.line,
-                    location.range.start.character,
-                    location.range.end.line,
-                    location.range.end.character
-                )
-            );
-        }
-        _ => panic!("Expected scalar location response"),
-    }
+    insta::assert_snapshot!("goto_definition_class", described_location(&location, 1));
 }
 
 #[tokio::test]
 async fn test_goto_definition_function() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -69,31 +64,14 @@ test:
 "#;
     ctx.open_document("test.yaml", content).await;
 
-    let res = ctx.goto_definition("test.yaml", Position::new(2, 23)).await;
+    let location = definition(&mut ctx, "test.yaml", Position::new(2, 23)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            let file_name = get_filepath_components(&location.uri, 1);
-            insta::assert_snapshot!(
-                "goto_definition_function",
-                format!(
-                    "File: {}\nStart Line: {}\nStart Character: {}\nEnd Line: {}\nEnd Character: {}",
-                    file_name,
-                    location.range.start.line,
-                    location.range.start.character,
-                    location.range.end.line,
-                    location.range.end.character
-                )
-            );
-        }
-        _ => panic!("Expected scalar location response"),
-    }
+    insta::assert_snapshot!("goto_definition_function", described_location(&location, 1));
 }
 
 #[tokio::test]
 async fn test_no_definition_outside_target() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -113,153 +91,76 @@ test:
 
 #[tokio::test]
 async fn test_goto_definition_reexport_simple() {
-    let mut ctx = TestContext::new(TestWorkspace::Reexport);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Reexport).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
-    let target_line = content
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("_target_: mylib.Linear"))
-        .map(|(idx, _)| idx)
-        .unwrap();
+    let target_line = line_with(&content, "_target_: mylib.Linear");
 
-    let res = ctx
-        .goto_definition("config.yaml", Position::new(target_line as u32, 21))
-        .await;
+    let location = definition(&mut ctx, "config.yaml", Position::new(target_line, 21)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            let file_name = get_filepath_components(&location.uri, 3);
-            insta::assert_snapshot!(
-                "goto_definition_reexport_simple",
-                format!(
-                    "File: {}\nStart Line: {}\nStart Character: {}\nEnd Line: {}\nEnd Character: {}",
-                    file_name,
-                    location.range.start.line,
-                    location.range.start.character,
-                    location.range.end.line,
-                    location.range.end.character
-                )
-            );
-        }
-        _ => panic!("Expected scalar location response"),
-    }
+    insta::assert_snapshot!(
+        "goto_definition_reexport_simple",
+        described_location(&location, 3)
+    );
 }
 
 #[tokio::test]
 async fn test_goto_definition_reexport_alias() {
-    let mut ctx = TestContext::new(TestWorkspace::Reexport);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Reexport).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
-    let target_line = content
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("_target_: mylib.AliasedClass"))
-        .map(|(idx, _)| idx)
-        .unwrap();
+    let target_line = line_with(&content, "_target_: mylib.AliasedClass");
 
-    let res = ctx
-        .goto_definition("config.yaml", Position::new(target_line as u32, 21))
-        .await;
+    let location = definition(&mut ctx, "config.yaml", Position::new(target_line, 21)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            let file_name = get_filepath_components(&location.uri, 3);
-            insta::assert_snapshot!(
-                "goto_definition_reexport_alias",
-                format!(
-                    "File: {}\nStart Line: {}\nStart Character: {}\nEnd Line: {}\nEnd Character: {}",
-                    file_name,
-                    location.range.start.line,
-                    location.range.start.character,
-                    location.range.end.line,
-                    location.range.end.character
-                )
-            );
-        }
-        _ => panic!("Expected scalar location response"),
-    }
+    insta::assert_snapshot!(
+        "goto_definition_reexport_alias",
+        described_location(&location, 3)
+    );
 }
 
 #[tokio::test]
 async fn test_goto_definition_reexport_star() {
-    let mut ctx = TestContext::new(TestWorkspace::Reexport);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Reexport).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
-    let target_line = content
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("_target_: mylib.StarExportedClass"))
-        .map(|(idx, _)| idx)
-        .unwrap();
-    let res = ctx
-        .goto_definition("config.yaml", Position::new(target_line as u32, 21))
-        .await;
+    let target_line = line_with(&content, "_target_: mylib.StarExportedClass");
+    let location = definition(&mut ctx, "config.yaml", Position::new(target_line, 21)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            let file_name = get_filepath_components(&location.uri, 2);
-            insta::assert_snapshot!(
-                "goto_definition_reexport_star",
-                format!(
-                    "File: {}\nStart Line: {}\nStart Character: {}\nEnd Line: {}\nEnd Character: {}",
-                    file_name,
-                    location.range.start.line,
-                    location.range.start.character,
-                    location.range.end.line,
-                    location.range.end.character
-                )
-            );
-        }
-        _ => panic!("Expected scalar location response"),
-    }
+    insta::assert_snapshot!(
+        "goto_definition_reexport_star",
+        described_location(&location, 2)
+    );
 }
 
 #[tokio::test]
 async fn test_goto_definition_module_segment() {
-    let mut ctx = TestContext::new(TestWorkspace::Reexport);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Reexport).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
-    let target_line = content
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("_target_: mylib.modules.linear.DirectClass"))
-        .map(|(idx, _)| idx)
-        .unwrap();
+    let target_line = line_with(&content, "_target_: mylib.modules.linear.DirectClass");
 
     // Cursor inside `modules`: jump to the `mylib.modules` package, not the class.
-    let res = ctx
-        .goto_definition("config.yaml", Position::new(target_line as u32, 22))
-        .await;
+    let location = definition(&mut ctx, "config.yaml", Position::new(target_line, 22)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            assert_eq!(
-                get_filepath_components(&location.uri, 3),
-                "mylib/modules/__init__.py"
-            );
-            assert_eq!(location.range, Range::default());
-        }
-        other => panic!("Expected scalar location response, got {other:?}"),
-    }
+    assert_eq!(
+        get_filepath_components(&location.uri, 3),
+        "mylib/modules/__init__.py"
+    );
+    assert_eq!(location.range, Range::default());
 }
 
 #[tokio::test]
 async fn test_goto_definition_class_segment() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -283,24 +184,18 @@ test:
     assert_eq!(class_location.range.start.line, 8);
 
     // Cursor on the last segment still resolves the full target (the method).
-    let method_res = ctx.goto_definition("test.yaml", Position::new(2, 45)).await;
-    match method_res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            assert_eq!(
-                get_filepath_components(&location.uri, 1),
-                "class_methods.py"
-            );
-            assert_ne!(location.range.start.line, class_location.range.start.line);
-        }
-        other => panic!("Expected scalar location response, got {other:?}"),
-    }
+    let location = definition(&mut ctx, "test.yaml", Position::new(2, 45)).await;
+    assert_eq!(
+        get_filepath_components(&location.uri, 1),
+        "class_methods.py"
+    );
+    assert_ne!(location.range.start.line, class_location.range.start.line);
 }
 
 /// Segments of a `_target_` mapping inside `_args_`, block and flow.
 #[tokio::test]
 async fn test_goto_definition_segment_in_args() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -313,27 +208,19 @@ test:
 
     // A cursor inside `ModelFactory` on each line.
     for (line, character) in [(4, 32), (5, 33)] {
-        let res = ctx
-            .goto_definition("test.yaml", Position::new(line, character))
-            .await;
-        match res {
-            Some(GotoDefinitionResponse::Scalar(location)) => {
-                assert_eq!(
-                    get_filepath_components(&location.uri, 1),
-                    "class_methods.py"
-                );
-                // `class ModelFactory:` is on line 9 (1-based).
-                assert_eq!(location.range.start.line, 8, "line {line}");
-            }
-            other => panic!("Expected scalar location on line {line}, got {other:?}"),
-        }
+        let location = definition(&mut ctx, "test.yaml", Position::new(line, character)).await;
+        assert_eq!(
+            get_filepath_components(&location.uri, 1),
+            "class_methods.py"
+        );
+        // `class ModelFactory:` is on line 9 (1-based).
+        assert_eq!(location.range.start.line, 8, "line {line}");
     }
 }
 
 #[tokio::test]
 async fn test_goto_definition_module_segment_with_stub() {
-    let mut ctx = TestContext::new(TestWorkspace::Reexport);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Reexport).await;
 
     let content = r#"# @hydra
 test:
@@ -344,24 +231,18 @@ test:
 
     // Cursor inside `stubbed`: open the `.py` implementation, not the `.pyi`
     // beside it.
-    let res = ctx.goto_definition("test.yaml", Position::new(2, 20)).await;
+    let location = definition(&mut ctx, "test.yaml", Position::new(2, 20)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            assert_eq!(
-                get_filepath_components(&location.uri, 2),
-                "mylib/stubbed.py"
-            );
-            assert_eq!(location.range, Range::default());
-        }
-        other => panic!("Expected scalar location response, got {other:?}"),
-    }
+    assert_eq!(
+        get_filepath_components(&location.uri, 2),
+        "mylib/stubbed.py"
+    );
+    assert_eq!(location.range, Range::default());
 }
 
 #[tokio::test]
 async fn test_goto_definition_segment_with_broken_target() {
-    let mut ctx = TestContext::new(TestWorkspace::Reexport);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Reexport).await;
 
     let content = r#"# @hydra
 test:
@@ -371,24 +252,18 @@ test:
     ctx.open_document("test.yaml", content).await;
 
     // `DirectClas` is a typo, but `modules` still resolves on its own.
-    let res = ctx.goto_definition("test.yaml", Position::new(2, 20)).await;
+    let location = definition(&mut ctx, "test.yaml", Position::new(2, 20)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            assert_eq!(
-                get_filepath_components(&location.uri, 3),
-                "mylib/modules/__init__.py"
-            );
-            assert_eq!(location.range, Range::default());
-        }
-        other => panic!("Expected scalar location response, got {other:?}"),
-    }
+    assert_eq!(
+        get_filepath_components(&location.uri, 3),
+        "mylib/modules/__init__.py"
+    );
+    assert_eq!(location.range, Range::default());
 }
 
 #[tokio::test]
 async fn test_goto_definition_function_segment() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -398,14 +273,9 @@ test:
 
     // Cursor inside `simple_function`: the full target cannot resolve through
     // a function, but the segment itself still lands on it.
-    let res = ctx.goto_definition("test.yaml", Position::new(2, 25)).await;
+    let location = definition(&mut ctx, "test.yaml", Position::new(2, 25)).await;
 
-    match res {
-        Some(GotoDefinitionResponse::Scalar(location)) => {
-            assert_eq!(get_filepath_components(&location.uri, 1), "my_module.py");
-            // `def simple_function():` is on line 47 (1-based).
-            assert_eq!(location.range.start.line, 46);
-        }
-        other => panic!("Expected scalar location response, got {other:?}"),
-    }
+    assert_eq!(get_filepath_components(&location.uri, 1), "my_module.py");
+    // `def simple_function():` is on line 47 (1-based).
+    assert_eq!(location.range.start.line, 46);
 }

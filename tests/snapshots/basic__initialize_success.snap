@@ -1,5 +1,0 @@
----
-source: tests/basic.rs
-expression: "\"Server initialized successfully\""
----
-Server initialized successfully

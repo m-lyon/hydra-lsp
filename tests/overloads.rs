@@ -16,8 +16,7 @@ async fn hover_text(ctx: &mut TestContext, path: &str, content: &str) -> String 
 
 #[tokio::test]
 async fn test_hover_narrows_to_matching_overload() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let text = hover_text(
         &mut ctx,
@@ -36,12 +35,22 @@ async fn test_hover_narrows_to_matching_overload() {
     insta::assert_snapshot!("hover_overload_binary", binary);
 }
 
+#[tokio::test]
+async fn test_an_ignore_comment_does_not_change_the_matching_overload() {
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
+
+    let node = "# @hydra\nf:\n  _target_: overloaded.load\n  path: a.bin\n  binary: true";
+    let binary = hover_text(&mut ctx, "binary.yaml", node).await;
+    let content = format!("{node}  # hydrust: ignore[unknown-argument]\n");
+    let ignored = hover_text(&mut ctx, "ignored.yaml", &content).await;
+    assert_eq!(ignored, binary);
+}
+
 /// Before the node's required keys are filled in nothing matches, and every
 /// overload is shown rather than none.
 #[tokio::test]
 async fn test_hover_shows_every_overload_when_none_match() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let text = hover_text(
         &mut ctx,
@@ -54,8 +63,7 @@ async fn test_hover_shows_every_overload_when_none_match() {
 
 #[tokio::test]
 async fn test_hover_narrows_constructor_overloads() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let text = hover_text(
         &mut ctx,
@@ -70,8 +78,7 @@ async fn test_hover_narrows_constructor_overloads() {
 /// the same set `ty` offers for a call.
 #[tokio::test]
 async fn test_goto_definition_lands_on_matching_overload_and_implementation() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     ctx.open_document(
         "goto.yaml",
@@ -98,8 +105,7 @@ async fn test_goto_definition_lands_on_matching_overload_and_implementation() {
 /// match made active.
 #[tokio::test]
 async fn test_signature_help_activates_matching_overload() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     ctx.open_document(
         "sig.yaml",

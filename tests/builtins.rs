@@ -14,8 +14,7 @@ use crate::common::*;
 
 /// Open `content` as `name` and return the published diagnostics.
 async fn diagnostics_for(name: &str, content: &str) -> Vec<Diagnostic> {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
     ctx.open_document(name, content).await;
     ctx.recv::<PublishDiagnosticsParams>().await.diagnostics
 }
@@ -30,8 +29,7 @@ fn summarize(diagnostics: &[Diagnostic]) -> Vec<String> {
 
 /// Hover markdown for the `_target_` on `line` of `content`.
 async fn hover_for(name: &str, content: &str, line: u32) -> String {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
     ctx.open_document(name, content).await;
 
     let hover = ctx.hover_text(name, Position::new(line, 13)).await;
@@ -253,8 +251,7 @@ ordered:
 #[tokio::test]
 #[ignore = "Requires Python in PATH"]
 async fn test_goto_definition_on_stdlib_target_opens_its_source() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
     let content = r#"# @hydra
 dump:
   _target_: json.dumps
@@ -362,8 +359,7 @@ length:
 /// diagnostic then rejects.
 #[tokio::test]
 async fn test_signature_help_marks_positional_only_parameters() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 length:
@@ -393,8 +389,7 @@ length:
 
 #[tokio::test]
 async fn test_signature_help_lists_overloads() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 handle:
@@ -431,8 +426,7 @@ handle:
 /// as ty does.
 #[tokio::test]
 async fn test_goto_definition_into_a_vendored_stub_opens_a_cached_copy() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 length:

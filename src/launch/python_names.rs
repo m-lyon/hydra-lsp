@@ -140,9 +140,9 @@ impl<'a> PythonNames<'a> {
     /// [`VersionBase::Unknown`].
     pub(super) fn version_base(&self, call: &'a ast::ExprCall, position: usize) -> VersionBase {
         match argument(call, VERSION_BASE, position) {
-            None => VersionBase::from_argument(None),
+            None => VersionBase::NOT_GIVEN,
             Some(value) => self.literal(value).map_or(VersionBase::Unknown, |literal| {
-                VersionBase::from_argument(Some(literal.text()))
+                VersionBase::from_argument(literal.text())
             }),
         }
     }
@@ -228,15 +228,6 @@ pub(super) fn argument<'a>(
         .find_keyword(name)
         .map(|keyword| &keyword.value)
         .or_else(|| call.arguments.find_positional(position))
-}
-
-/// Whether `*args` or `**kwargs` can set any argument of `call`.
-pub(super) fn has_unpacking(call: &ast::ExprCall) -> bool {
-    call.arguments
-        .keywords
-        .iter()
-        .any(|keyword| keyword.arg.is_none())
-        || call.arguments.args.iter().any(Expr::is_starred_expr)
 }
 
 impl<'a> Visitor<'a> for PythonNames<'a> {

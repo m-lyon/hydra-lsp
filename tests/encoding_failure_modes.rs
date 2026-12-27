@@ -8,7 +8,7 @@
 //! These diverge for any non-ASCII char (bytes) and for astral chars
 //! (codepoints vs UTF-16).
 
-use hydrust::{CompletionContext, parse_yaml};
+use hydrust::{CompletionContext, KeywordValue, parse_yaml};
 use tower_lsp::lsp_types::Position;
 
 /// FM1 (Group C) — cursor column vs byte slicing on a `_target_` value line.
@@ -105,11 +105,9 @@ fn fm4_inline_args_with_earlier_astral_char() {
     let obj = &parsed.hydra_objects[0];
 
     let args = obj.args.as_ref().expect("_args_ should be present");
-    let inline = args
-        .value
-        .known()
-        .and_then(Option::as_ref)
-        .expect("_args_ should be an inline flow sequence");
+    let KeywordValue::Known(Some(inline)) = &args.value else {
+        panic!("_args_ should be an inline flow sequence");
+    };
 
     // `  _args_: ` is 10 cols; the bracket sits at UTF-16 column 10.
     assert_eq!(

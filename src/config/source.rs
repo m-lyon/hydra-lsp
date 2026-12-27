@@ -92,10 +92,6 @@ impl OpenSet {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.by_path.is_empty()
-    }
-
     pub fn documents(&self) -> impl Iterator<Item = Document> + '_ {
         self.by_path.values().copied()
     }

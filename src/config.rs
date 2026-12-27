@@ -17,7 +17,7 @@ pub use context::Context;
 pub(crate) use context::{EntryCode, EntryPoint};
 pub(crate) use glob::{
     has_wildcard, matches_absolute, matches_component, matches_path, matching_ancestors, normalize,
-    relative_from,
+    relative_from, slashed,
 };
 pub(crate) use interpolation::Interpolation;
 pub use overrides::{Override, OverrideError, OverrideKind};

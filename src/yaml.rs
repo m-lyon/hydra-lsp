@@ -32,6 +32,7 @@ pub use keywords::{
     RECURSIVE_KEY, TARGET_KEY,
 };
 pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
+pub(crate) use load::MAX_DEPTH;
 pub(crate) use lookup::EntryArgument;
 pub use lookup::ResolvedParameterContext;
 pub use model::{

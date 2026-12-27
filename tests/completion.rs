@@ -23,8 +23,7 @@ async fn completion_labels(ctx: &mut TestContext, position: Position) -> Vec<Str
 
 #[tokio::test]
 async fn test_completion_convert_value() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test:
@@ -41,8 +40,7 @@ test:
 /// first on the line.
 #[tokio::test]
 async fn test_completion_instantiate_flags_in_flow_mapping() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 test: {_target_: my_module.DataLoader, _convert_: all, _partial_: true}

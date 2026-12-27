@@ -184,6 +184,27 @@ pub struct NegotiatedFeatures {
     pub semantic_tokens_refresh: bool,
 }
 
+/// How the client gets new diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiagnosticDelivery {
+    /// The server publishes them.
+    Push,
+    /// The client pulls them, and the server can ask it to pull again.
+    PullWithRefresh,
+    /// The client pulls them when it decides to.
+    PullOnly,
+}
+
+impl NegotiatedFeatures {
+    pub(crate) fn diagnostic_delivery(&self) -> DiagnosticDelivery {
+        match (self.pull_diagnostics, self.diagnostic_refresh) {
+            (false, _) => DiagnosticDelivery::Push,
+            (true, true) => DiagnosticDelivery::PullWithRefresh,
+            (true, false) => DiagnosticDelivery::PullOnly,
+        }
+    }
+}
+
 /// What the client said it can do, read once from its `initialize`
 /// capabilities and kept for the whole session.
 #[derive(Debug, Clone, Copy, Default)]

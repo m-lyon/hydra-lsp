@@ -52,6 +52,11 @@ pub(crate) fn matches_path(pattern: &str, text: &str) -> bool {
     matches_components(&pattern, &text)
 }
 
+/// `path` with `/` between its parts, also on Windows.
+pub(crate) fn slashed(path: &SystemPath) -> String {
+    path.as_str().replace('\\', "/")
+}
+
 /// `path` with `.` and `..` components removed without reading the disk. The components
 /// can hold wildcards.
 pub(crate) fn normalize(path: &SystemPath) -> SystemPathBuf {

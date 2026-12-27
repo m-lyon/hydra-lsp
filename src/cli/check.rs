@@ -12,11 +12,11 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 use tracing::{debug, error, info, warn};
 
 use hydrust::{
-    Document, DocumentContexts, DocumentLaunches, FileContext, FileContexts, HydraDatabase,
-    InstantiateDefaults, Launch, LaunchCheck, LaunchDiagnostic, NoOpenDocuments, OpenSet, Place,
-    ProjectFile, PythonConfig, RuleSeverities, WildcardOptions, check_launch,
+    DiagnosticRule, Document, DocumentContexts, DocumentLaunches, FileContext, FileContexts,
+    HydraDatabase, InstantiateDefaults, Launch, LaunchCheck, LaunchDiagnostic, NoOpenDocuments,
+    Place, ProjectFile, PythonConfig, RuleSeverities, WildcardOptions, check_launch,
     document_file_contexts, is_hydra_text, label_disagreements, load_project_file, parsed_yaml,
-    sort_and_deduplicate, validate_document_in_contexts,
+    sort_and_deduplicate, validate_document_in_contexts, yaml_syntax_error,
 };
 
 use crate::args::CheckOptions;
@@ -28,10 +28,14 @@ use crate::trace::trace_target_resolution;
 pub(crate) struct FileReport {
     pub(crate) path: String,
     pub(crate) diagnostics: Vec<Diagnostic>,
-    /// Set when the file could not be read or parsed at all.
-    pub(crate) failure: Option<String>,
+    pub(crate) failure: Option<Failure>,
+}
+
+/// Why a file could not be read or parsed at all.
+pub(crate) struct Failure {
+    pub(crate) message: String,
     /// Stable code naming the kind of failure, for machine-readable output.
-    pub(crate) failure_code: Option<&'static str>,
+    pub(crate) code: &'static str,
 }
 
 impl FileReport {
@@ -40,16 +44,14 @@ impl FileReport {
             path,
             diagnostics,
             failure: None,
-            failure_code: None,
         }
     }
 
-    fn failed(path: String, failure: String, code: &'static str) -> Self {
+    fn failed(path: String, message: String, code: &'static str) -> Self {
         Self {
             path,
             diagnostics: Vec::new(),
-            failure: Some(failure),
-            failure_code: Some(code),
+            failure: Some(Failure { message, code }),
         }
     }
 
@@ -74,7 +76,7 @@ enum ContextSource<'a> {
     },
     /// The `run` directives of the file, the project file and the Python calls.
     Declared {
-        project: Option<&'a ProjectFile>,
+        project: Option<ProjectFile>,
         wildcards: WildcardOptions,
     },
 }
@@ -82,12 +84,16 @@ enum ContextSource<'a> {
 /// The primary config of `hydrust check call`.
 enum Primary {
     File(CheckTarget),
-    /// Only `ConfigStore` has it. The path and range are those of the `store` call.
-    Stored {
-        contexts: FileContexts,
-        path: SystemPathBuf,
-        range: Range,
-    },
+    /// Only `ConfigStore` has it.
+    Stored(Vec<StoredLaunch>),
+}
+
+/// A launch whose primary config only `ConfigStore` has.
+struct StoredLaunch {
+    launch: FileContext,
+    /// Where the `store` call is.
+    path: SystemPathBuf,
+    range: Range,
 }
 
 /// What to check.
@@ -136,37 +142,14 @@ pub(crate) fn run(
     let current_directory = SystemPathBuf::from_path_buf(current_directory).map_err(|path| {
         anyhow::anyhow!("The current directory is not UTF-8: {}", path.display())
     })?;
-    let project;
     let mut stored = Vec::new();
-    let source = match input {
-        Input::Paths { wildcards, .. } => {
-            project = load_project_file(&checker.db, &checker.workspace)
-                .map_err(|error| anyhow::anyhow!(error))?;
-            ContextSource::Declared {
-                project: project.as_ref(),
-                wildcards: *wildcards,
-            }
+    if let Input::Launch(launch) = input {
+        match checker.primary(launch, &current_directory)? {
+            Primary::File(target) => targets.push(target),
+            Primary::Stored(launches) => stored = launches,
         }
-        Input::Launch(launch) => {
-            match checker.primary_target(launch, &current_directory)? {
-                Primary::File(target) => targets.push(target),
-                Primary::Stored {
-                    contexts,
-                    path,
-                    range,
-                } => stored.extend(
-                    contexts
-                        .contexts
-                        .into_iter()
-                        .map(|context| (context, path.clone(), range)),
-                ),
-            }
-            ContextSource::CommandLine {
-                launch,
-                base: &current_directory,
-            }
-        }
-    };
+    }
+    let source = checker.context_source(input, &current_directory)?;
     info!("Checking {} file(s)", targets.len());
 
     let mut outcomes = Outcomes::default();
@@ -190,16 +173,7 @@ pub(crate) fn run(
         .extend(checker.outside_reports(launches, &current_directory));
     outcomes.warn_if_nothing_checked();
     emit(args.format, &outcomes.reports)?;
-
-    // Return exit code: 0 if no errors, 1 if there are errors
-    let error_count: usize = outcomes.reports.iter().map(FileReport::error_count).sum();
-    if error_count > 0 {
-        info!("Found {} error(s)", error_count);
-        Ok(1)
-    } else {
-        info!("No errors found");
-        Ok(0)
-    }
+    Ok(outcomes.exit_code())
 }
 
 fn warn_user(message: impl std::fmt::Display) {
@@ -220,6 +194,18 @@ impl Outcomes {
             CheckOutcome::Report(report) => self.reports.push(report),
             CheckOutcome::NotHydra => self.not_hydra += 1,
             CheckOutcome::Vanished => self.vanished += 1,
+        }
+    }
+
+    /// 1 if there are errors, else 0.
+    fn exit_code(&self) -> i32 {
+        let error_count: usize = self.reports.iter().map(FileReport::error_count).sum();
+        if error_count > 0 {
+            info!("Found {} error(s)", error_count);
+            1
+        } else {
+            info!("No errors found");
+            0
         }
     }
 
@@ -336,8 +322,25 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Where the files of `input` get their contexts. A relative directory of a launch starts
+    /// at `base`.
+    fn context_source<'i>(
+        &self,
+        input: &'i Input,
+        base: &'i SystemPath,
+    ) -> anyhow::Result<ContextSource<'i>> {
+        Ok(match input {
+            Input::Paths { wildcards, .. } => ContextSource::Declared {
+                project: load_project_file(&self.db, &self.workspace)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                wildcards: *wildcards,
+            },
+            Input::Launch(launch) => ContextSource::CommandLine { launch, base },
+        })
+    }
+
     /// Find the primary config of `launch`.
-    fn primary_target(&self, launch: &Launch, base: &SystemPath) -> anyhow::Result<Primary> {
+    fn primary(&self, launch: &Launch, base: &SystemPath) -> anyhow::Result<Primary> {
         let contexts = launch
             .contexts(&self.db, self.python_config, base)
             .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -350,11 +353,13 @@ impl<'a> Checker<'a> {
         let search_path = context.resolve(&self.db, self.python_config, &NoOpenDocuments);
         let Some(file) = context.primary_file(&self.db, &NoOpenDocuments, &search_path) else {
             if let Some((path, range)) = search_path.stored_at(primary) {
-                return Ok(Primary::Stored {
-                    contexts: FileContexts::explicit(contexts),
-                    path,
+                let launches = FileContexts::explicit(contexts).contexts.into_iter();
+                let stored = launches.map(|launch| StoredLaunch {
+                    launch,
+                    path: path.clone(),
                     range,
                 });
+                return Ok(Primary::Stored(stored.collect()));
             }
             anyhow::bail!(
                 "Could not find the primary config `{primary}` on the config search path"
@@ -377,7 +382,7 @@ impl<'a> Checker<'a> {
                 &self.db,
                 self.python_config,
                 &NoOpenDocuments,
-                *project,
+                project.as_ref(),
                 *wildcards,
                 doc,
             ),
@@ -448,7 +453,7 @@ impl<'a> Checker<'a> {
     fn check_launches(
         &self,
         files: &[ReadFile<'_>],
-        stored: &[(FileContext, SystemPathBuf, Range)],
+        stored: &[StoredLaunch],
     ) -> Vec<(LaunchCheck, Vec<Declaration>)> {
         let check = |launch| {
             check_launch(
@@ -461,7 +466,12 @@ impl<'a> Checker<'a> {
         };
         let mut checks: Vec<LaunchCheck> = Vec::new();
         let mut declarations = Vec::new();
-        for (launch, path, range) in stored {
+        for StoredLaunch {
+            launch,
+            path,
+            range,
+        } in stored
+        {
             checks.push(check(launch));
             declarations.push(vec![Declaration {
                 doc: None,
@@ -503,7 +513,7 @@ impl<'a> Checker<'a> {
     fn launch_diagnostics(
         &self,
         files: &[ReadFile<'_>],
-        stored: &[(FileContext, SystemPathBuf, Range)],
+        stored: &[StoredLaunch],
     ) -> HashMap<String, DocumentLaunches> {
         let mut by_path: HashMap<String, DocumentLaunches> = HashMap::new();
         for (check, declarations) in self.check_launches(files, stored) {
@@ -552,10 +562,9 @@ impl<'a> Checker<'a> {
         }
 
         debug!("Parsing and validating YAML content...");
-        let open = OpenSet::default();
         let document = contexts.as_ref().map(|contexts| DocumentContexts {
             contexts,
-            open: &open,
+            open: &NoOpenDocuments,
         });
         let validated = validate_document_in_contexts(
             &self.db,
@@ -568,6 +577,10 @@ impl<'a> Checker<'a> {
         );
         let diagnostics = match validated {
             Ok(diagnostics) => diagnostics,
+            // A parse error is a failure, unless its rule has another level.
+            Err(e) if !self.is_parse_error_a_failure() => {
+                self.rule_levels.apply(vec![yaml_syntax_error(&e)])
+            }
             Err(e) => {
                 error!("Failed to parse YAML: {}", e);
                 let failure = format!("Failed to parse YAML: {e}");
@@ -596,6 +609,13 @@ impl<'a> Checker<'a> {
         }
 
         CheckOutcome::Report(FileReport::checked(target.display.clone(), diagnostics))
+    }
+
+    /// Whether a file that does not parse is a failure, and not a diagnostic or nothing. The
+    /// level of `yaml-syntax-error` can change this.
+    fn is_parse_error_a_failure(&self) -> bool {
+        let severity = self.rule_levels.severity(DiagnosticRule::YamlSyntaxError);
+        severity == Some(DiagnosticSeverity::ERROR)
     }
 
     /// The reports of the files outside the given paths, in which the launches also report.

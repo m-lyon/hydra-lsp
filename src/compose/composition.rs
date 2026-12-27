@@ -21,7 +21,7 @@ use crate::config::{
 use crate::launch::ConfigStore;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::{Document, ParsedYaml};
-use crate::yaml::{ConfigNode, DEFAULTS_KEY, HYDRA_KEYWORDS, TARGET_KEY};
+use crate::yaml::{ConfigNode, DEFAULTS_KEY, HYDRA_KEYWORDS, MAX_DEPTH, TARGET_KEY};
 
 /// Why a launch is not composed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,6 +411,15 @@ fn placed_config(
     } else {
         config.package.split('.').collect()
     };
+    if package.len() > MAX_DEPTH {
+        merged.unknown.push(Unknown {
+            cause,
+            kind: UnknownKind::DeepPackage {
+                config_path: config.config_path.clone(),
+            },
+        });
+        return None;
+    }
     if let Some(schema) = schema {
         if package.is_empty() {
             mapping.remove(HYDRA_KEY);

@@ -109,8 +109,7 @@ async fn test_server_registers_watched_file_globs() {
 /// open.
 #[tokio::test]
 async fn test_watched_create_resolves_new_module() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let yaml = "# @hydra\nnode:\n  _target_: brand_new_module.NewClass\n";
     fs::write(ctx.workspace.path().join("new_config.yaml"), yaml).unwrap();
@@ -143,8 +142,7 @@ async fn test_watched_create_resolves_new_module() {
 /// verifies the path-key matching holds for deep paths.
 #[tokio::test]
 async fn test_watched_create_resolves_nested_module() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let yaml = "# @hydra\nnode:\n  _target_: pkg.sub.new_mod.NestedClass\n";
     fs::write(ctx.workspace.path().join("nested_config.yaml"), yaml).unwrap();
@@ -186,8 +184,7 @@ async fn test_watched_create_resolves_nested_module() {
 /// regardless. The test still locks in the correct end-to-end behavior.
 #[tokio::test]
 async fn test_watched_delete_unresolves_module() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // `my_module.py` is copied into the Simple workspace, so this resolves
     // immediately.

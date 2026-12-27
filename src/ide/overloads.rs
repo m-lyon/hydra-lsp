@@ -1,23 +1,8 @@
 //! The overloads that the arguments of a Hydra object match.
 
-use std::collections::HashSet;
-
-use crate::ide::diagnostics::parameters::validate_parameters;
+use crate::ide::diagnostics::parameters::accepts_arguments;
 use crate::python::model::{DefinitionInfo, FunctionSignature};
-use crate::rules::DiagnosticRule;
 use crate::yaml::HydraObject;
-
-/// Whether `signature` accepts the arguments `hydra_obj` passes: its keys,
-/// its `_args_` count and, unless it is `_partial_`, every required parameter.
-fn accepts_arguments(
-    hydra_obj: &HydraObject,
-    signature: &FunctionSignature,
-    implicit_param: Option<&str>,
-) -> bool {
-    validate_parameters(hydra_obj, signature, "", implicit_param, &HashSet::new())
-        .iter()
-        .all(|found| DiagnosticRule::of(found) == Some(DiagnosticRule::KwargsArgument))
-}
 
 /// The indices into `signature.overloads` of the overloads `hydra_obj`'s
 /// arguments match, in source order.

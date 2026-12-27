@@ -20,6 +20,7 @@ pub use error::{Cause, ComposeErrorKind};
 pub use loaded_config::Inclusion;
 pub(crate) use search_path::FoundConfig;
 pub use search_path::{ConfigFile, ResolvedSearchPath};
+pub(crate) use unknown::MAX_CONFIGS;
 pub use unknown::UnknownKind;
 pub(crate) use view::NamedKey;
 

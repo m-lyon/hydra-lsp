@@ -1,6 +1,5 @@
 mod common;
 
-use std::fs;
 use std::time::Duration;
 
 use tower_lsp::jsonrpc;
@@ -8,19 +7,54 @@ use tower_lsp::lsp_types::*;
 
 use crate::common::*;
 
+/// The diagnostics that `is_wanted` accepts.
+fn matching(
+    diagnostics: &[Diagnostic],
+    is_wanted: impl Fn(&Diagnostic) -> bool,
+) -> Vec<&Diagnostic> {
+    diagnostics.iter().filter(|d| is_wanted(d)).collect()
+}
+
+fn errors(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    matching(diagnostics, |d| {
+        d.severity == Some(DiagnosticSeverity::ERROR)
+    })
+}
+
+fn with_message<'a>(diagnostics: &'a [Diagnostic], text: &str) -> Vec<&'a Diagnostic> {
+    matching(diagnostics, |d| d.message.contains(text))
+}
+
+fn with_code<'a>(diagnostics: &'a [Diagnostic], expected: &str) -> Vec<&'a Diagnostic> {
+    matching(diagnostics, |d| code(d) == expected)
+}
+
+fn message_severity_and_code(diagnostic: &Diagnostic) -> String {
+    format!(
+        "Message: {}\nSeverity: {:?}\nCode: '{}'",
+        diagnostic.message,
+        diagnostic.severity.unwrap(),
+        code(diagnostic)
+    )
+}
+
+fn summary_of(diagnostic: &Diagnostic) -> serde_json::Value {
+    serde_json::json!({
+        "line": diagnostic.range.start.line,
+        "start_char": diagnostic.range.start.character,
+        "end_char": diagnostic.range.end.character,
+        "message": diagnostic.message,
+        "severity": format!("{:?}", diagnostic.severity.unwrap()),
+        "code": code(diagnostic)
+    })
+}
+
 #[tokio::test]
 async fn test_diagnostics_multiple_errors() {
-    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Diagnostics).await;
 
-    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
-    ctx.open_document("config.yaml", content).await;
-
-    // Receive diagnostics
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-
-    assert_eq!(dp.uri, ctx.doc_uri("config.yaml"));
-    let diagnostics = dp.diagnostics;
+    let content = ctx.read("config.yaml");
+    let diagnostics = ctx.open_and_check("config.yaml", content).await;
 
     // Should have diagnostics for missing parameters
     assert!(!diagnostics.is_empty(), "Should have diagnostics");
@@ -46,42 +80,24 @@ async fn test_diagnostics_multiple_errors() {
 
 #[tokio::test]
 async fn test_diagnostics_unknown_param() {
-    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Diagnostics).await;
 
-    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
-    ctx.open_document("config.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let content = ctx.read("config.yaml");
+    let diagnostics = ctx.open_and_check("config.yaml", content).await;
 
     // Check for unknown parameter diagnostic
-    let unknown_param_diag = diagnostics
+    let diag = diagnostics
         .iter()
-        .find(|d| d.message.contains("unknown_param") || d.message.contains("Unknown parameter"));
-
-    assert!(
-        unknown_param_diag.is_some(),
-        "Should have diagnostic for unknown parameter"
-    );
-
-    if let Some(diag) = unknown_param_diag {
-        insta::assert_snapshot!(
-            "diagnostic_unknown_param",
-            format!(
-                "Message: {}\nSeverity: {:?}\nCode: '{}'",
-                diag.message,
-                diag.severity.unwrap(),
-                code(diag)
-            )
-        );
-    }
+        .find(|d| d.message.contains("unknown_param") || d.message.contains("Unknown parameter"))
+        .unwrap_or_else(|| {
+            panic!("Should have diagnostic for unknown parameter, got: {diagnostics:?}")
+        });
+    insta::assert_snapshot!("diagnostic_unknown_param", message_severity_and_code(diag));
 }
 
 #[tokio::test]
 async fn test_no_diagnostics_valid_config() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 model:
@@ -89,16 +105,10 @@ model:
   batch_size: 32
   shuffle: true
 "#;
-    ctx.open_document("valid.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("valid.yaml", content).await;
 
     // Filter out any non-error diagnostics
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-        .collect();
+    let errors = errors(&diagnostics);
 
     let summary = serde_json::json!({
         "error_count": errors.len(),
@@ -110,124 +120,79 @@ model:
 
 #[tokio::test]
 async fn test_diagnostics_module_not_found() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 model:
   _target_: nonexistent.module.ClassName
   param1: value
 "#;
-    ctx.open_document("invalid_module.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("invalid_module.yaml", content).await;
 
     // Should have module not found error
-    let module_not_found = diagnostics
+    let diag = diagnostics
         .iter()
-        .find(|d| d.message.contains("Could not resolve module"));
-
-    assert!(
-        module_not_found.is_some(),
-        "Should have module not found diagnostic"
+        .find(|d| d.message.contains("Could not resolve module"))
+        .unwrap_or_else(|| panic!("Should have module not found diagnostic, got: {diagnostics:?}"));
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(code(diag), "unresolved-import");
+    insta::assert_snapshot!(
+        "diagnostic_module_not_found",
+        format!("Message: {}\nCode: '{}'", diag.message, code(diag))
     );
-
-    if let Some(diag) = module_not_found {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(
-            diag.code,
-            Some(NumberOrString::String("unresolved-import".to_string()))
-        );
-        insta::assert_snapshot!(
-            "diagnostic_module_not_found",
-            format!("Message: {}\nCode: '{}'", diag.message, code(diag))
-        );
-    }
 }
 
 #[tokio::test]
 async fn test_diagnostics_symbol_not_found() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 model:
   _target_: my_module.NonExistentClass
   param1: value
 "#;
-    ctx.open_document("invalid_symbol.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("invalid_symbol.yaml", content).await;
 
     // Should have symbol not found error
-    let symbol_not_found = diagnostics
+    let diag = diagnostics
         .iter()
-        .find(|d| d.message.contains("not found in module"));
-
-    assert!(
-        symbol_not_found.is_some(),
-        "Should have symbol not found diagnostic"
+        .find(|d| d.message.contains("not found in module"))
+        .unwrap_or_else(|| panic!("Should have symbol not found diagnostic, got: {diagnostics:?}"));
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(code(diag), "unresolved-reference");
+    insta::assert_snapshot!(
+        "diagnostic_symbol_not_found",
+        format!("Message: {}\nCode: '{}'", diag.message, code(diag))
     );
-
-    if let Some(diag) = symbol_not_found {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(
-            diag.code,
-            Some(NumberOrString::String("unresolved-reference".to_string()))
-        );
-        insta::assert_snapshot!(
-            "diagnostic_symbol_not_found",
-            format!("Message: {}\nCode: '{}'", diag.message, code(diag))
-        );
-    }
 }
 
 #[tokio::test]
 async fn test_diagnostics_invalid_target_format() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 model:
   _target_: InvalidTarget
   param1: value
 "#;
-    ctx.open_document("invalid_format.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("invalid_format.yaml", content).await;
 
     // Should have invalid format error
-    let invalid_format = diagnostics
+    let diag = diagnostics
         .iter()
-        .find(|d| d.message.contains("Invalid _target_ format"));
-
-    assert!(
-        invalid_format.is_some(),
-        "Should have invalid format diagnostic"
+        .find(|d| d.message.contains("Invalid _target_ format"))
+        .unwrap_or_else(|| panic!("Should have invalid format diagnostic, got: {diagnostics:?}"));
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(code(diag), "invalid-hydra-parameter");
+    insta::assert_snapshot!(
+        "diagnostic_invalid_format",
+        format!("Message: {}\nCode: '{}'", diag.message, code(diag))
     );
-
-    if let Some(diag) = invalid_format {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(
-            diag.code,
-            Some(NumberOrString::String(
-                "invalid-hydra-parameter".to_string()
-            ))
-        );
-        insta::assert_snapshot!(
-            "diagnostic_invalid_format",
-            format!("Message: {}\nCode: '{}'", diag.message, code(diag))
-        );
-    }
 }
 
 #[tokio::test]
 async fn test_diagnostics_with_kwargs() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Create a Python module with a function that accepts **kwargs
     let py_content = r#"
@@ -235,7 +200,7 @@ def flexible_function(required_param: str, **kwargs):
     """Function that accepts any additional keyword arguments."""
     pass
 "#;
-    fs::write(ctx.workspace.path().join("kwargs_module.py"), py_content).unwrap();
+    ctx.write("kwargs_module.py", py_content);
 
     let yaml_content = r#"# @hydra
 model:
@@ -244,52 +209,28 @@ model:
   extra_param1: 123
   extra_param2: "another"
 "#;
-    ctx.open_document("kwargs_config.yaml", yaml_content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("kwargs_config.yaml", yaml_content).await;
 
     // Should have HINT diagnostics for extra params, not errors
-    let kwargs_hints: Vec<_> = diagnostics
+    let summary: Vec<_> = diagnostics
         .iter()
-        .filter(|d| d.message.contains("**kwargs"))
+        .map(|d| (d.range.start.line, code(d), d.severity))
         .collect();
-
-    if !kwargs_hints.is_empty() {
-        assert!(
-            kwargs_hints
-                .iter()
-                .all(|d| d.severity == Some(DiagnosticSeverity::HINT)),
-            "Extra params with **kwargs should be hints, not errors"
-        );
-    }
-
-    // Should not have errors for unknown parameters
-    let unknown_param_errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.message.contains("Unknown parameter") && d.severity == Some(DiagnosticSeverity::ERROR)
-        })
-        .collect();
-
-    assert!(
-        unknown_param_errors.is_empty(),
-        "Should not have unknown parameter errors when **kwargs is present"
-    );
+    let hint = |line| {
+        let code = "kwargs-argument".to_string();
+        (line, code, Some(DiagnosticSeverity::HINT))
+    };
+    assert_eq!(summary, [hint(4), hint(5)]);
 }
 
 // ==================== Nested Target Tests ====================
 
 #[tokio::test]
 async fn test_nested_diagnostics_all_valid() {
-    let mut ctx = TestContext::new(TestWorkspace::Nested);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Nested).await;
 
-    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
-    ctx.open_document("config.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let content = ctx.read("config.yaml");
+    let diagnostics = ctx.open_and_check("config.yaml", content).await;
 
     // Filter diagnostics for model_one (should have no errors)
     // model_one is on lines 5-15 approximately
@@ -311,20 +252,13 @@ async fn test_nested_diagnostics_all_valid() {
 
 #[tokio::test]
 async fn test_nested_diagnostics_all_errors() {
-    let mut ctx = TestContext::new(TestWorkspace::Nested);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Nested).await;
 
-    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
-    ctx.open_document("config.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let content = ctx.read("config.yaml");
+    let diagnostics = ctx.open_and_check("config.yaml", content).await;
 
     // Get all errors
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-        .collect();
+    let errors = errors(&diagnostics);
 
     // Should have multiple errors across the nested configs
     assert!(
@@ -334,27 +268,14 @@ async fn test_nested_diagnostics_all_errors() {
     );
 
     // Create comprehensive summary
-    let summary: Vec<_> = errors
-        .iter()
-        .map(|d| {
-            serde_json::json!({
-                "line": d.range.start.line,
-                "start_char": d.range.start.character,
-                "end_char": d.range.end.character,
-                "message": d.message,
-                "severity": format!("{:?}", d.severity.unwrap()),
-                "code": code(d)
-            })
-        })
-        .collect();
+    let summary: Vec<_> = errors.into_iter().map(summary_of).collect();
 
     insta::assert_yaml_snapshot!("nested_all_errors", summary);
 }
 
 #[tokio::test]
 async fn test_two_missing_targets() {
-    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Diagnostics).await;
 
     let content = r#"
 training:
@@ -369,11 +290,7 @@ training:
     partial_optimizer:
       _target_: made.up.mod
 "#;
-    ctx.open_document("two_missing.yaml", content).await;
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let diagnostics: Vec<_> = diagnostics.iter().collect();
+    let diagnostics = ctx.open_and_check("two_missing.yaml", content).await;
 
     assert_eq!(
         diagnostics.len(),
@@ -381,19 +298,7 @@ training:
         "Should have two missing module errors"
     );
 
-    let summary: Vec<_> = diagnostics
-        .iter()
-        .map(|d| {
-            serde_json::json!({
-                "line": d.range.start.line,
-                "start_char": d.range.start.character,
-                "end_char": d.range.end.character,
-                "message": d.message,
-                "severity": format!("{:?}", d.severity.unwrap()),
-                "code": code(d)
-            })
-        })
-        .collect();
+    let summary: Vec<_> = diagnostics.iter().map(summary_of).collect();
     insta::assert_yaml_snapshot!("two_missing_targets", summary);
 }
 
@@ -401,8 +306,7 @@ training:
 
 #[tokio::test]
 async fn test_partial_true_suppresses_missing_params() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // my_module.DataLoader requires batch_size (required) and shuffle (optional)
     // With _partial_: true, missing batch_size should not be an error
@@ -412,16 +316,10 @@ model:
   _partial_: true
   shuffle: true
 "#;
-    ctx.open_document("partial_config.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("partial_config.yaml", content).await;
 
     // Filter errors
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-        .collect();
+    let errors = errors(&diagnostics);
 
     // Should have no errors - missing batch_size is suppressed by _partial_: true
     assert!(
@@ -439,8 +337,7 @@ model:
 
 #[tokio::test]
 async fn test_partial_false_still_reports_missing_params() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // With _partial_: false, missing required params should still be reported
     let content = r#"
@@ -449,11 +346,9 @@ model:
   _partial_: false
   shuffle: true
 "#;
-    ctx.open_document("partial_false_config.yaml", content)
+    let diagnostics = ctx
+        .open_and_check("partial_false_config.yaml", content)
         .await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
 
     // Should have error for missing batch_size
     let missing_param_error = diagnostics.iter().find(|d| {
@@ -470,8 +365,7 @@ model:
 
 #[tokio::test]
 async fn test_partial_not_reported_as_unknown_param() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Even without other params, _partial_ should not be flagged as unknown
     let content = r#"
@@ -480,18 +374,10 @@ model:
   _partial_: true
   batch_size: 32
 "#;
-    ctx.open_document("partial_valid.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("partial_valid.yaml", content).await;
 
     // Should have no unknown parameter error for _partial_
-    let unknown_param_errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.message.contains("Unknown parameter") && d.severity == Some(DiagnosticSeverity::ERROR)
-        })
-        .collect();
+    let unknown_param_errors = with_code(&diagnostics, "unknown-argument");
 
     assert!(
         unknown_param_errors.is_empty(),
@@ -504,8 +390,7 @@ model:
 
 #[tokio::test]
 async fn test_diagnostics_inherited_init_valid() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Valid config using child class with inherited __init__ from parent
     let content = r#"# @hydra
@@ -514,16 +399,10 @@ test:
   name: "test_name"
   value: 42
 "#;
-    ctx.open_document("inherited_valid.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("inherited_valid.yaml", content).await;
 
     // Should have no errors - all params from inherited __init__ are valid
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-        .collect();
+    let errors = errors(&diagnostics);
 
     assert!(
         errors.is_empty(),
@@ -534,8 +413,7 @@ test:
 
 #[tokio::test]
 async fn test_diagnostics_inherited_init_missing_required() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Missing required 'name' parameter from inherited __init__
     let content = r#"# @hydra
@@ -543,40 +421,20 @@ test:
   _target_: my_module.ChildWithoutInit
   value: 42
 "#;
-    ctx.open_document("inherited_missing.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("inherited_missing.yaml", content).await;
 
     // Should have an error for missing 'name' parameter
-    let missing_param = diagnostics
-        .iter()
-        .find(|d| d.message.contains("name") && d.message.contains("Missing"));
-
-    assert!(
-        missing_param.is_some(),
-        "Should have diagnostic for missing 'name' parameter from inherited __init__. Diagnostics: {:?}",
-        diagnostics
+    let diag = diagnostics.iter().find(|d| d.message.contains("name") && d.message.contains("Missing")).unwrap_or_else(|| panic!("Should have diagnostic for missing 'name' parameter from inherited __init__, got: {diagnostics:?}"));
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    insta::assert_snapshot!(
+        "diagnostic_inherited_init_missing_param",
+        message_severity_and_code(diag)
     );
-
-    if let Some(diag) = missing_param {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        insta::assert_snapshot!(
-            "diagnostic_inherited_init_missing_param",
-            format!(
-                "Message: {}\nSeverity: {:?}\nCode: '{}'",
-                diag.message,
-                diag.severity.unwrap(),
-                code(diag)
-            )
-        );
-    }
 }
 
 #[tokio::test]
 async fn test_diagnostics_inherited_init_unknown_param() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Unknown parameter for inherited __init__ (which doesn't have **kwargs)
     let content = r#"# @hydra
@@ -585,40 +443,20 @@ test:
   name: "test"
   unknown_param: 123
 "#;
-    ctx.open_document("inherited_unknown.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("inherited_unknown.yaml", content).await;
 
     // Should have an error for unknown parameter
-    let unknown_param = diagnostics
-        .iter()
-        .find(|d| d.message.contains("unknown_param") || d.message.contains("Unknown parameter"));
-
-    assert!(
-        unknown_param.is_some(),
-        "Should have diagnostic for unknown parameter with inherited __init__. Diagnostics: {:?}",
-        diagnostics
+    let diag = diagnostics.iter().find(|d| d.message.contains("unknown_param") || d.message.contains("Unknown parameter")).unwrap_or_else(|| panic!("Should have diagnostic for unknown parameter with inherited __init__, got: {diagnostics:?}"));
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    insta::assert_snapshot!(
+        "diagnostic_inherited_init_unknown_param",
+        message_severity_and_code(diag)
     );
-
-    if let Some(diag) = unknown_param {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        insta::assert_snapshot!(
-            "diagnostic_inherited_init_unknown_param",
-            format!(
-                "Message: {}\nSeverity: {:?}\nCode: '{}'",
-                diag.message,
-                diag.severity.unwrap(),
-                code(diag)
-            )
-        );
-    }
 }
 
 #[tokio::test]
 async fn test_diagnostics_grandchild_inherited_init() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // Test grandchild class that inherits __init__ from grandparent
     let content = r#"# @hydra
@@ -627,16 +465,10 @@ test:
   name: "test_name"
   value: 42
 "#;
-    ctx.open_document("grandchild_valid.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("grandchild_valid.yaml", content).await;
 
     // Should have no errors - params from grandparent's __init__ should be valid
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-        .collect();
+    let errors = errors(&diagnostics);
 
     assert!(
         errors.is_empty(),
@@ -649,8 +481,7 @@ test:
 
 #[tokio::test]
 async fn test_diagnostics_params_before_target() {
-    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Diagnostics).await;
 
     // Parameters defined before _target_ should get diagnostics on the correct lines
     let content = r#"# @hydra
@@ -663,15 +494,9 @@ my_module:
   # second comment
   another: 123
 "#;
-    ctx.open_document("params_before.yaml", content).await;
+    let diagnostics = ctx.open_and_check("params_before.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let unknown_params: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.message.contains("Unknown parameter"))
-        .collect();
+    let unknown_params = with_message(&diagnostics, "Unknown parameter");
 
     // bap, boop, beep, another are all unknown for DataLoader
     assert_eq!(
@@ -712,8 +537,7 @@ my_module:
 
 #[tokio::test]
 async fn test_diagnostics_comment_between_target_and_params() {
-    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Diagnostics).await;
 
     // A comment between _target_ and params should not shift diagnostic positions
     let content = r#"# @hydra
@@ -723,15 +547,9 @@ my_module:
   beep: 42
   shuffle: true
 "#;
-    ctx.open_document("comment_between.yaml", content).await;
+    let diagnostics = ctx.open_and_check("comment_between.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let unknown_params: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.message.contains("Unknown parameter"))
-        .collect();
+    let unknown_params = with_message(&diagnostics, "Unknown parameter");
 
     assert_eq!(
         unknown_params.len(),
@@ -753,8 +571,7 @@ my_module:
 
 #[tokio::test]
 async fn test_diagnostics_classmethod_no_cls_error() {
-    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Diagnostics).await;
 
     // A classmethod target with all required params (except cls) should have no diagnostics
     let content = r#"# @hydra
@@ -762,16 +579,10 @@ loader:
   _target_: my_module.DataLoader.from_config
   config_path: "/path/to/config"
 "#;
-    ctx.open_document("classmethod.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("classmethod.yaml", content).await;
 
     // Should NOT have a diagnostic for missing 'cls'
-    let cls_diagnostics: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.message.contains("cls"))
-        .collect();
+    let cls_diagnostics = with_message(&diagnostics, "cls");
 
     assert!(
         cls_diagnostics.is_empty(),
@@ -791,8 +602,7 @@ loader:
 
 #[tokio::test]
 async fn test_hydra_keywords_not_reported_as_unknown() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 model:
@@ -803,10 +613,7 @@ model:
   _args_: [1, 2]
   batch_size: 32
 "#;
-    ctx.open_document("keywords.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("keywords.yaml", content).await;
 
     // None of the hydra keywords should be reported as unknown parameters
     let unknown_keyword_diags: Vec<_> = diagnostics
@@ -829,8 +636,7 @@ model:
 
 #[tokio::test]
 async fn test_invalid_recursive_value_diagnostic() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 model:
@@ -838,36 +644,21 @@ model:
   _recursive_: "yes"
   batch_size: 32
 "#;
-    ctx.open_document("invalid_recursive.yaml", content).await;
+    let diagnostics = ctx.open_and_check("invalid_recursive.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let keyword_diag = diagnostics
+    let diag = diagnostics
         .iter()
-        .find(|d| d.message.contains("_recursive_") && d.message.contains("boolean"));
-
-    assert!(
-        keyword_diag.is_some(),
-        "Should have diagnostic for invalid _recursive_ value, got: {:?}",
-        diagnostics
-    );
-
-    if let Some(diag) = keyword_diag {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(
-            diag.code,
-            Some(NumberOrString::String(
-                "invalid-hydra-parameter".to_string()
-            ))
-        );
-    }
+        .find(|d| d.message.contains("_recursive_") && d.message.contains("boolean"))
+        .unwrap_or_else(|| {
+            panic!("Should have diagnostic for invalid _recursive_ value, got: {diagnostics:?}")
+        });
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(code(diag), "invalid-hydra-parameter");
 }
 
 #[tokio::test]
 async fn test_invalid_convert_value_diagnostic() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 model:
@@ -875,36 +666,21 @@ model:
   _convert_: invalid_mode
   batch_size: 32
 "#;
-    ctx.open_document("invalid_convert.yaml", content).await;
+    let diagnostics = ctx.open_and_check("invalid_convert.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let keyword_diag = diagnostics
+    let diag = diagnostics
         .iter()
-        .find(|d| d.message.contains("_convert_") && d.message.contains("must be one of"));
-
-    assert!(
-        keyword_diag.is_some(),
-        "Should have diagnostic for invalid _convert_ value, got: {:?}",
-        diagnostics
-    );
-
-    if let Some(diag) = keyword_diag {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(
-            diag.code,
-            Some(NumberOrString::String(
-                "invalid-hydra-parameter".to_string()
-            ))
-        );
-    }
+        .find(|d| d.message.contains("_convert_") && d.message.contains("must be one of"))
+        .unwrap_or_else(|| {
+            panic!("Should have diagnostic for invalid _convert_ value, got: {diagnostics:?}")
+        });
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(code(diag), "invalid-hydra-parameter");
 }
 
 #[tokio::test]
 async fn test_invalid_args_value_diagnostic() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 model:
@@ -912,36 +688,21 @@ model:
   _args_: "not a list"
   batch_size: 32
 "#;
-    ctx.open_document("invalid_args.yaml", content).await;
+    let diagnostics = ctx.open_and_check("invalid_args.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let keyword_diag = diagnostics
+    let diag = diagnostics
         .iter()
-        .find(|d| d.message.contains("_args_") && d.message.contains("list"));
-
-    assert!(
-        keyword_diag.is_some(),
-        "Should have diagnostic for invalid _args_ value, got: {:?}",
-        diagnostics
-    );
-
-    if let Some(diag) = keyword_diag {
-        assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(
-            diag.code,
-            Some(NumberOrString::String(
-                "invalid-hydra-parameter".to_string()
-            ))
-        );
-    }
+        .find(|d| d.message.contains("_args_") && d.message.contains("list"))
+        .unwrap_or_else(|| {
+            panic!("Should have diagnostic for invalid _args_ value, got: {diagnostics:?}")
+        });
+    assert_eq!(diag.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(code(diag), "invalid-hydra-parameter");
 }
 
 #[tokio::test]
 async fn test_valid_hydra_keywords_no_keyword_diagnostics() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 model:
@@ -951,20 +712,9 @@ model:
   _args_: [1, 2, 3]
   batch_size: 32
 "#;
-    ctx.open_document("valid_keywords.yaml", content).await;
+    let diagnostics = ctx.open_and_check("valid_keywords.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let keyword_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.code
-                == Some(NumberOrString::String(
-                    "invalid-hydra-parameter".to_string(),
-                ))
-        })
-        .collect();
+    let keyword_diags = with_code(&diagnostics, "invalid-hydra-parameter");
 
     assert!(
         keyword_diags.is_empty(),
@@ -975,23 +725,16 @@ model:
 
 #[tokio::test]
 async fn test_args_satisfies_positional_params() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 func:
   _target_: my_module.strict_func
   _args_: [10, 20]
 "#;
-    ctx.open_document("args_satisfy.yaml", content).await;
+    let diagnostics = ctx.open_and_check("args_satisfy.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let missing_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.message.contains("Missing required parameter"))
-        .collect();
+    let missing_diags = with_message(&diagnostics, "Missing required parameter");
 
     assert!(
         missing_diags.is_empty(),
@@ -1002,23 +745,16 @@ func:
 
 #[tokio::test]
 async fn test_args_partially_satisfies_positional_params() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 func:
   _target_: my_module.strict_func
   _args_: [10]
 "#;
-    ctx.open_document("args_partial.yaml", content).await;
+    let diagnostics = ctx.open_and_check("args_partial.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let missing_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.message.contains("Missing required parameter"))
-        .collect();
+    let missing_diags = with_message(&diagnostics, "Missing required parameter");
 
     assert_eq!(
         missing_diags.len(),
@@ -1035,8 +771,7 @@ func:
 
 #[tokio::test]
 async fn test_args_multiple_values_error() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 func:
@@ -1044,21 +779,11 @@ func:
   _args_: [10, 20]
   arg1: 10
 "#;
-    ctx.open_document("args_multiple_values.yaml", content)
+    let diagnostics = ctx
+        .open_and_check("args_multiple_values.yaml", content)
         .await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let already_assigned: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.code
-                == Some(NumberOrString::String(
-                    "parameter-already-assigned".to_string(),
-                ))
-        })
-        .collect();
+    let already_assigned = with_code(&diagnostics, "parameter-already-assigned");
 
     assert_eq!(
         already_assigned.len(),
@@ -1075,18 +800,14 @@ func:
 
 #[tokio::test]
 async fn test_args_with_variadic_no_overflow_error() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 func:
   _target_: my_module.my_func
   _args_: [10, 20, 30]
 "#;
-    ctx.open_document("args_variadic.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
+    let diagnostics = ctx.open_and_check("args_variadic.yaml", content).await;
 
     assert!(
         diagnostics.is_empty(),
@@ -1097,28 +818,16 @@ func:
 
 #[tokio::test]
 async fn test_args_too_many_positional() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 func:
   _target_: my_module.strict_func
   _args_: [10, 20, 30]
 "#;
-    ctx.open_document("args_too_many.yaml", content).await;
+    let diagnostics = ctx.open_and_check("args_too_many.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let too_many: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| {
-            d.code
-                == Some(NumberOrString::String(
-                    "too-many-positional-arguments".to_string(),
-                ))
-        })
-        .collect();
+    let too_many = with_code(&diagnostics, "too-many-positional-arguments");
 
     assert_eq!(
         too_many.len(),
@@ -1135,23 +844,16 @@ func:
 
 #[tokio::test]
 async fn test_args_with_keyword_only_not_satisfied() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 func:
   _target_: my_module.mixed_func
   _args_: [10, 20]
 "#;
-    ctx.open_document("args_kw_only.yaml", content).await;
+    let diagnostics = ctx.open_and_check("args_kw_only.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let missing_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.message.contains("Missing required parameter"))
-        .collect();
+    let missing_diags = with_message(&diagnostics, "Missing required parameter");
 
     assert_eq!(
         missing_diags.len(),
@@ -1168,23 +870,16 @@ func:
 
 #[tokio::test]
 async fn test_args_empty_list_does_not_satisfy_required() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"
 func:
   _target_: my_module.strict_func
   _args_: []
 "#;
-    ctx.open_document("args_empty.yaml", content).await;
+    let diagnostics = ctx.open_and_check("args_empty.yaml", content).await;
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let diagnostics = dp.diagnostics;
-
-    let missing_diags: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.message.contains("Missing required parameter"))
-        .collect();
+    let missing_diags = with_message(&diagnostics, "Missing required parameter");
 
     assert_eq!(
         missing_diags.len(),
@@ -1206,8 +901,7 @@ func:
 /// until the user next edits *that* file.
 #[tokio::test]
 async fn test_watched_py_edit_refreshes_open_hydra_doc() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     // A config that resolves cleanly against the shipped `my_module.DataLoader`
     // (mirrors `test_no_diagnostics_valid_config`).
@@ -1362,18 +1056,16 @@ async fn test_pull_diagnostic_reflects_watched_py_edit() {
 /// diagnostic, carrying the same `source` as every other diagnostic.
 #[tokio::test]
 async fn test_yaml_syntax_error_is_reported() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
-    ctx.open_document(
-        "broken.yaml",
-        "# @hydra\nservices:\n  web: image\n    ports: [8080\n",
-    )
-    .await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    assert_eq!(dp.diagnostics.len(), 1, "got: {:?}", dp.diagnostics);
-    let diagnostic = &dp.diagnostics[0];
+    let diagnostics = ctx
+        .open_and_check(
+            "broken.yaml",
+            "# @hydra\nservices:\n  web: image\n    ports: [8080\n",
+        )
+        .await;
+    assert_eq!(diagnostics.len(), 1, "got: {:?}", diagnostics);
+    let diagnostic = &diagnostics[0];
     assert_eq!(code(diagnostic), "yaml-syntax-error");
     assert_eq!(diagnostic.source.as_deref(), Some("hydrust"));
     assert!(
@@ -1392,14 +1084,13 @@ async fn test_yaml_syntax_error_can_be_disabled() {
     ctx.initialize_with_settings(serde_json::json!({ "disabledRules": ["yaml-syntax-error"] }))
         .await;
 
-    ctx.open_document(
-        "broken.yaml",
-        "# @hydra\nservices:\n  web: image\n    ports: [8080\n",
-    )
-    .await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    assert!(dp.diagnostics.is_empty(), "got: {:?}", dp.diagnostics);
+    let diagnostics = ctx
+        .open_and_check(
+            "broken.yaml",
+            "# @hydra\nservices:\n  web: image\n    ports: [8080\n",
+        )
+        .await;
+    assert!(diagnostics.is_empty(), "got: {:?}", diagnostics);
 }
 
 /// Pull path: a non-Hydra document reports nothing, even when its YAML is
@@ -1443,10 +1134,9 @@ async fn test_pull_diagnostic_skips_non_hydra_file() {
 async fn type_diagnostics(settings: serde_json::Value) -> Vec<String> {
     let mut ctx = TestContext::new(TestWorkspace::Types);
     ctx.initialize_with_settings(settings).await;
-    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
-    ctx.open_document("config.yaml", content).await;
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    dp.diagnostics
+    let content = ctx.read("config.yaml");
+    let diagnostics = ctx.open_and_check("config.yaml", content).await;
+    diagnostics
         .iter()
         .map(|d| {
             let Range { start, end } = d.range;
@@ -1484,9 +1174,8 @@ async fn test_invalid_argument_types() {
 /// those diagnostics are published.
 #[tokio::test]
 async fn test_push_diagnostics_do_not_block_hover() {
-    let mut ctx = TestContext::new(TestWorkspace::Types);
-    ctx.initialize().await;
-    let content = fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let mut ctx = TestContext::started(TestWorkspace::Types).await;
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content).await;
 
     let hover_id = ctx.request_id;
@@ -1522,13 +1211,13 @@ async fn test_push_diagnostics_do_not_block_hover() {
         "expected a hover result, got: {last}"
     );
 
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    let diagnostics = ctx.next_publish().await.diagnostics;
     assert!(
-        dp.diagnostics
+        diagnostics
             .iter()
             .any(|d| code(d) == "invalid-argument-type"),
         "got: {:?}",
-        dp.diagnostics
+        diagnostics
     );
 }
 
@@ -1591,11 +1280,8 @@ async fn test_rules_setting_sets_severities() {
 
     let content = "# @hydra\nstrict:\n  _target_: levels.strict\n  b: 1\n\
                    loose:\n  _target_: levels.loose\n  a: ???\n  extra: 1\n";
-    ctx.open_document("levels.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let summary: Vec<_> = dp
-        .diagnostics
+    let diagnostics = ctx.open_and_check("levels.yaml", content).await;
+    let summary: Vec<_> = diagnostics
         .iter()
         .map(|d| (d.range.start.line, code(d), d.severity.unwrap()))
         .collect();
@@ -1621,26 +1307,23 @@ async fn test_kwargs_argument_can_be_turned_off() {
     ctx.initialize_with_settings(serde_json::json!({ "rules": { "kwargs-argument": "off" } }))
         .await;
     let content = "# @hydra\nloose:\n  _target_: levels.loose\n  a: 1\n  extra: 1\n";
-    ctx.open_document("off.yaml", content).await;
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    assert!(dp.diagnostics.is_empty(), "got: {:?}", dp.diagnostics);
+    let diagnostics = ctx.open_and_check("off.yaml", content).await;
+    assert!(diagnostics.is_empty(), "got: {:?}", diagnostics);
 
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     ctx.write("levels.py", "def loose(a: int, **kwargs) -> None: ...\n");
     ctx.initialize().await;
     let content = "# @hydra\nloose:\n  _target_: levels.loose\n  a: 1\n  \
                    extra: 1  # hydrust: ignore[kwargs-argument]\n";
-    ctx.open_document("ignored.yaml", content).await;
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    assert!(dp.diagnostics.is_empty(), "got: {:?}", dp.diagnostics);
+    let diagnostics = ctx.open_and_check("ignored.yaml", content).await;
+    assert!(diagnostics.is_empty(), "got: {:?}", diagnostics);
 }
 
 /// An instance-method `_target_` resolves to the plain function, so Python binds
 /// nothing and the config must pass `self` itself.
 #[tokio::test]
 async fn test_instance_method_target_requires_self() {
-    let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Diagnostics).await;
 
     let content = r#"# @hydra
 missing_self:
@@ -1661,14 +1344,8 @@ self_keyword:
     x: 3
   factor: 2
 "#;
-    ctx.open_document("instance_method.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let summary: Vec<_> = dp
-        .diagnostics
-        .iter()
-        .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
-        .collect();
+    let diagnostics = ctx.open_and_check("instance_method.yaml", content).await;
+    let summary = described(&diagnostics);
     assert_eq!(summary.len(), 1, "got: {summary:?}");
     assert!(
         summary[0].starts_with("2: missing-argument:") && summary[0].contains("'self'"),
@@ -1680,8 +1357,7 @@ self_keyword:
 /// static methods, so Python binds `cls` and the config passes only the other arguments.
 #[tokio::test]
 async fn test_abc_abstract_method_targets() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 make:
@@ -1700,13 +1376,10 @@ from_config_bare:
   _target_: class_methods.AbstractFactory.from_config_bare
   cfg: {}
 "#;
-    ctx.open_document("abc_methods.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
+    let diagnostics = ctx.open_and_check("abc_methods.yaml", content).await;
     // ty reads only a plain `@staticmethod` as static, so it types the first parameter of an
     // `abstractstaticmethod` as `Self`, and `value` reports `invalid-argument-type`.
-    let summary: Vec<_> = dp
-        .diagnostics
+    let summary: Vec<_> = diagnostics
         .iter()
         .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
         .filter(|d| !d.contains("invalid-argument-type: Invalid value for 'value' of 'make"))
@@ -1718,8 +1391,7 @@ from_config_bare:
 /// parameter, so the config must pass `value` and is told when it does not.
 #[tokio::test]
 async fn test_aliased_staticmethod_targets() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
 module_alias:
@@ -1737,14 +1409,8 @@ assigned:
 missing:
   _target_: aliased_decorators.AliasedFactory.imported_static
 "#;
-    ctx.open_document("aliased_static.yaml", content).await;
-
-    let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-    let summary: Vec<_> = dp
-        .diagnostics
-        .iter()
-        .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
-        .collect();
+    let diagnostics = ctx.open_and_check("aliased_static.yaml", content).await;
+    let summary = described(&diagnostics);
     assert_eq!(summary.len(), 1, "got: {summary:?}");
     assert!(
         summary[0].starts_with("14: missing-argument:") && summary[0].contains("'value'"),
@@ -1781,14 +1447,8 @@ shadowed_missing:
             Some(settings) => ctx.initialize_with_settings(settings.clone()).await,
             None => ctx.initialize().await,
         }
-        ctx.open_document("decorators.yaml", content).await;
-
-        let dp = ctx.recv::<PublishDiagnosticsParams>().await;
-        let mut summary: Vec<_> = dp
-            .diagnostics
-            .iter()
-            .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
-            .collect();
+        let diagnostics = ctx.open_and_check("decorators.yaml", content).await;
+        let mut summary = described(&diagnostics);
         summary.sort();
         // The shadowed method is an instance method, which Hydra calls unbound, so the
         // config must pass `self` as well.

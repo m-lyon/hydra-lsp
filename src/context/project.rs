@@ -16,7 +16,8 @@ use super::{ContextOrigin, FileContext, FileContexts, FileStatus, WildcardOption
 use crate::config::{
     CONFIG_EXTENSION, ConfigSearchPath, Context, EntryPoint, OpenDocuments, Override,
     SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, matches_absolute,
-    matches_path, matching_ancestors, normalize, relative_from, search_path_root, strip_extension,
+    matches_path, matching_ancestors, normalize, relative_from, search_path_root, slashed,
+    strip_extension,
 };
 use crate::launch::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
@@ -592,36 +593,13 @@ impl BlockLaunch<'_> {
             let Ok(relative) = stem.strip_prefix(root) else {
                 continue;
             };
-            let config_path = relative.as_str().replace('\\', "/");
+            let config_path = slashed(relative);
             for (index, item) in launch.iter().enumerate() {
-                let Some(pattern) = item.config_path() else {
+                let Some(selecting) = override_selecting(item, &config_path) else {
                     continue;
                 };
-                if !matches_path(&pattern, &config_path) {
-                    continue;
-                }
-                let group = item.key.trim_matches('/');
                 let mut overrides = launch.to_vec();
-                overrides[index] = if has_wildcard(group) {
-                    // The pattern does not say where the group ends, so the option
-                    // is the file name.
-                    let Some((group, option)) = config_path.rsplit_once('/') else {
-                        continue;
-                    };
-                    Override {
-                        key: group.to_string(),
-                        value: Some(option.to_string()),
-                        ..item.clone()
-                    }
-                } else {
-                    let Some(option) = config_path
-                        .get(group.len() + 1..)
-                        .filter(|option| !option.is_empty())
-                    else {
-                        continue;
-                    };
-                    item.with_value(option)
-                };
+                overrides[index] = selecting;
                 let named = self.named_contexts(&overrides);
                 if named.is_empty() {
                     contexts.push(self.context(None, overrides));
@@ -631,6 +609,26 @@ impl BlockLaunch<'_> {
         }
         contexts
     }
+}
+
+/// The override `item`, whose option can be a pattern, with the option that is the config
+/// `config_path`. `None` if it does not select this config.
+fn override_selecting(item: &Override, config_path: &str) -> Option<Override> {
+    if !matches_path(&item.config_path()?, config_path) {
+        return None;
+    }
+    let group = item.key.trim_matches('/');
+    if has_wildcard(group) {
+        // The pattern does not say where the group ends, so the option is the file name.
+        let (group, option) = config_path.rsplit_once('/')?;
+        return Some(Override {
+            key: group.to_string(),
+            value: Some(option.to_string()),
+            ..item.clone()
+        });
+    }
+    let option = config_path.get(group.len() + 1..)?;
+    (!option.is_empty()).then(|| item.with_value(option))
 }
 
 #[cfg(test)]

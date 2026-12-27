@@ -73,81 +73,99 @@ impl<'db> ContainerTypes<'db> {
     }
 }
 
-/// The value Hydra passes for `value`, as ty types it: a type, or a list or dict whose type ty
-/// infers in the context of the parameter it is passed to.
-///
-/// `child` gives the type a nested `_target_` node instantiates to, by its index in
-/// `ParsedContent::hydra_objects`. A `convert` or `recursive` of `None` is not known.
-pub(super) fn argument_value<'db>(
-    db: &'db dyn ty_python_semantic::Db,
-    env: &ProgramEnvironment<'db>,
-    containers: &ContainerTypes<'db>,
-    value: &ConfigValue,
-    convert: Option<ConvertMode>,
-    recursive: Option<bool>,
-    child: &impl Fn(usize) -> Type<'db>,
-) -> ArgValue<'db> {
-    let nested = |value| argument_value(db, env, containers, value, convert, recursive, child);
-    match value {
-        ConfigValue::Mapping { .. } if recursive.is_none() && value.has_target() => {
-            ArgValue::Type(Type::unknown())
-        }
-        ConfigValue::Mapping { node, .. } if recursive == Some(true) && value.has_target() => {
-            // A `_target_` that is not a string is not parsed as a node.
-            ArgValue::Type(node.map_or_else(Type::unknown, child))
-        }
-        ConfigValue::Mapping { .. } | ConfigValue::Sequence(_) if convert.is_none() => {
-            ArgValue::Type(Type::unknown())
-        }
-        ConfigValue::Mapping {
-            dataclass: Some(class),
-            ..
-        } if convert == Some(ConvertMode::Object) => {
-            let instance = containers.instance(db, env, class);
-            ArgValue::Type(instance.unwrap_or_else(Type::unknown))
-        }
-        ConfigValue::Mapping {
-            dataclass: Some(_), ..
-        } if convert == Some(ConvertMode::Partial) => ArgValue::Type(containers.dict_config),
-        ConfigValue::Mapping { .. } if convert == Some(ConvertMode::None) => {
-            ArgValue::Type(containers.dict_config)
-        }
-        ConfigValue::Sequence(_) if convert == Some(ConvertMode::None) => {
-            ArgValue::Type(containers.list_config)
-        }
-        ConfigValue::Mapping { entries, .. } => ArgValue::Dict(
-            entries
-                .iter()
-                .map(|(key, value)| (str_literal(db, key), nested(value)))
-                .collect(),
-        ),
-        ConfigValue::Sequence(items) => ArgValue::List(items.iter().map(nested).collect()),
-        ConfigValue::Scalar(scalar) => ArgValue::Type(match resolver_type(&scalar.text) {
-            Some(resolved) => type_of_resolved(db, env, containers, resolved, convert),
-            None => scalar_type(db, env, scalar.config_value()),
-        }),
-        ConfigValue::Other => ArgValue::Type(Type::unknown()),
-    }
+/// How Hydra passes the values of one node, as ty types them.
+pub(super) struct ValueTypes<'a, 'db> {
+    pub(super) db: &'db dyn ty_python_semantic::Db,
+    pub(super) env: &'a ProgramEnvironment<'db>,
+    pub(super) containers: &'a ContainerTypes<'db>,
+    /// `None` when it is not known.
+    pub(super) convert: Option<ConvertMode>,
+    /// `None` when it is not known.
+    pub(super) recursive: Option<bool>,
 }
 
-fn type_of_resolved<'db>(
-    db: &'db dyn ty_python_semantic::Db,
-    env: &ProgramEnvironment<'db>,
-    containers: &ContainerTypes<'db>,
-    resolved: ResolverType,
-    convert: Option<ConvertMode>,
-) -> Type<'db> {
-    let text = str_instance(db, env);
-    match (resolved, convert) {
-        (ResolverType::Str, _) => text,
-        (ResolverType::OptionalStr, _) => {
-            UnionType::from_two_elements(db, env, text, Type::none(db, env))
+impl<'db> ValueTypes<'_, 'db> {
+    /// The value Hydra passes for `value`: a type, or a list or dict whose type ty infers in
+    /// the context of the parameter it is passed to.
+    ///
+    /// `child` gives the type a nested `_target_` node instantiates to, by its index in
+    /// `ParsedContent::hydra_objects`.
+    pub(super) fn argument(
+        &self,
+        value: &ConfigValue,
+        child: &impl Fn(usize) -> Type<'db>,
+    ) -> ArgValue<'db> {
+        match (value, self.convert) {
+            (ConfigValue::Mapping { node, .. }, _)
+                if value.has_target() && self.recursive != Some(false) =>
+            {
+                // A `_target_` that is not a string is not parsed as a node.
+                let built = node.filter(|_| self.recursive.is_some()).map(child);
+                ArgValue::Type(built.unwrap_or_else(Type::unknown))
+            }
+            (ConfigValue::Mapping { .. } | ConfigValue::Sequence(_), None) => {
+                ArgValue::Type(Type::unknown())
+            }
+            (
+                ConfigValue::Mapping {
+                    entries, dataclass, ..
+                },
+                Some(convert),
+            ) => self.mapping(entries, dataclass.as_deref(), convert, child),
+            (ConfigValue::Sequence(_), Some(ConvertMode::None)) => {
+                ArgValue::Type(self.containers.list_config)
+            }
+            (ConfigValue::Sequence(items), _) => ArgValue::List(
+                items
+                    .iter()
+                    .map(|item| self.argument(item, child))
+                    .collect(),
+            ),
+            (ConfigValue::Scalar(scalar), _) => ArgValue::Type(match resolver_type(&scalar.text) {
+                Some(resolved) => self.resolved(resolved),
+                None => scalar_type(self.db, self.env, scalar.config_value()),
+            }),
+            (ConfigValue::Other, _) => ArgValue::Type(Type::unknown()),
         }
-        (_, None) => Type::unknown(),
-        (ResolverType::List, Some(ConvertMode::None)) => containers.list_config,
-        (ResolverType::List, _) => list_of_unknown(db, env),
-        (ResolverType::Mapping, Some(ConvertMode::None)) => containers.dict_config,
-        (ResolverType::Mapping, _) => dict_of_str_unknown(db, env),
+    }
+
+    fn mapping(
+        &self,
+        entries: &[(String, ConfigValue)],
+        dataclass: Option<&ClassRef>,
+        convert: ConvertMode,
+        child: &impl Fn(usize) -> Type<'db>,
+    ) -> ArgValue<'db> {
+        match (convert, dataclass) {
+            (ConvertMode::Object, Some(class)) => {
+                let instance = self.containers.instance(self.db, self.env, class);
+                ArgValue::Type(instance.unwrap_or_else(Type::unknown))
+            }
+            (ConvertMode::Partial, Some(_)) | (ConvertMode::None, _) => {
+                ArgValue::Type(self.containers.dict_config)
+            }
+            _ => ArgValue::Dict(
+                entries
+                    .iter()
+                    .map(|(key, value)| (str_literal(self.db, key), self.argument(value, child)))
+                    .collect(),
+            ),
+        }
+    }
+
+    fn resolved(&self, resolved: ResolverType) -> Type<'db> {
+        let text = str_instance(self.db, self.env);
+        match (resolved, self.convert) {
+            (ResolverType::Str, _) => text,
+            (ResolverType::OptionalStr, _) => {
+                UnionType::from_two_elements(self.db, self.env, text, Type::none(self.db, self.env))
+            }
+            (_, None) => Type::unknown(),
+            (ResolverType::List, Some(ConvertMode::None)) => self.containers.list_config,
+            (ResolverType::List, _) => list_of_unknown(self.db, self.env),
+            (ResolverType::Mapping, Some(ConvertMode::None)) => self.containers.dict_config,
+            (ResolverType::Mapping, _) => dict_of_str_unknown(self.db, self.env),
+        }
     }
 }
 
@@ -226,7 +244,14 @@ mod tests {
         let containers = ContainerTypes::new(db, &env, *config);
         let child = |_| float_instance(db, &env);
         let (convert, recursive) = (Some(convert), Some(recursive));
-        let value = argument_value(db, &env, &containers, value, convert, recursive, &child);
+        let types = ValueTypes {
+            db,
+            env: &env,
+            containers: &containers,
+            convert,
+            recursive,
+        };
+        let value = types.argument(value, &child);
         literal_type(db, &env, &value, None)
             .display(db, &env)
             .to_string()

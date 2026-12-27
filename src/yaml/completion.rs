@@ -129,71 +129,42 @@ pub fn completion_context_from_text(content: &str, position: Position) -> Comple
         };
     }
 
-    // Check if we're completing a parameter key
-    // Look for _target_ in previous lines to get context
-    if let Some(target_value) = find_target_in_scope(content, position) {
-        // We're in a scope with a _target_, so we might be completing parameters
-        let trimmed = prefix.trim();
-        if !trimmed.is_empty() {
-            if trimmed.contains(':') {
-                // Likely completing a parameter value
-                let parts: Vec<&str> = trimmed.splitn(2, ':').collect();
-                let param_key = parts[0].trim();
-                let partial_value = parts[1].trim();
-                if let Some(flag) = InstantiateFlag::from_key(param_key) {
-                    return CompletionContext::InstantiateFlagValue {
-                        flag,
-                        partial: partial_value.to_string(),
-                    };
-                }
-                return CompletionContext::ParameterValue {
-                    target: target_value.to_string(),
-                    parameter: param_key.to_string(),
-                    partial: partial_value.to_string(),
-                };
-            } else {
-                // Completing a parameter key
-                return CompletionContext::ParameterKey {
-                    target: target_value.to_string(),
-                    partial: trimmed.to_string(),
-                };
-            }
-        }
+    let trimmed = prefix.trim();
+    let Some(target) = find_target_in_scope(&lines[..=position.line as usize]) else {
+        return CompletionContext::Unknown;
+    };
+    if trimmed.is_empty() {
+        return CompletionContext::Unknown;
     }
-
-    CompletionContext::Unknown
+    let Some((key, partial)) = trimmed.split_once(':') else {
+        return CompletionContext::ParameterKey {
+            target: target.to_string(),
+            partial: trimmed.to_string(),
+        };
+    };
+    let (key, partial) = (key.trim(), partial.trim().to_string());
+    match InstantiateFlag::from_key(key) {
+        Some(flag) => CompletionContext::InstantiateFlagValue { flag, partial },
+        None => CompletionContext::ParameterValue {
+            target: target.to_string(),
+            parameter: key.to_string(),
+            partial,
+        },
+    }
 }
 
-/// Find the `_target_` value in the current scope (same indentation level)
-fn find_target_in_scope(content: &str, position: Position) -> Option<&str> {
-    let lines: Vec<&str> = content.lines().collect();
-    if position.line as usize >= lines.len() {
-        return None;
-    }
-
-    // Get current indentation level
-    let current_line = lines[position.line as usize];
-    let current_indent = current_line.len() - current_line.trim_start().len();
-
-    // Search backwards for _target_ at same indentation
-    for i in (0..=position.line as usize).rev() {
-        let line = lines[i];
-        let line_indent = line.len() - line.trim_start().len();
-
-        // If we hit a line with less indentation, we've left the scope
-        if line_indent < current_indent && !line.trim().is_empty() {
-            break;
-        }
-
-        // Check if this line has _target_
-        if line_indent == current_indent
-            && let Some(value) = target_key_value(line)
-        {
-            return Some(value.trim().trim_matches('"').trim_matches('\''));
-        }
-    }
-
-    None
+/// The `_target_` value in the scope of the last line of `lines`: at the same indentation.
+fn find_target_in_scope<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let current = indent(lines.last()?);
+    lines
+        .iter()
+        .rev()
+        // A line with less indentation is above the scope.
+        .take_while(|line| indent(line) >= current || line.trim().is_empty())
+        .filter(|line| indent(line) == current)
+        .find_map(|line| target_key_value(line))
+        .map(|value| value.trim().trim_matches('"').trim_matches('\''))
 }
 
 /// Represents the context for code completion in a YAML file. The context can be
