@@ -17,7 +17,8 @@ const SYNC_METHODS: [&str; 3] = [
 fn other_file(uri: &Url) -> Option<PathBuf> {
     let path = uri.to_file_path().ok()?;
     let name = path.file_name()?.to_str()?;
-    (name.ends_with(".py") || is_project_file_name(name)).then_some(path)
+    let is_python = name.ends_with(".py") || name.ends_with(".pyi");
+    (is_python || is_project_file_name(name)).then_some(path)
 }
 
 /// What asks the client for the text of the files of [`other_file`].
@@ -25,7 +26,7 @@ pub(super) fn sync_registrations() -> Vec<Registration> {
     let options = TextDocumentChangeRegistrationOptions {
         document_selector: Some(
             [
-                "**/*.py".to_string(),
+                "**/*.{py,pyi}".to_string(),
                 format!("**/{}", ancestor_project_file_glob()),
             ]
             .map(|pattern| DocumentFilter {

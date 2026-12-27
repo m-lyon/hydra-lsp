@@ -14,7 +14,7 @@ use super::mentions::Mentions;
 use super::written::{Site, Written};
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::launch::workspace_python_files;
+use crate::launch::{stub_files, workspace_python_files};
 use crate::python::environment::{PythonConfig, site_packages};
 use crate::python::location::ClassRef;
 use crate::python::names::{NameFinder, Symbol};
@@ -84,11 +84,34 @@ impl<'a> PythonPlaces<'a> {
                 "`{shown}` defines `{wanted}`, and it is not a file of the workspace"
             ))
         };
-        outside(symbol.file).or_else(|| {
-            let file = self.db.program_file(symbol.file);
-            let found = ty_ide::goto_declaration(self.db, file, symbol.range.start())?;
-            let mut targets = found.value.into_iter();
-            targets.find_map(|target| outside(target.file()))
+        if let Some(reason) = outside(symbol.file) {
+            return Some(reason);
+        }
+        if symbol.file.is_stub(self.db) && !self.is_kept_import(symbol) {
+            let path = symbol.file.path(self.db).as_system_path()?;
+            let shown = shown_path(self.db, self.python, path);
+            return Some(format!(
+                "`{shown}` is a stub, and hydrust does not rename the names of stubs"
+            ));
+        }
+        let file = self.db.program_file(symbol.file);
+        let found = ty_ide::goto_declaration(self.db, file, symbol.range.start())?;
+        let mut targets = found.value.into_iter();
+        targets.find_map(|target| outside(target.file()))
+    }
+
+    /// Whether `symbol` is in `from .models import Net`, or in `from .models import Net as Net`.
+    fn is_kept_import(&self, symbol: Symbol) -> bool {
+        let parsed = parsed_file_for_config(self.db, self.python, symbol.file);
+        let mut imports = Imports(Vec::new());
+        imports.visit_body(parsed.suite());
+        let mut aliases = imports.0.iter().flat_map(|import| &import.names);
+        aliases.any(|alias| {
+            alias.range().contains_range(symbol.range)
+                && alias
+                    .asname
+                    .as_ref()
+                    .is_none_or(|it| it.as_str() == alias.name.as_str())
         })
     }
 
@@ -183,7 +206,8 @@ impl<'a> PythonPlaces<'a> {
                 mentions.add_python(symbol, Site::Blocked(reason));
             }
             let sides = import.places.iter().chain(&import.sources);
-            for other in sides.filter(|it| !is_place(it)) {
+            // A place in a stub needs the check of `blocked`.
+            for other in sides.filter(|it| !is_place(it) || it.file.is_stub(self.db)) {
                 link(mentions, symbol, *other);
             }
         }
@@ -292,7 +316,8 @@ pub(super) fn members(
 fn kept_imports(db: &HydraDatabase, python: PythonConfig, name: &str) -> Vec<KeptImport> {
     let names = NameFinder::new(db, python);
     let mut found = Vec::new();
-    for file in workspace_python_files(db, python).iter() {
+    let (files, stubs) = (workspace_python_files(db, python), stub_files(db, python));
+    for file in files.iter().chain(stubs.iter()) {
         if !source_text(db, *file).as_str().contains(name) {
             continue;
         }

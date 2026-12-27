@@ -26,6 +26,11 @@ pub(crate) fn python_files(
 }
 
 #[salsa::tracked(returns(clone))]
+pub(crate) fn stub_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) -> Arc<Vec<File>> {
+    Arc::new(workspace_files(db, python, |name| name.ends_with(".pyi")))
+}
+
+#[salsa::tracked(returns(clone))]
 pub(crate) fn yaml_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) -> Arc<Vec<File>> {
     Arc::new(workspace_files(db, python, |name| {
         name.ends_with(CONFIG_EXTENSION) || name.ends_with(YML_EXTENSION)

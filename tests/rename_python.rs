@@ -490,6 +490,7 @@ async fn a_key_with_no_valid_python_name_stays_in_the_code() {
         ];
         assert_eq!(found.unwrap(), expected);
         assert_eq!(shown(&mut ctx).await, [message]);
+        ctx.shown.clear();
     }
     let found = rename(&mut ctx, "a.yaml", "|port: 1", "number").await;
     assert_eq!(found.unwrap()[2], "my_app.py:2: print(cfg.db.number) (?)");
@@ -599,6 +600,74 @@ async fn a_python_file_with_unsaved_changes_stops_the_rename() {
         "my_app.py:1: class Model: ...",
     ];
     assert_eq!(found.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_stub_with_unsaved_changes_stops_the_rename() {
+    let files = [
+        ("my_app.py", "class Net: ...\n"),
+        ("types.pyi", "from my_app import Net\n"),
+        ("a.yaml", "_target_: my_app.Net\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    ctx.open_document("types.pyi", "\nfrom my_app import Net\n")
+        .await;
+    let text = "Save `types.pyi` first";
+    check_error(&mut ctx, "a.yaml", "N|et", "Model", text).await;
+
+    ctx.close_document("types.pyi").await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    let expected = [
+        "a.yaml:1: _target_: my_app.Model",
+        "my_app.py:1: class Model: ...",
+        "types.pyi:1: from my_app import Model",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_name_that_a_stub_defines_stays() {
+    let models = "class Net:\n    def __init__(self, lr): ...\n";
+    let files = [
+        (
+            "my_app/__init__.py",
+            "from .models import Net as Alias\nfrom .plain import Plain\n",
+        ),
+        (
+            "my_app/__init__.pyi",
+            "from .models import Net as Alias\nfrom .plain import Plain as Plain\n",
+        ),
+        ("my_app/models.py", models),
+        ("my_app/models.pyi", models),
+        ("my_app/plain.py", "class Plain: ...\n"),
+        ("use.py", "from my_app.models import Net\n"),
+        ("a.yaml", "_target_: my_app.models.Net\nlr: 1\n"),
+        ("b.yaml", "_target_: use.Net\n"),
+        ("c.yaml", "_target_: my_app.Alias\n"),
+        ("d.yaml", "_target_: my_app.Plain\n"),
+        ("e.yaml", "_target_: my_app.plain.Plain\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    for (path, cursor, stub) in [
+        ("a.yaml", "N|et", "my_app/models.pyi"),
+        ("a.yaml", "l|r", "my_app/models.pyi"),
+        ("b.yaml", "N|et", "my_app/models.pyi"),
+        ("c.yaml", "Al|ias", "my_app/__init__.pyi"),
+    ] {
+        let text = format!("`{stub}` is a stub");
+        check_error(&mut ctx, path, cursor, "new", &text).await;
+    }
+    let expected = [
+        "d.yaml:1: _target_: my_app.Simple",
+        "e.yaml:1: _target_: my_app.plain.Simple",
+        "my_app/__init__.py:2: from .plain import Simple",
+        "my_app/__init__.pyi:2: from .plain import Simple as Simple",
+        "my_app/plain.py:1: class Simple: ...",
+    ];
+    for path in ["d.yaml", "e.yaml"] {
+        let found = rename(&mut ctx, path, "Pl|ain", "Simple").await;
+        assert_eq!(found.unwrap(), expected);
+    }
 }
 
 #[tokio::test]
