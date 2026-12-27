@@ -359,6 +359,10 @@ impl<'a> Written<'a> {
             {
                 return None;
             }
+            // The comma can end an entry of a flow mapping that is opened on a line above.
+            if self.bracket.is_none() && !text.is_quoted && text.partial.contains(',') {
+                return None;
+            }
             return Some(CompletionPlace::Value {
                 key_start: self.range(start + blank..self.cursor).start,
                 key: key.trim().trim_matches(['"', '\'']).to_string(),
@@ -537,7 +541,10 @@ mod tests {
             ("  a: |${b}", "a = `` `${b}`"),
             ("  _target_: café|", "_target_ = `café` `café`"),
             ("  😀: re|", "😀 = `re` `re`"),
-            ("  a: b, c|", "a = `b, c` `b, c`"),
+            ("  a: b, c|", "none"),
+            ("m: {_target_: m.X,\n  a: true, b: |}", "none"),
+            ("m: {a: 1,\n  _target_: m.X, b: |}", "none"),
+            ("  a: 'b, c|'", "a = `b, c` `b, c` quoted"),
             ("  # a|", "none"),
             ("  a: b # c|", "none"),
             ("  a: [b|]", "none"),
