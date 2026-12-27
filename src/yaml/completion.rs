@@ -1,12 +1,423 @@
-//! What the cursor completes, from the parsed document or, for a line that is
-//! mid-edit, from the raw text.
+//! What the text at the cursor completes, on a line that can be half written.
 
-use tower_lsp::lsp_types::Position;
+use std::ops::Range as ByteRange;
 
+use tower_lsp::lsp_types::{Position, Range};
+
+use super::defaults::DEFAULTS_KEY;
 use super::detect::value_after_key;
-use super::keywords::{InstantiateFlag, TARGET_KEY};
-use super::model::{EntryKind, ParsedContent};
-use super::position::utf16_col_to_byte_offset;
+use super::position::{line_range, utf16_col_to_byte_offset, utf16_len};
+
+/// What is written at the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletionPlace {
+    /// The key of a mapping entry.
+    Key {
+        text: CompletedText,
+        has_colon: bool,
+    },
+    /// The value of the entry with this key.
+    Value {
+        key: String,
+        key_start: Position,
+        text: CompletedText,
+    },
+    /// An entry of the defaults list of the document.
+    Default(DefaultPlace),
+}
+
+/// The text that a completion replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletedText {
+    /// The part before the cursor, without an opening quote.
+    pub partial: String,
+    /// The part before and after the cursor, without quotes.
+    pub range: Range,
+    pub is_quoted: bool,
+    /// Whether the text must start with a space, because it is directly after a colon.
+    pub needs_space: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultPlace {
+    /// The name of a config or of a group. `takes_group` if it follows `optional` or `override`.
+    Name {
+        text: CompletedText,
+        takes_group: bool,
+        has_colon: bool,
+    },
+    /// The option of a group.
+    Option { group: String, text: CompletedText },
+}
+
+/// A change of one line that makes a half-written document parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LineEdit {
+    pub range: LineColumns,
+    pub inserts: Inserted,
+}
+
+/// The UTF-16 columns `start` to `end` of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LineColumns {
+    pub line: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Inserted {
+    Nothing,
+    /// [`COMPLETED_KEY`].
+    Key,
+    /// [`COMPLETED_KEY`] and a colon.
+    KeyWithColon,
+}
+
+/// The key that a [`LineEdit`] writes in place of the one that is being completed.
+pub const COMPLETED_KEY: &str = "__hydrust_completed_key__";
+
+impl CompletionPlace {
+    /// The place at `position` of the document `text`.
+    pub fn at(text: &str, position: Position) -> Option<Self> {
+        let lines: Vec<&str> = text.lines().take(position.line as usize + 1).collect();
+        let line = match lines.get(position.line as usize) {
+            Some(line) => line,
+            // `lines` leaves out an empty last line.
+            None => "",
+        };
+        let cursor = utf16_col_to_byte_offset(line, position.character as usize);
+        let above = &lines[..lines.len().min(position.line as usize)];
+        let written = Written::on(line, cursor, position.line)?;
+        if let Some(list) = DefaultsLines::above(above, line) {
+            return written.default_place(list).map(Self::Default);
+        }
+        written.entry_place()
+    }
+
+    /// The edit with which the document parses, and has the entry at the cursor.
+    pub fn edit(&self, text: &str, line: u32) -> LineEdit {
+        let columns = |range: Range| LineColumns {
+            line: range.start.line,
+            start: range.start.character,
+            end: range.end.character,
+        };
+        match self {
+            Self::Key { text, has_colon } => LineEdit {
+                range: columns(text.range),
+                inserts: match has_colon {
+                    true => Inserted::Key,
+                    false => Inserted::KeyWithColon,
+                },
+            },
+            Self::Value { text, .. } => {
+                let quote = u32::from(text.is_quoted);
+                let mut range = columns(text.range);
+                range.start -= quote;
+                LineEdit {
+                    range: LineColumns {
+                        end: range.end + quote,
+                        ..range
+                    },
+                    inserts: Inserted::Nothing,
+                }
+            }
+            Self::Default(_) => LineEdit {
+                range: LineColumns {
+                    line,
+                    start: 0,
+                    end: utf16_len(text.lines().nth(line as usize).unwrap_or_default()),
+                },
+                inserts: Inserted::Nothing,
+            },
+        }
+    }
+}
+
+impl LineEdit {
+    pub fn apply(&self, text: &str) -> String {
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        let Some(line) = lines.get_mut(self.range.line as usize) else {
+            return text.to_string();
+        };
+        let start = utf16_col_to_byte_offset(line, self.range.start as usize);
+        let end = utf16_col_to_byte_offset(line, self.range.end as usize).max(start);
+        let (key, colon) = match self.inserts {
+            Inserted::Nothing => ("", ""),
+            Inserted::Key => (COMPLETED_KEY, ""),
+            Inserted::KeyWithColon => (COMPLETED_KEY, ": "),
+        };
+        let edited = format!("{}{key}{colon}{}", &line[..start], &line[end..]);
+        *line = &edited;
+        lines.join("\n")
+    }
+
+    /// Where the edited text starts.
+    pub fn start(&self) -> Position {
+        Position::new(self.range.line, self.range.start)
+    }
+}
+
+/// The defaults list that a line is in.
+struct DefaultsLines {
+    /// The group of the entry above that the line gives an option of: `db` for a line `- mysql`
+    /// below `- db:`.
+    option_of: Option<String>,
+}
+
+impl DefaultsLines {
+    /// The defaults list that `line` is an item of, below the lines `above`.
+    fn above(above: &[&str], line: &str) -> Option<Self> {
+        if value_after_key(line, DEFAULTS_KEY).is_some() {
+            return Some(Self { option_of: None });
+        }
+        let mut indent = indent_of(line);
+        let mut option_of = None;
+        line.trim_start().starts_with('-').then_some(())?;
+        for line in above.iter().rev() {
+            let written = line.trim_start();
+            if written.is_empty() || written.starts_with('#') {
+                continue;
+            }
+            if value_after_key(line, DEFAULTS_KEY).is_some() {
+                return Some(Self { option_of });
+            }
+            let Some(item) = written.strip_prefix('-') else {
+                return None;
+            };
+            if indent_of(line) < indent {
+                if option_of.is_some() {
+                    return None;
+                }
+                let key = item.trim().strip_suffix(':')?;
+                option_of = Some(group_name(key).to_string());
+                indent = indent_of(line);
+            }
+        }
+        None
+    }
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The group in the key of a defaults-list entry, such as `db` in `override db@backup`.
+fn group_name(key: &str) -> &str {
+    let key = without_keywords(key.trim().trim_matches(['"', '\''])).0;
+    key.split('@').next().unwrap_or(key).trim()
+}
+
+/// `text` without `optional` and `override`, and whether it has one.
+fn without_keywords(text: &str) -> (&str, bool) {
+    let mut rest = text;
+    while let Some(after) = ["optional", "override"].into_iter().find_map(|keyword| {
+        let after = rest.strip_prefix(keyword)?;
+        after.starts_with(' ').then(|| after.trim_start())
+    }) {
+        rest = after;
+    }
+    (rest, rest.len() != text.len())
+}
+
+/// The flow collections that are open at the cursor, and the text of the entry or the item that
+/// the cursor is in.
+struct Written<'a> {
+    line: &'a str,
+    line_number: u32,
+    cursor: usize,
+    /// Where the entry or the item starts.
+    start: usize,
+    /// The innermost open bracket.
+    bracket: Option<char>,
+}
+
+impl<'a> Written<'a> {
+    /// `None` in a comment, and after a value that is complete.
+    fn on(line: &'a str, cursor: usize, line_number: u32) -> Option<Self> {
+        let mut brackets = Vec::new();
+        let mut quote = None;
+        let mut start = 0;
+        let mut previous = ' ';
+        for (index, ch) in line[..cursor].char_indices() {
+            // A quote or a bracket has its meaning only at the start of a token.
+            let is_token_start = || {
+                let before = line[start..index].trim_end();
+                before.is_empty()
+                    || previous == ' ' && (before.ends_with(':') || before.ends_with('-'))
+            };
+            match (quote, ch) {
+                (Some(open), _) if ch == open && !(open == '"' && previous == '\\') => quote = None,
+                (Some(_), _) => {}
+                (None, '#') if previous.is_whitespace() => return None,
+                (None, '"' | '\'') if is_token_start() => quote = Some(ch),
+                (None, '{' | '[')
+                    if is_token_start() || !brackets.is_empty() && previous != '$' =>
+                {
+                    brackets.push((ch, start));
+                    start = index + 1;
+                }
+                (None, '}' | ']') if !brackets.is_empty() => {
+                    start = brackets.pop().map_or(start, |(_, start)| start);
+                }
+                (None, ',') if !brackets.is_empty() => start = index + 1,
+                _ => {}
+            }
+            previous = ch;
+        }
+        Some(Self {
+            line,
+            line_number,
+            cursor,
+            start,
+            bracket: brackets.last().map(|(bracket, _)| *bracket),
+        })
+    }
+
+    /// The text from `start`, a byte offset, that the cursor is in.
+    fn completed(&self, start: usize) -> Option<CompletedText> {
+        let written = &self.line[start..self.cursor];
+        let blank = written.len() - written.trim_start().len();
+        let start = start + blank;
+        let needs_space = blank == 0 && self.line[..start].ends_with(':');
+        let written = written.trim_start();
+        let after = &self.line[self.cursor..];
+        let quote = written.chars().next().filter(|ch| ['"', '\''].contains(ch));
+        let (partial, start, end) = match quote {
+            Some(quote) => {
+                let partial = &written[1..];
+                if partial.contains(quote) {
+                    return None;
+                }
+                (
+                    partial,
+                    start + 1,
+                    after.find(quote).unwrap_or(after.trim_end().len()),
+                )
+            }
+            None => {
+                let is_end = |ch: char| {
+                    ch.is_whitespace()
+                        || ch == ':'
+                        || self.bracket.is_some() && [',', ']', '}'].contains(&ch)
+                };
+                (written, start, after.find(is_end).unwrap_or(after.len()))
+            }
+        };
+        Some(CompletedText {
+            partial: partial.to_string(),
+            range: self.range(start..self.cursor + end),
+            is_quoted: quote.is_some(),
+            needs_space,
+        })
+    }
+
+    fn range(&self, bytes: ByteRange<usize>) -> Range {
+        let column = |offset| utf16_len(&self.line[..offset]);
+        line_range(self.line_number, column(bytes.start), column(bytes.end))
+    }
+
+    fn has_colon_after(&self, text: &CompletedText) -> bool {
+        let end = utf16_col_to_byte_offset(self.line, text.range.end.character as usize);
+        let after = self.line[end..].trim_start_matches(['"', '\'']);
+        after.trim_start().starts_with(':')
+    }
+
+    /// Where the entry starts, after the dashes of the list items that it is in.
+    fn entry_start(&self) -> usize {
+        let mut start = self.start;
+        loop {
+            let rest = &self.line[start..self.cursor];
+            let blank = rest.len() - rest.trim_start().len();
+            match rest.trim_start().strip_prefix("- ") {
+                Some(_) if self.bracket.is_none() => start += blank + 2,
+                _ => return start,
+            }
+        }
+    }
+
+    fn entry_place(&self) -> Option<CompletionPlace> {
+        if self.bracket == Some('[') {
+            return None;
+        }
+        let start = self.entry_start();
+        let written = &self.line[start..self.cursor];
+        let blank = written.len() - written.trim_start().len();
+        if let Some(colon) = key_colon(written.trim_start()) {
+            let key = &written.trim_start()[..colon];
+            let text = self.completed(start + blank + colon + 1)?;
+            if !text.is_quoted
+                && text
+                    .partial
+                    .starts_with(['[', '{', '&', '*', '|', '>', '!'])
+            {
+                return None;
+            }
+            return Some(CompletionPlace::Value {
+                key_start: self.range(start + blank..self.cursor).start,
+                key: key.trim().trim_matches(['"', '\'']).to_string(),
+                text,
+            });
+        }
+        let text = self.completed(start)?;
+        let is_key = |text: &str| text.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+        if text.is_quoted || !is_key(&text.partial) {
+            return None;
+        }
+        let has_colon = self.has_colon_after(&text);
+        // A cursor before the text that is there, such as in the indentation, is on no key.
+        let after = &self.line[self.cursor..];
+        if text.partial.is_empty() && !has_colon && !after.trim_start().is_empty() {
+            let closes = self.bracket.is_some() && after.trim_start().starts_with(['}', ',']);
+            closes.then_some(())?;
+        }
+        Some(CompletionPlace::Key { text, has_colon })
+    }
+
+    fn default_place(&self, list: DefaultsLines) -> Option<DefaultPlace> {
+        let is_in_list =
+            self.bracket.is_some() && value_after_key(self.line, DEFAULTS_KEY).is_some();
+        let start = self.entry_start();
+        let written = &self.line[start..self.cursor];
+        if let Some(group) = list.option_of {
+            return Some(DefaultPlace::Option {
+                group,
+                text: self.completed(start)?,
+            });
+        }
+        // `db: [mysql, |`: the group is before the bracket.
+        let outer = (self.bracket == Some('[') && !is_in_list).then(|| {
+            let bracket = self.line[..self.start].rfind('[').unwrap_or(0);
+            self.line[..bracket].trim().trim_start_matches('-')
+        });
+        if let Some(key) = outer {
+            return Some(DefaultPlace::Option {
+                group: group_name(key.trim().strip_suffix(':')?).to_string(),
+                text: self.completed(self.start)?,
+            });
+        }
+        if self.bracket.is_none() && !self.line[..start].trim_end().ends_with('-') {
+            return None;
+        }
+        if let Some(colon) = written.find(':') {
+            return Some(DefaultPlace::Option {
+                group: group_name(&written[..colon]).to_string(),
+                text: self.completed(start + colon + 1)?,
+            });
+        }
+        let blank = written.len() - written.trim_start().len();
+        let (name, takes_group) = without_keywords(written.trim_start());
+        let text = self.completed(start + blank + written.trim_start().len() - name.len())?;
+        if text.partial.contains(['@', ' ']) {
+            return None;
+        }
+        Some(DefaultPlace::Name {
+            has_colon: self.has_colon_after(&text),
+            text,
+            takes_group,
+        })
+    }
+}
 
 /// The byte offset of the `:` that ends the mapping key at the start of
 /// `text`, or `None` while the key is still being written.
@@ -43,756 +454,143 @@ fn key_colon(text: &str) -> Option<usize> {
     None
 }
 
-/// The text after the colon of a `_target_` key that starts `line`, or that starts a
-/// list item on it.
-fn target_key_value(line: &str) -> Option<&str> {
-    let line = line.trim_start();
-    let line = line.strip_prefix("- ").map_or(line, str::trim_start);
-    value_after_key(line, TARGET_KEY)
-}
-
-impl ParsedContent {
-    /// Determine completion context from the entry under the cursor.
-    ///
-    /// Returns `None` when the cursor line holds no entry, such as a parent
-    /// mapping key, a blank line or a comment. Callers should fall back to
-    /// `completion_context_from_text` in that case.
-    ///
-    /// `line_text` is only the current line (not the full document), truncated
-    /// at `position.character` by the caller or sliced here. Providing only
-    /// the single line avoids the full-document `String` clone on the hot path.
-    pub fn completion_context_at(
-        &self,
-        position: Position,
-        line_text: &str,
-    ) -> Option<CompletionContext> {
-        let entry = self.entry_at(position)?;
-        let hydra_object = &self.hydra_objects[entry.object_index];
-        let cursor_col = utf16_col_to_byte_offset(line_text, position.character as usize);
-        let start_col = utf16_col_to_byte_offset(line_text, entry.start as usize).min(cursor_col);
-        let entry_text = &line_text[start_col..cursor_col];
-        let value_partial =
-            key_colon(entry_text).map(|colon| entry_text[colon + 1..].trim().to_string());
-
-        Some(match (&entry.kind, value_partial) {
-            (EntryKind::Target, _) => {
-                // `value_start` is a UTF-16 column; convert it to a byte offset so it
-                // can slice `line_text` alongside the (already byte-based) cursor.
-                let value_start =
-                    utf16_col_to_byte_offset(line_text, hydra_object.target.value_start as usize)
-                        .min(cursor_col);
-                let partial = line_text[value_start..cursor_col].trim().to_string();
-                CompletionContext::TargetValue { partial }
-            }
-            (EntryKind::Keyword(_) | EntryKind::InstantiateFlag(_), None) => {
-                CompletionContext::ParameterKey {
-                    target: hydra_object.target.value.clone(),
-                    partial: entry_text.trim().to_string(),
-                }
-            }
-            (EntryKind::Keyword(key), Some(partial)) => CompletionContext::ParameterValue {
-                target: hydra_object.target.value.clone(),
-                parameter: key.clone(),
-                partial,
-            },
-            (EntryKind::InstantiateFlag(flag), Some(partial)) => {
-                CompletionContext::InstantiateFlagValue {
-                    flag: *flag,
-                    partial,
-                }
-            }
-            (EntryKind::Positional(_) | EntryKind::InlineArgs(_), _) => CompletionContext::Unknown,
-        })
-    }
-}
-
-/// Get completion context at a position by scanning the raw text.
-///
-/// This is line-based: it reads the key before the line's first `:`, so on
-/// a flow mapping with several entries on one line it can name the wrong
-/// one. It only runs when [`ParsedContent::completion_context_at`] finds no
-/// entry, such as in a document that does not parse.
-pub fn completion_context_from_text(content: &str, position: Position) -> CompletionContext {
-    let lines: Vec<&str> = content.lines().collect();
-    if position.line as usize >= lines.len() {
-        return CompletionContext::Unknown;
-    }
-
-    let line = lines[position.line as usize];
-    let char_pos = utf16_col_to_byte_offset(line, position.character as usize);
-    let prefix = &line[..char_pos];
-
-    // Check if we're completing a _target_ value
-    if let Some(partial) = target_key_value(prefix) {
-        return CompletionContext::TargetValue {
-            partial: partial.trim().to_string(),
-        };
-    }
-
-    let trimmed = prefix.trim();
-    let Some(target) = find_target_in_scope(&lines[..=position.line as usize]) else {
-        return CompletionContext::Unknown;
-    };
-    if trimmed.is_empty() {
-        return CompletionContext::Unknown;
-    }
-    let Some((key, partial)) = trimmed.split_once(':') else {
-        return CompletionContext::ParameterKey {
-            target: target.to_string(),
-            partial: trimmed.to_string(),
-        };
-    };
-    let (key, partial) = (key.trim(), partial.trim().to_string());
-    match InstantiateFlag::from_key(key) {
-        Some(flag) => CompletionContext::InstantiateFlagValue { flag, partial },
-        None => CompletionContext::ParameterValue {
-            target: target.to_string(),
-            parameter: key.to_string(),
-            partial,
-        },
-    }
-}
-
-/// The `_target_` value in the scope of the last line of `lines`: at the same indentation.
-fn find_target_in_scope<'a>(lines: &[&'a str]) -> Option<&'a str> {
-    let indent = |line: &str| line.len() - line.trim_start().len();
-    let current = indent(lines.last()?);
-    lines
-        .iter()
-        .rev()
-        // A line with less indentation is above the scope.
-        .take_while(|line| indent(line) >= current || line.trim().is_empty())
-        .filter(|line| indent(line) == current)
-        .find_map(|line| target_key_value(line))
-        .map(|value| value.trim().trim_matches('"').trim_matches('\''))
-}
-
-/// Represents the context for code completion in a YAML file. The context can be
-/// either completing a target value, a parameter key for a specific target, or unknown.
-#[derive(Debug, PartialEq, Eq)]
-pub enum CompletionContext {
-    TargetValue {
-        partial: String,
-    },
-    ParameterKey {
-        target: String,
-        partial: String,
-    },
-    ParameterValue {
-        target: String,
-        parameter: String,
-        partial: String,
-    },
-    /// The value of `_partial_`, `_recursive_` or `_convert_`.
-    InstantiateFlagValue {
-        flag: InstantiateFlag,
-        partial: String,
-    },
-    Unknown,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use tower_lsp::lsp_types::Position;
-
-    use crate::yaml::parse;
-    use crate::yaml::test_support::{keyword, positional, target_and_parameter};
-
-    /// The position on `line` just after the first `needle`.
-    fn after(content: &str, line: u32, needle: &str) -> Position {
-        let text = content.lines().nth(line as usize).unwrap();
-        let col = text
-            .find(needle)
-            .unwrap_or_else(|| panic!("{needle:?} not in {text:?}"));
-        Position::new(line, (col + needle.len()) as u32)
-    }
-
-    fn completion(parsed: &ParsedContent, content: &str, position: Position) -> CompletionContext {
-        let line = content.lines().nth(position.line as usize).unwrap();
-        parsed.completion_context_at(position, line).unwrap()
-    }
-
-    fn parameter_value(target: &str, parameter: &str, partial: &str) -> CompletionContext {
-        CompletionContext::ParameterValue {
-            target: target.to_string(),
-            parameter: parameter.to_string(),
-            partial: partial.to_string(),
+    /// The place at the cursor `|` of the last line of `text`, in short: what kind it is, then
+    /// the text before the cursor, then the text that a completion replaces.
+    fn place(text: &str) -> String {
+        let before = text.split('|').next().unwrap();
+        let line = before.matches('\n').count() as u32;
+        let column = utf16_len(before.rsplit('\n').next().unwrap());
+        let text = text.replacen('|', "", 1);
+        let shown = |completed: &CompletedText| {
+            let line = text.lines().nth(line as usize).unwrap_or_default();
+            let offset = |column: u32| utf16_col_to_byte_offset(line, column as usize);
+            let range = completed.range;
+            let replaced = &line[offset(range.start.character)..offset(range.end.character)];
+            let quoted = if completed.is_quoted { " quoted" } else { "" };
+            let space = if completed.needs_space { " space" } else { "" };
+            format!("`{}` `{replaced}`{quoted}{space}", completed.partial)
+        };
+        match CompletionPlace::at(&text, Position::new(line, column)) {
+            None => "none".to_string(),
+            Some(CompletionPlace::Key { text, has_colon }) => {
+                format!(
+                    "key {}{}",
+                    shown(&text),
+                    if has_colon { " colon" } else { "" }
+                )
+            }
+            Some(CompletionPlace::Value { key, text, .. }) => format!("{key} = {}", shown(&text)),
+            Some(CompletionPlace::Default(DefaultPlace::Name {
+                text,
+                takes_group,
+                has_colon,
+            })) => format!(
+                "{} {}{}",
+                if takes_group { "group" } else { "name" },
+                shown(&text),
+                if has_colon { " colon" } else { "" }
+            ),
+            Some(CompletionPlace::Default(DefaultPlace::Option { group, text })) => {
+                format!("option of {group} {}", shown(&text))
+            }
         }
     }
 
     #[test]
-    fn test_get_completion_context_target_value() {
-        let content = r#"
-model:
-  _target_: myproject.Model
-  hidden_size: 256
-"#;
-        let position = Position::new(2, 15); // After _target_:
-        let context = completion_context_from_text(content, position);
-        match context {
-            CompletionContext::TargetValue { partial } => {
-                assert_eq!(partial, "myp");
-            }
-            _ => panic!("Expected TargetValue context"),
-        }
-    }
-
-    #[test]
-    fn test_get_completion_context_parameter_key() {
-        let content = r#"
-model:
-  _target_: myproject.Model
-  hidden_size: 256
-"#;
-        let position = Position::new(3, 6); // On hidden_size key
-        let context = completion_context_from_text(content, position);
-        match context {
-            CompletionContext::ParameterKey { target, partial } => {
-                assert_eq!(target, "myproject.Model");
-                assert_eq!(partial, "hidd");
-            }
-            _ => panic!("Expected ParameterKey context"),
-        }
-    }
-    #[test]
-    fn test_get_completion_context_parameter_value() {
-        let content = r#"
-model:
-  _target_: myproject.Model
-  hidden_size: 256
-"#;
-        let position = Position::new(3, 17);
-        let context = completion_context_from_text(content, position);
-        match context {
-            CompletionContext::ParameterValue {
-                target,
-                parameter,
-                partial,
-            } => {
-                assert_eq!(target, "myproject.Model");
-                assert_eq!(parameter, "hidden_size");
-                assert_eq!(partial, "25");
-            }
-            _ => panic!("Expected ParameterValue context"),
-        }
-    }
-
-    #[test]
-    fn test_completion_context_recursive_value() {
-        let content = r#"
-model:
-  _target_: myproject.Model
-  _recursive_: t
-"#;
-        let position = Position::new(3, 16);
-        assert_eq!(
-            completion_context_from_text(content, position),
-            CompletionContext::InstantiateFlagValue {
-                flag: InstantiateFlag::Recursive,
-                partial: "t".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn test_completion_context_convert_value() {
-        let content = r#"
-model:
-  _target_: myproject.Model
-  _convert_: par
-"#;
-        let position = Position::new(3, 17);
-        assert_eq!(
-            completion_context_from_text(content, position),
-            CompletionContext::InstantiateFlagValue {
-                flag: InstantiateFlag::Convert,
-                partial: "par".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn test_completion_context_at_target_value_partial() {
-        // Cursor mid-way through the target value on a fully-parsed line.
-        let content = "\nmodel:\n  _target_: myproject.Model\n  hidden_size: 256\n";
-        // Line 2: "  _target_: myproject.Model"
-        //          0123456789012345678
-        // value_start for "myproject.Model" is 12 (after "_target_: ").
-        let parsed = parse(content).unwrap();
-        // cursor at col 15 → "myp" typed so far
-        let ctx = parsed
-            .completion_context_at(Position::new(2, 15), "  _target_: myproject.Model")
-            .unwrap();
-        match ctx {
-            CompletionContext::TargetValue { partial } => assert_eq!(partial, "myp"),
-            _ => panic!("expected TargetValue"),
-        }
-    }
-
-    #[test]
-    fn test_completion_context_at_target_value_full() {
-        // Cursor past the end of the value — partial is the full value.
-        let content = "\nmodel:\n  _target_: myproject.Model\n  hidden_size: 256\n";
-        let parsed = parse(content).unwrap();
-        let line = "  _target_: myproject.Model";
-        let ctx = parsed
-            .completion_context_at(Position::new(2, line.len() as u32), line)
-            .unwrap();
-        match ctx {
-            CompletionContext::TargetValue { partial } => {
-                assert_eq!(partial, "myproject.Model")
-            }
-            _ => panic!("expected TargetValue"),
-        }
-    }
-
-    #[test]
-    fn test_completion_context_at_parameter_key() {
-        // Cursor on a parameter line, before the colon → ParameterKey.
-        let content = "\nmodel:\n  _target_: myproject.Model\n  hidden_size: 256\n";
-        let parsed = parse(content).unwrap();
-        // Line 3: "  hidden_size: 256", cursor at col 6 → "hidd"
-        let ctx = parsed
-            .completion_context_at(Position::new(3, 6), "  hidden_size: 256")
-            .unwrap();
-        match ctx {
-            CompletionContext::ParameterKey { target, partial } => {
-                assert_eq!(target, "myproject.Model");
-                assert_eq!(partial, "hidd");
-            }
-            _ => panic!("expected ParameterKey, got {:?}", ctx),
-        }
-    }
-
-    #[test]
-    fn test_completion_context_at_parameter_value() {
-        // Cursor after the colon → ParameterValue.
-        let content = "\nmodel:\n  _target_: myproject.Model\n  hidden_size: 256\n";
-        let parsed = parse(content).unwrap();
-        // Line 3: "  hidden_size: 256", cursor at col 17 → "25"
-        let ctx = parsed
-            .completion_context_at(Position::new(3, 17), "  hidden_size: 256")
-            .unwrap();
-        match ctx {
-            CompletionContext::ParameterValue {
-                target,
-                parameter,
-                partial,
-            } => {
-                assert_eq!(target, "myproject.Model");
-                assert_eq!(parameter, "hidden_size");
-                assert_eq!(partial, "25");
-            }
-            _ => panic!("expected ParameterValue, got {:?}", ctx),
-        }
-    }
-
-    #[test]
-    fn test_completion_context_at_instantiate_flag_values() {
-        for (flag, value, partial) in [
-            (InstantiateFlag::Partial, "true", "t"),
-            (InstantiateFlag::Recursive, "false", "f"),
-            (InstantiateFlag::Convert, "partial", "par"),
-            (InstantiateFlag::Partial, "t", "t"),
-            (InstantiateFlag::Convert, "", ""),
+    fn a_key_or_a_value_is_at_the_cursor() {
+        for (text, expected) in [
+            ("  hid|", "key `hid` `hid`"),
+            ("  |", "key `` ``"),
+            ("a:\n|", "key `` ``"),
+            ("  hid|den: 3", "key `hid` `hidden` colon"),
+            ("  |hidden: 3", "key `` `hidden` colon"),
+            ("  - lr|", "key `lr` `lr`"),
+            ("  a: |", "a = `` ``"),
+            ("  a:|", "a = `` `` space"),
+            ("  a: re|lu # x", "a = `re` `relu`"),
+            ("  a: 're|lu'", "a = `re` `relu` quoted"),
+            ("  a: \"re|", "a = `re` `re` quoted"),
+            ("  _target_: m.li|near.X", "_target_ = `m.li` `m.linear.X`"),
+            ("  - _target_: m.|", "_target_ = `m.` `m.`"),
+            ("m: {_target_: m.X, l|}", "key `l` `l`"),
+            ("m: {_target_: m.X, |}", "key `` ``"),
+            ("m: {_target_: m.|X, lr: 1}", "_target_ = `m.` `m.X`"),
+            ("m: {a: {b: 1}, l|r: 1}", "key `l` `lr` colon"),
+            ("  _target_: café|", "_target_ = `café` `café`"),
+            ("  😀: re|", "😀 = `re` `re`"),
+            ("  a: b, c|", "a = `b, c` `b, c`"),
+            ("  # a|", "none"),
+            ("  a: b # c|", "none"),
+            ("  a: [b|]", "none"),
+            ("  a b|", "none"),
+            (" | a: 1", "none"),
+            ("  a: 'b' |", "none"),
         ] {
-            let key = flag.key();
-            let line = format!("  {key}: {value}");
-            let content = format!("model:\n  _target_: myproject.Model\n{line}\n");
-            let parsed = parse(&content).unwrap();
-            assert!(target_and_parameter(&parsed, Position::new(2, 5)).is_none());
-            assert_eq!(
-                parsed.completion_context_at(Position::new(2, 5), &line),
-                Some(CompletionContext::ParameterKey {
-                    target: "myproject.Model".to_string(),
-                    partial: key[..3].to_string(),
-                })
-            );
-            let column = 2 + key.len() + 2 + partial.len();
-            assert_eq!(
-                parsed.completion_context_at(Position::new(2, column as u32), &line),
-                Some(CompletionContext::InstantiateFlagValue {
-                    flag,
-                    partial: partial.to_string(),
-                }),
-                "on {line:?}"
-            );
+            assert_eq!(place(text), expected, "{text}");
         }
     }
 
     #[test]
-    fn test_completion_context_at_nested_instantiate_flags() {
-        let content = "model:\n  _target_: myproject.Outer\n  _partial_: true\n  child:\n    _target_: myproject.Inner\n    _recursive_: false\n    _convert_: all\n";
-        let parsed = parse(content).unwrap();
-        for (line_number, target, flag, value) in [
-            (2, "myproject.Outer", InstantiateFlag::Partial, "true"),
-            (5, "myproject.Inner", InstantiateFlag::Recursive, "false"),
-            (6, "myproject.Inner", InstantiateFlag::Convert, "all"),
+    fn an_entry_of_the_defaults_list_is_at_the_cursor() {
+        for (item, expected) in [
+            ("- |", "name `` ``"),
+            ("- d|", "name `d` `d`"),
+            ("- d|b: mysql", "name `d` `db` colon"),
+            ("- /db/my|sql", "name `/db/my` `/db/mysql`"),
+            ("- override d|", "group `d` `d`"),
+            ("- db: |", "option of db `` ``"),
+            ("- db:|", "option of db `` `` space"),
+            ("- override db@backup: my|", "option of db `my` `my`"),
+            ("- db: 'my|", "option of db `my` `my` quoted"),
+            ("- db: [mysql, p|]", "option of db `p` `p`"),
+            ("- db:\n    - my|", "option of db `my` `my`"),
+            ("- db@|", "none"),
+            ("  |", "key `` ``"),
         ] {
-            let line = content.lines().nth(line_number).unwrap();
-            let on_value = Position::new(line_number as u32, line.len() as u32);
-            assert_eq!(
-                parsed.completion_context_at(on_value, line),
-                Some(CompletionContext::InstantiateFlagValue {
-                    flag,
-                    partial: value.to_string(),
-                })
-            );
-            assert!(parsed.parameter_at(on_value).is_none());
-            let key_column = line.find('_').unwrap() + 3;
-            assert_eq!(
-                parsed.completion_context_at(
-                    Position::new(line_number as u32, key_column as u32),
-                    line
-                ),
-                Some(CompletionContext::ParameterKey {
-                    target: target.to_string(),
-                    partial: flag.key()[..3].to_string(),
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn test_completion_context_at_unrecognized_line_returns_none() {
-        // Cursor on a line with no entry
-        // (e.g. a parent mapping key line).
-        let content = "\nmodel:\n  _target_: myproject.Model\n  hidden_size: 256\n";
-        let parsed = parse(content).unwrap();
-        // Line 1: "model:" — not a target or parameter line.
-        let ctx = parsed.completion_context_at(Position::new(1, 3), "model:");
-        assert!(ctx.is_none(), "expected None for non-target/param line");
-    }
-
-    #[test]
-    fn test_completion_context_at_positional_args_unknown() {
-        // Cursor on an _args_ positional line → Unknown (no key completion).
-        let content = "\nmodel:\n  _target_: myproject.Model\n  _args_:\n    - val\n";
-        let parsed = parse(content).unwrap();
-        // Line 4: "    - val" — a Positional parameter line.
-        let ctx = parsed
-            .completion_context_at(Position::new(4, 5), "    - val")
-            .unwrap();
-        assert!(
-            matches!(ctx, CompletionContext::Unknown),
-            "expected Unknown for positional args"
-        );
-    }
-
-    #[test]
-    fn test_completion_context_at_non_ascii_param_key() {
-        // Regression: a multi-byte character before the cursor must not cause a
-        // mid-`char` byte slice panic. UTF-16 column 6 lands inside the `é`'s
-        // UTF-8 byte sequence when treated as a byte index.
-        let content = "\nmodel:\n  _target_: myproject.Model\n  café: 256\n";
-        let parsed = parse(content).unwrap();
-        let ctx = parsed
-            .completion_context_at(Position::new(3, 6), "  café: 256")
-            .expect("expected a completion context, not a panic");
-        match ctx {
-            CompletionContext::ParameterKey { target, partial } => {
-                assert_eq!(target, "myproject.Model");
-                assert_eq!(partial, "café");
+            for above in ["defaults:\n  ", "# x\ndefaults:\n  - _self_\n\n  # y\n  "] {
+                assert_eq!(place(&format!("{above}{item}")), expected, "{item}");
             }
-            _ => panic!("expected ParameterKey, got {:?}", ctx),
         }
+        assert_eq!(place("defaults: [d|]"), "name `d` `d`");
+        assert_eq!(place("defaults: [db: m|]"), "option of db `m` `m`");
+        assert_eq!(place("a:\n  - b\n  - c|"), "key `c` `c`");
+        assert_eq!(place("defaults:\n  - a\nb:\n  - c|"), "key `c` `c`");
     }
 
     #[test]
-    fn test_completion_context_at_non_ascii_target_value() {
-        // Regression: non-ASCII inside a `_target_` value must not panic the
-        // value slice.
-        let content = "\nmodel:\n  _target_: café.Model\n";
-        let parsed = parse(content).unwrap();
-        let line = "  _target_: café.Model";
-        // UTF-16 column 16 is just after `é` (1 unit) but byte 16 is mid-`é`.
-        let ctx = parsed
-            .completion_context_at(Position::new(2, 16), line)
-            .expect("expected a completion context, not a panic");
-        match ctx {
-            CompletionContext::TargetValue { partial } => assert_eq!(partial, "café"),
-            _ => panic!("expected TargetValue, got {:?}", ctx),
+    fn the_edit_makes_the_line_parse() {
+        for (text, expected) in [
+            ("a:\n  hid|\n  b: 1", "a:\n  KEY: \n  b: 1"),
+            ("a:\n  hid|den: 3", "a:\n  KEY: 3"),
+            ("a: \"re|", "a: "),
+            ("a: 're|lu'", "a: "),
+            ("defaults:\n  - d|\na: 1", "defaults:\n\na: 1"),
+        ] {
+            let before = text.split('|').next().unwrap();
+            let line = before.matches('\n').count() as u32;
+            let column = utf16_len(before.rsplit('\n').next().unwrap());
+            let text = text.replacen('|', "", 1);
+            let place = CompletionPlace::at(&text, Position::new(line, column)).unwrap();
+            let edited = place.edit(&text, line).apply(&text);
+            assert_eq!(edited.replace(COMPLETED_KEY, "KEY"), expected, "{text}");
         }
     }
 
     #[test]
     fn test_key_colon() {
-        assert_eq!(key_colon("lr: 1"), Some(2));
-        assert_eq!(key_colon("lr:"), Some(2));
-        assert_eq!(key_colon("lr"), None);
-        assert_eq!(key_colon("a:b: 1"), Some(3));
-        assert_eq!(key_colon("lr:1, wd: 2"), Some(8));
-        assert_eq!(key_colon("\"a: b\": 1"), Some(6));
-        assert_eq!(key_colon("\"a\\\": b\":1"), Some(8));
-        assert_eq!(key_colon("'it''s: x' : 1"), Some(11));
-        assert_eq!(key_colon("\"unclosed: 1"), None);
-    }
-
-    #[test]
-    fn test_flow_mapping_each_key_and_value() {
-        let content = "model: {_target_: m.Model, lr: 1, wd: 22}\n";
-        let parsed = parse(content).unwrap();
-
-        let target = parsed
-            .target_at_position(after(content, 0, "m.Mo"))
-            .unwrap();
-        assert_eq!(target.target.value, "m.Model");
-        assert_eq!(
-            completion(&parsed, content, after(content, 0, "m.Mo")),
-            CompletionContext::TargetValue {
-                partial: "m.Mo".to_string()
-            }
-        );
-
-        for (key, value) in [("lr", "1"), ("wd", "22")] {
-            let on_key = after(content, 0, &format!(", {}", &key[..1]));
-            let on_value = after(content, 0, &format!("{key}: {}", &value[..1]));
-            for position in [on_key, on_value] {
-                assert_eq!(
-                    target_and_parameter(&parsed, position),
-                    Some(("m.Model".to_string(), keyword(key)))
-                );
-                assert!(parsed.target_at_position(position).is_none());
-            }
-            assert_eq!(
-                completion(&parsed, content, on_key),
-                CompletionContext::ParameterKey {
-                    target: "m.Model".to_string(),
-                    partial: key[..1].to_string(),
-                }
-            );
-            assert_eq!(
-                completion(&parsed, content, on_value),
-                parameter_value("m.Model", key, &value[..1])
-            );
+        for (text, expected) in [
+            ("a: 1", Some(1)),
+            ("a:", Some(1)),
+            ("a:b: 1", Some(3)),
+            ("'it''s': 1", Some(7)),
+            (r#""a\":b": 1"#, Some(7)),
+            ("a", None),
+        ] {
+            assert_eq!(key_colon(text), expected, "{text}");
         }
-
-        assert_eq!(
-            completion(&parsed, content, after(content, 0, "lr: ")),
-            parameter_value("m.Model", "lr", "")
-        );
-    }
-
-    #[test]
-    fn test_flow_mapping_nested_targets_on_one_line() {
-        let content = "model: {_target_: m.Outer, child: {_target_: m.Inner}}\n";
-        let parsed = parse(content).unwrap();
-
-        let outer = parsed
-            .target_at_position(after(content, 0, "m.Ou"))
-            .unwrap();
-        assert_eq!(outer.target.value, "m.Outer");
-        assert_eq!(
-            outer.target_prefix_at(after(content, 0, "_target_: m").character),
-            Some("m")
-        );
-        let inner = parsed
-            .target_at_position(after(content, 0, "m.In"))
-            .unwrap();
-        assert_eq!(inner.target.value, "m.Inner");
-
-        assert_eq!(
-            target_and_parameter(&parsed, after(content, 0, "chi")),
-            Some(("m.Outer".to_string(), keyword("child")))
-        );
-    }
-
-    #[test]
-    fn test_multi_line_flow_mapping_shared_parameter_line() {
-        let content = "model: {_target_: m.Model,\n  lr: 1, wd: 2}\n";
-        let parsed = parse(content).unwrap();
-        assert_eq!(
-            target_and_parameter(&parsed, after(content, 1, "lr:")),
-            Some(("m.Model".to_string(), keyword("lr")))
-        );
-        assert_eq!(
-            target_and_parameter(&parsed, after(content, 1, "wd:")),
-            Some(("m.Model".to_string(), keyword("wd")))
-        );
-    }
-
-    #[test]
-    fn test_multi_line_flow_mapping_inline_args_then_keyword() {
-        let content = "model: {_target_: m.Model,\n  _args_: [1, 2], lr: 3}\n";
-        let parsed = parse(content).unwrap();
-        assert_eq!(
-            target_and_parameter(&parsed, after(content, 1, "lr: 3")),
-            Some(("m.Model".to_string(), keyword("lr")))
-        );
-        assert_eq!(
-            completion(&parsed, content, after(content, 1, "lr: 3")),
-            parameter_value("m.Model", "lr", "3")
-        );
-        assert_eq!(
-            target_and_parameter(&parsed, after(content, 1, "[1, ")),
-            Some(("m.Model".to_string(), positional(1, 2, &["lr"])))
-        );
-    }
-
-    /// `_partial_` on a line with a regular parameter must not hide it from
-    /// signature help.
-    #[test]
-    fn test_flow_mapping_instantiate_flag_shares_line_with_parameter() {
-        let content = "model: {_target_: m.Model, _partial_: true, lr: 1}\n";
-        let parsed = parse(content).unwrap();
-        assert_eq!(
-            target_and_parameter(&parsed, after(content, 0, "lr: ")),
-            Some(("m.Model".to_string(), keyword("lr")))
-        );
-        let on_partial = after(content, 0, "_partial_: t");
-        assert!(target_and_parameter(&parsed, on_partial).is_none());
-        assert_eq!(
-            completion(&parsed, content, on_partial),
-            CompletionContext::InstantiateFlagValue {
-                flag: InstantiateFlag::Partial,
-                partial: "t".to_string(),
-            }
-        );
-    }
-
-    fn has_target_key(content: &str) -> bool {
-        content.lines().any(|line| target_key_value(line).is_some())
-    }
-
-    #[test]
-    fn test_target_key_value() {
-        assert_eq!(target_key_value("_target_: my.Model"), Some(" my.Model"));
-        assert_eq!(target_key_value("  - '_target_' : a: b"), Some(" a: b"));
-        assert_eq!(target_key_value("_target_:"), Some(""));
-        assert_eq!(target_key_value("_target_"), None);
-    }
-
-    #[test]
-    fn test_target_key_after_multibyte_whitespace() {
-        // U+00A0 is two bytes long.
-        assert_eq!(target_key_value("\u{a0}'_target_': x"), Some(" x"));
-    }
-
-    #[test]
-    fn test_target_key_with_invalid_quotes() {
-        // Opening quote only - this is invalid YAML but we should still not detect it as valid _target_
-        let content1 = "model:\n  \"_target_: my.Model\n  param: 123";
-        assert!(
-            !has_target_key(content1),
-            "Should not detect opening quote only"
-        );
-
-        // Closing quote only - this should not match our pattern
-        let content2 = "model:\n  _target_\": my.Model\n  param: 123";
-        assert!(
-            !has_target_key(content2),
-            "Should not detect closing quote only"
-        );
-    }
-
-    #[test]
-    fn test_target_key_with_whitespace_prefix() {
-        // Valid: whitespace before _target_
-        let yaml = "  _target_: some.module.Class";
-        assert!(has_target_key(yaml));
-
-        let yaml = "    _target_: another.Class";
-        assert!(has_target_key(yaml));
-
-        let yaml = "\t_target_: tab.Class";
-        assert!(has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_target_key_with_list_item() {
-        // Valid: dash with space before _target_
-        let yaml = "- _target_: some.module.Class";
-        assert!(has_target_key(yaml));
-
-        let yaml = "  - _target_: another.Class";
-        assert!(has_target_key(yaml));
-
-        let yaml = "    - _target_: nested.Class";
-        assert!(has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_target_key_with_quotes() {
-        // Valid: quoted _target_ with whitespace prefix
-        let yaml = "  \"_target_\": some.module.Class";
-        assert!(has_target_key(yaml));
-
-        let yaml = "  '_target_': another.Class";
-        assert!(has_target_key(yaml));
-
-        // Valid: quoted _target_ with list item
-        let yaml = "- \"_target_\": some.module.Class";
-        assert!(has_target_key(yaml));
-
-        let yaml = "  - '_target_': another.Class";
-        assert!(has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_invalid_target_with_invalid_prefix() {
-        // Invalid: non-whitespace before _target_
-        let yaml = "key_target_: some.module.Class";
-        assert!(!has_target_key(yaml));
-
-        let yaml = "my_target_: another.Class";
-        assert!(!has_target_key(yaml));
-
-        let yaml = "some_prefix_target_: test.Class";
-        assert!(!has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_invalid_target_with_double_dash() {
-        // Invalid: double dash (not valid YAML list marker)
-        let yaml = "-- _target_: some.module.Class";
-        assert!(!has_target_key(yaml));
-
-        let yaml = "  -- _target_: another.Class";
-        assert!(!has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_invalid_target_with_dash_no_space() {
-        // Invalid: dash without space after it
-        let yaml = "-_target_: some.module.Class";
-        assert!(!has_target_key(yaml));
-
-        let yaml = "  -_target_: another.Class";
-        assert!(!has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_invalid_target_with_dash_multiple_spaces() {
-        // Note: multiple spaces after dash should still be valid (just whitespace)
-        let yaml = "-  _target_: some.module.Class";
-        assert!(has_target_key(yaml));
-
-        let yaml = "  -   _target_: another.Class";
-        assert!(has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_valid_target_commented_out() {
-        // Invalid: commented out _target_
-        let yaml = "  # _target_: some.module.Class";
-        assert!(!has_target_key(yaml));
-
-        let yaml = "# - _target_: another.Class";
-        assert!(!has_target_key(yaml));
-    }
-
-    #[test]
-    fn test_multiline_yaml_with_invalid_targets() {
-        let yaml = r#"
-config:
-  prefix_target_: some.module.Class
-  param1: value1
-
-items:
-  key_target_: not.a.valid.Target
-"#;
-        assert!(!has_target_key(yaml));
     }
 }

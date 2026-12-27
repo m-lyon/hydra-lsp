@@ -143,6 +143,22 @@ impl ParsedContent {
         found
     }
 
+    /// The keys that the mapping at `mapping` has in the document.
+    pub(crate) fn keys_of(&self, mapping: Range) -> Vec<&str> {
+        fn find(node: &ConfigNode, mapping: Range) -> Option<&ConfigNode> {
+            let is_mapping = node.entries_written_here().next().is_some();
+            if is_mapping && node.range == mapping {
+                return Some(node);
+            }
+            let values = node.entries_written_here().map(|entry| &entry.value);
+            let mut inner = values.chain(node.items_written_here());
+            inner.find_map(|node| find(node, mapping))
+        }
+        let found = self.tree.as_ref().and_then(|tree| find(tree, mapping));
+        let entries = found.into_iter().flat_map(ConfigNode::entries_written_here);
+        entries.filter_map(ConfigEntry::key_text).collect()
+    }
+
     /// The object whose `_target_` key is at `key`.
     pub(crate) fn object_with_target_at(&self, key: Position) -> Option<&HydraObject> {
         self.hydra_objects

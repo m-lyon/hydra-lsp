@@ -32,6 +32,6 @@ pub use python::model::{DefinitionInfo, ResolveError, ResolvedDefinition};
 pub use rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 pub use yaml::document::{Document, parsed_yaml};
 pub use yaml::{
-    CompletionContext, ConvertMode, HydraObject, InstantiateDefaults, KeywordValue, is_hydra_text,
+    CompletionPlace, ConvertMode, HydraObject, InstantiateDefaults, KeywordValue, is_hydra_text,
     is_yaml_path, parse as parse_yaml,
 };

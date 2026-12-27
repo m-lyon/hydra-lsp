@@ -276,6 +276,17 @@ fn composition<'db>(
     Arc::new(composition)
 }
 
+/// [`compose`] with the documents of `open`.
+pub(crate) fn compose_with(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    context: &Context,
+    open: &dyn OpenDocuments,
+) -> Composition {
+    let search_path = context.resolve(db, python, open);
+    compose_on(db, python, &search_path, open, context)
+}
+
 /// Compose the launch `context` on its resolved search path.
 fn compose_on(
     db: &dyn ty_python_semantic::Db,

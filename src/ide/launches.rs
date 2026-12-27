@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 
-use crate::compose::{Composition, compose};
-use crate::config::{Context, OpenDocuments, OpenSet, path_key, same_path, slashed};
+use crate::compose::{Composition, compose, compose_with};
+use crate::config::{Context, EditedOpen, OpenDocuments, OpenSet, path_key, same_path, slashed};
 use crate::context::{
     ContextOrigin, FileContext, FileContexts, ProjectFile, WildcardOptions, can_find_primary,
     file_contexts, load_project_file,
 };
 use crate::python::environment::PythonConfig;
-use crate::yaml::ContextDirectives;
-use crate::yaml::document::{Document, parsed_yaml};
+use crate::yaml::document::{Document, edited_yaml, parsed_yaml};
+use crate::yaml::{ContextDirectives, LineEdit};
 
 /// The contexts of the document `doc`: those of its `run` directives, of `project` and of the
 /// Python calls that name it.
@@ -76,6 +76,47 @@ impl<'a> OpenLaunches<'a> {
             .map(|FileContext { context, .. }| {
                 let composition = compose(db, python, &context);
                 (context, composition)
+            })
+            .filter(|(_, composition)| composition.loads(path))
+            .collect()
+    }
+
+    /// [`Self::compositions`] with `edit` made in `doc`.
+    pub(super) fn edited_compositions(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+        edit: LineEdit,
+    ) -> Vec<(Context, Arc<Composition>)> {
+        let Some(path) = doc.path(db) else {
+            return Vec::new();
+        };
+        let parsed = edited_yaml(db, doc, edit);
+        let Ok(parsed) = parsed.result() else {
+            return Vec::new();
+        };
+        let own = file_contexts(
+            db,
+            python,
+            self.open,
+            self.project.as_ref(),
+            WildcardOptions::Skip,
+            path,
+            &parsed.context_directives,
+        );
+        let own = own.is_runnable().then_some(own);
+        let open = EditedOpen {
+            open: self.open,
+            doc,
+            edit,
+        };
+        self.launches(db, python, doc, own.as_ref())
+            .into_iter()
+            .filter(|found| compose(db, python, &found.context).reads(path))
+            .map(|FileContext { context, .. }| {
+                let composition = compose_with(db, python, &context, &open);
+                (context, Arc::new(composition))
             })
             .filter(|(_, composition)| composition.loads(path))
             .collect()
