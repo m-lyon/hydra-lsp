@@ -9,6 +9,7 @@ use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Diagnostic, Position, Range};
 
 use super::argument_diagnostics;
+use super::interpolations::interpolation_diagnostics;
 use super::launch::{LaunchDiagnostic, rule_of};
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
@@ -68,7 +69,7 @@ struct LaunchKey<'db> {
     check_types: bool,
 }
 
-/// The `_target_` and argument diagnostics of the composed config of `context`, each in the
+/// The `_target_`, argument and interpolation diagnostics of the composed config of `context`, each in the
 /// file that supplied what it reports. Inline `ignore` comments are applied, the file headers not.
 pub(crate) fn composed_diagnostics(
     db: &dyn ty_python_semantic::Db,
@@ -88,8 +89,12 @@ fn launch_argument_diagnostics<'db>(
     key: LaunchKey<'db>,
 ) -> Arc<Vec<LaunchDiagnostic>> {
     let composition = compose(db, python, key.context(db));
+    let overrides = &key.context(db).overrides;
+    let interpolations = interpolation_diagnostics(db, &composition, overrides).into_iter();
     if !is_checked(&composition) {
-        return Arc::default();
+        // A resolver hint does not depend on the rest of the config.
+        let hints = interpolations.filter(|found| !found.argument);
+        return Arc::new(hints.collect());
     }
     let objects = ComposedObjects::of(db, &composition, &composition.known_root());
     let checks = key
@@ -131,6 +136,7 @@ fn launch_argument_diagnostics<'db>(
                 }),
         );
     }
+    found.extend(interpolations);
     Arc::new(found)
 }
 
@@ -142,6 +148,8 @@ struct ComposedObjects<'a> {
     db: &'a dyn ty_python_semantic::Db,
     composition: &'a Composition,
     objects: Vec<HydraObject>,
+    /// The path in the config of the node that is read.
+    path: Vec<String>,
     positions: RefCell<Vec<(Source, Range)>>,
 }
 
@@ -155,6 +163,7 @@ impl<'a> ComposedObjects<'a> {
             db,
             composition,
             objects: Vec::new(),
+            path: Vec::new(),
             positions: RefCell::default(),
         };
         objects.value(node, InstantiateOptions::default());
@@ -245,7 +254,10 @@ impl<'a> ComposedObjects<'a> {
                 let entries = mapping
                     .entries
                     .iter()
-                    .map(|entry| (entry.key.clone(), self.value(&entry.value, options)))
+                    .map(|entry| {
+                        let value = self.child(&entry.key, &entry.value, options);
+                        (entry.key.clone(), value)
+                    })
                     .collect();
                 ConfigValue::Mapping {
                     entries,
@@ -254,11 +266,31 @@ impl<'a> ComposedObjects<'a> {
                 }
             }
             ComposedKind::Sequence(items) => {
-                ConfigValue::Sequence(items.iter().map(|item| self.value(item, options)).collect())
+                let items = items.iter().enumerate();
+                let items =
+                    items.map(|(index, item)| self.child(&index.to_string(), item, options));
+                ConfigValue::Sequence(items.collect())
+            }
+            // OmegaConf converts what an interpolation gives to the type of the field.
+            ComposedKind::Scalar(scalar) if node.hint.is_some() && scalar.text.contains("${") => {
+                ConfigValue::Other
             }
             ComposedKind::Scalar(scalar) => ConfigValue::Scalar(scalar.clone()),
             ComposedKind::Other => ConfigValue::Other,
         }
+    }
+
+    /// The value of `node`, which is at `key` of the node that is read.
+    fn child(
+        &mut self,
+        key: &str,
+        node: &ComposedNode,
+        options: InstantiateOptions,
+    ) -> ConfigValue {
+        self.path.push(key.to_string());
+        let value = self.value(node, options);
+        self.path.pop();
+        value
     }
 
     fn object(
@@ -323,18 +355,21 @@ impl<'a> ComposedObjects<'a> {
                     value_start: range.end.character,
                     value_end: range.end.character,
                 });
-                for item in items.unwrap_or_default() {
+                self.path.push(ARGS_KEY.to_string());
+                for (position, item) in items.unwrap_or_default().iter().enumerate() {
+                    let position = position.to_string();
                     let value_range = self.range(item.source);
                     positional.push(Parameter {
                         kind: ArgKind::Positional,
                         value: self.yaml_value(item),
-                        config: self.value(item, options),
+                        config: self.child(&position, item, options),
                         line: value_range.start.line,
                         value_range,
                         suppressed_rules: self.ignored(item.source),
-                        missing_values: self.missing_values(item),
+                        missing_values: self.missing_values(&position, item),
                     });
                 }
+                self.path.pop();
                 let configs = positional.iter().map(|p: &Parameter| p.config.clone());
                 entries.push((key.to_string(), ConfigValue::Sequence(configs.collect())));
                 continue;
@@ -343,7 +378,7 @@ impl<'a> ComposedObjects<'a> {
                 entries.push((key.to_string(), plain_value(&entry.value)));
                 continue;
             }
-            let config = self.value(&entry.value, options);
+            let config = self.child(key, &entry.value, options);
             entries.push((key.to_string(), config.clone()));
             let key_range = self.range(entry.key_source);
             // The source of the value of a dataclass field can be the class of the value.
@@ -367,7 +402,7 @@ impl<'a> ComposedObjects<'a> {
                 line: key_range.start.line,
                 value_range,
                 suppressed_rules: self.ignored(entry.key_source),
-                missing_values: self.missing_values(&entry.value),
+                missing_values: self.missing_values(key, &entry.value),
             });
         }
         parameters.extend(positional);
@@ -430,31 +465,60 @@ impl<'a> ComposedObjects<'a> {
         }
     }
 
-    fn missing_values(&self, node: &ComposedNode) -> Vec<MissingValue> {
+    /// The `???` values in `node`, which is at `key` of the node that is read.
+    fn missing_values(&self, key: &str, node: &ComposedNode) -> Vec<MissingValue> {
+        let mut path = self.path.clone();
+        path.push(key.to_string());
         let mut found = Vec::new();
-        self.collect_missing(node, String::new(), &mut found);
+        self.collect_missing(node, &mut path, String::new(), &mut found);
         found
     }
 
-    fn collect_missing(&self, node: &ComposedNode, path: String, found: &mut Vec<MissingValue>) {
-        match &node.kind {
-            ComposedKind::Sequence(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    self.collect_missing(item, format!("{path}[{index}]"), found);
-                }
-            }
-            ComposedKind::Mapping(mapping) if mapping.entry(TARGET_KEY).is_none() => {
-                for entry in &mapping.entries {
-                    self.collect_missing(&entry.value, format!("{path}.{}", entry.key), found);
-                }
-            }
-            ComposedKind::Scalar(scalar) if scalar.is_missing() => found.push(MissingValue {
-                path,
+    /// `below` is where `node`, at `path` of the config, is in the argument.
+    fn collect_missing(
+        &self,
+        node: &ComposedNode,
+        path: &mut Vec<String>,
+        below: String,
+        found: &mut Vec<MissingValue>,
+    ) {
+        let mut add = |below, named_by| {
+            found.push(MissingValue {
+                path: below,
+                named_by,
                 range: self.range(node.source),
                 suppressed: self
                     .ignored(node.source)
                     .contains(&DiagnosticRule::MissingValue),
-            }),
+            });
+        };
+        match &node.kind {
+            ComposedKind::Sequence(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    path.push(index.to_string());
+                    self.collect_missing(item, path, format!("{below}[{index}]"), found);
+                    path.pop();
+                }
+            }
+            ComposedKind::Mapping(mapping) if mapping.entry(TARGET_KEY).is_none() => {
+                for entry in &mapping.entries {
+                    path.push(entry.key.clone());
+                    self.collect_missing(
+                        &entry.value,
+                        path,
+                        format!("{below}.{}", entry.key),
+                        found,
+                    );
+                    path.pop();
+                }
+            }
+            ComposedKind::Scalar(scalar) if scalar.is_missing() => add(below, None),
+            ComposedKind::Scalar(scalar) => {
+                for missing in self.composition.view().missing_values(path, &scalar.text) {
+                    let named_by = (missing.interpolation, missing.key.join("."));
+                    add(format!("{below}{}", missing.below), Some(named_by));
+                }
+            }
             _ => {}
         }
     }

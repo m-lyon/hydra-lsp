@@ -307,6 +307,16 @@ mod tests {
     }
 
     #[test]
+    fn an_interpolation_of_a_key_that_a_schema_can_have_waits_for_the_search() {
+        let config = "# @hydra\nx: ${a}\n";
+        let [early, last] = with_library("", config);
+        assert_eq!(early, [""; 0]);
+        assert_eq!(last, ["1 unresolved-interpolation"]);
+        let schema = library("config", "{'a': 1}");
+        assert_eq!(with_library(&schema, config), [[""; 0], [""; 0]]);
+    }
+
+    #[test]
     fn a_config_that_a_package_can_store_waits_for_the_search() {
         let config = "defaults:\n  - base\n  - _self_\nx:\n  _target_: app.f\n  c: 1\n";
         let [early, last] = with_library("", config);

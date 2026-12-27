@@ -7,23 +7,31 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
 ### Currently Implemented
 
 - ✅ **YAML Parsing**: Extracts `_target_` references and their parameters
-- ✅ **Hover Support**: Shows rich information when hovering over `_target_` values:
+- ✅ **Hover Support**: Shows rich information when hovering over `_target_` values and interpolations:
   - Function signatures with parameter details
   - Class information and docstrings
   - Type annotations
-- ✅ **Go to Definition**: Jump from YAML `_target_` to Python source file, or from a defaults-list entry to the config it selects
+  - Values of interpolations
+- ✅ **Go to Definition**: Jump from `yaml`:
+  - `_target_` to Python source file
+  - a defaults-list entry to its config source
+  - an interpolation to its definition
 - ✅ **Diagnostics**: Parameter validation including:
   - Unknown parameters (unless `**kwargs` present)
   - Missing required parameters
   - Positional-only parameters passed by name instead of through `_args_`
   - Basic `_target_` format validation
   - OmegaConf missing values (`???`)
+  - Unresolved interpolations, when [runtime context](#runtime-context) is provided
 - Selecting a missing or invalid [Defaults List](https://hydra.cc/docs/tutorials/structured_config/defaults/) entry or override, when [runtime context](#runtime-context) is provided
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
   - Class, function and method names
   - Parameter keys (parameter tokens)
   - Values (string, number, and property tokens)
+  - Interpolations (variable and function tokens)
+- ✅ **Completion**: Provides suggestions for:
+  - the keys of an interpolation
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features
@@ -186,7 +194,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_` and argument rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. Imports are followed through your own code and into the installed packages it imports, **but not from one installed package into another**. It does not read `hydra-zen` stores, or `store` calls on an object that a function returns (`get_store().store(...)`).
+In a runtime context, the `_target_`, argument and interpolation rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-import` information names a `ConfigStore` call that the launching code may not import. Imports are followed through your own code and into the installed packages it imports, **but not from one installed package into another**. It does not read `hydra-zen` stores, or `store` calls on an object that a function returns (`get_store().store(...)`).
 
 #### Fragments
 

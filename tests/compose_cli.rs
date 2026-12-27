@@ -1257,7 +1257,8 @@ fn test_hydra_keys_can_be_interpolations() {
     );
     for header in ["", "# hydrust: run[--main launch:main -cp . -cn config]\n"] {
         let check = |node: &str| {
-            let config = format!("{header}a: [/d, 8]\nm:\n  _target_: app.Data\n{node}");
+            let config =
+                format!("{header}a: [/d, 8]\nf: true\nc: all\nm:\n  _target_: app.Data\n{node}");
             write(dir.path(), "conf/config.yaml", &config);
             let result = check_in(dir.path(), &["conf", "--ignore", "no-runtime-context"]);
             let rule = |line: &String| {

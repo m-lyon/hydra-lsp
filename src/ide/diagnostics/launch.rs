@@ -23,7 +23,7 @@ use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};
 pub struct LaunchDiagnostic {
     pub place: Place,
     pub diagnostic: Diagnostic,
-    /// Whether an argument rule on the composed config reports it.
+    /// Whether an argument rule or `unresolved-interpolation` reports it for the composed config.
     pub argument: bool,
 }
 

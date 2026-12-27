@@ -6,6 +6,7 @@ mod defaults;
 mod interpolation;
 mod merge;
 mod order;
+mod resolver;
 pub(crate) mod schema;
 mod search_path;
 mod source;
@@ -13,13 +14,16 @@ mod tree;
 mod unknown;
 mod value;
 mod version_base;
+mod view;
 
 pub use composition::{
     Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedTarget, Composition, Inclusion,
     NotComposed, OverrideFix, compose,
 };
 pub use defaults::{Resolution, ResolvedDefault, resolve_default};
+pub(crate) use merge::HYDRA_KEY;
 pub(crate) use order::option_list;
+pub(crate) use resolver::{ResolverType, resolver_type};
 pub(crate) use schema::{Assignment, EnumClass, StructuredClass, TypeHint, ValueType};
 pub use schema::{ClassRef, PythonLocation};
 pub(crate) use search_path::searchpath_override;
@@ -33,6 +37,7 @@ pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Confi
 pub use unknown::{Unknown, UnknownKind};
 pub(crate) use value::split_top_level;
 pub use version_base::{VersionBase, YML_EXTENSION};
+pub(crate) use view::{NamedKey, select};
 
 /// Fixtures for the tests of config composition and of the checks that use it.
 #[cfg(test)]

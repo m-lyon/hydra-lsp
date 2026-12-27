@@ -338,7 +338,7 @@ impl ComposedMapping {
         self.entries.iter_mut().find(|entry| entry.key == key)
     }
 
-    pub(super) fn remove(&mut self, key: &str) -> Option<ComposedEntry> {
+    pub(crate) fn remove(&mut self, key: &str) -> Option<ComposedEntry> {
         let index = self.entries.iter().position(|entry| entry.key == key)?;
         Some(self.entries.remove(index))
     }

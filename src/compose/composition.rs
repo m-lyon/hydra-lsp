@@ -14,10 +14,12 @@ use super::source::{ConfigDocument, EditorOpen, OpenDocuments, path_key, same_pa
 use super::tree::{ComposedEntry, ComposedKind, ComposedNode, ConfigId, Source};
 use super::unknown::{Unknown, UnknownKind};
 use super::value::sweep_function;
+use super::view::ConfigView;
 use crate::context::config_store::StoredConfig;
 use crate::context::{Context, Override, is_group_key};
 use crate::python::environment::PythonConfig;
-use crate::yaml::{DEFAULTS_KEY, DefaultsList, HYDRA_KEYWORDS, TARGET_KEY};
+use crate::yaml::document::Document;
+use crate::yaml::{ConfigNode, DEFAULTS_KEY, DefaultsList, HYDRA_KEYWORDS, TARGET_KEY};
 
 /// One config that a launch loads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,6 +365,28 @@ impl Composition {
         }
     }
 
+    /// The config `tree` of `doc`, the file `path`, with no other config.
+    pub(crate) fn of_document(doc: Document, path: SystemPathBuf, tree: &ConfigNode) -> Self {
+        let mut root = ComposedNode::from_config(tree, ConfigId(0));
+        if let Some(mapping) = root.mapping_mut() {
+            mapping.remove(DEFAULTS_KEY);
+        }
+        Self {
+            root,
+            configs: vec![ComposedConfig {
+                path,
+                document: ConfigDocument::Open(doc),
+                stored: None,
+                config_path: String::new(),
+                package: String::new(),
+                included_by: Inclusion::Primary,
+                choice: None,
+            }],
+            not_composed: None,
+            ..Self::not_composed(NotComposed::NoPrimary)
+        }
+    }
+
     /// Whether the launch needs a config that only the search of the installed packages can find.
     pub fn waits_for_packages(&self) -> bool {
         self.unknown
@@ -400,6 +424,13 @@ impl Composition {
             hide_unread_keywords(root.to_mut());
         }
         root
+    }
+
+    pub(crate) fn view(&self) -> ConfigView<'_> {
+        ConfigView {
+            root: &self.root,
+            unknown: &self.unknown,
+        }
     }
 
     pub fn config(&self, id: ConfigId) -> &ComposedConfig {

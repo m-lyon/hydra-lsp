@@ -131,7 +131,7 @@ fn int_value(text: &str) -> Option<i64> {
 }
 
 /// Whether `text` is a single interpolation, such as `${model.width}` or
-/// `${oc.env:HOME,${x}}`, whose value can have any type.
+/// `${oc.env:HOME,${x}}`.
 pub(crate) fn is_interpolation(text: &str) -> bool {
     let Some(body) = text.strip_prefix("${") else {
         return false;

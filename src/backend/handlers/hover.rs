@@ -6,18 +6,30 @@ use crate::backend::HydraLspBackend;
 use crate::database::HydraDatabase;
 use crate::ide::composed_calls::DocumentCompositions;
 use crate::ide::hover::{hover, launches_hover, signature_text};
+use crate::ide::interpolations::interpolation_hover;
 use crate::python::environment::PythonConfig;
 use crate::python::model::ResolveError;
 use crate::yaml::ParsedContent;
 
 impl HydraLspBackend {
     pub(super) async fn hover_response(&self, params: HoverParams) -> Result<Option<Hover>> {
+        let cursor = &params.text_document_position_params;
+        let Some(doc) = self.document(&cursor.text_document.uri) else {
+            return Ok(None);
+        };
         self.composed_lookup(
-            &params.text_document_position_params,
+            cursor,
             |f| f.hover,
             "hover",
             None,
-            hover_at,
+            move |db, python_config, content, position, launches| {
+                let hover =
+                    interpolation_hover(db, python_config, doc, content, position, launches);
+                if hover.is_some() {
+                    return Ok(hover);
+                }
+                hover_at(db, python_config, content, position, launches)
+            },
         )
         .await
     }
