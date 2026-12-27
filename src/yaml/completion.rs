@@ -36,6 +36,8 @@ pub struct CompletedText {
     pub is_quoted: bool,
     /// Whether the text must start with a space, because it is directly after a colon.
     pub needs_space: bool,
+    /// Whether the next entry of a flow mapping follows without a comma.
+    pub needs_comma: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub enum DefaultPlace {
 pub struct LineEdit {
     pub range: LineColumns,
     pub inserts: Inserted,
+    /// Whether a comma follows the inserted text.
+    pub adds_comma: bool,
 }
 
 /// The UTF-16 columns `start` to `end` of a line.
@@ -80,15 +84,14 @@ const COMPLETED_KEY: &str = "__hydrust_completed_key__";
 impl CompletionPlace {
     /// The place at `position` of the document `text`.
     pub fn at(text: &str, position: Position) -> Option<Self> {
-        let lines: Vec<&str> = text.lines().take(position.line as usize + 1).collect();
-        let line = match lines.get(position.line as usize) {
-            Some(line) => line,
-            // `lines` leaves out an empty last line.
-            None => "",
-        };
+        let lines: Vec<&str> = text.lines().collect();
+        let line_index = position.line as usize;
+        // `lines` leaves out an empty last line.
+        let line = lines.get(line_index).copied().unwrap_or_default();
         let cursor = utf16_col_to_byte_offset(line, position.character as usize);
-        let above = &lines[..lines.len().min(position.line as usize)];
-        let written = Written::on(line, cursor, position.line)?;
+        let above = &lines[..lines.len().min(line_index)];
+        let below = lines.get(line_index + 1..).unwrap_or_default();
+        let written = Written::on(line, cursor, above, below)?;
         if let Some(list) = DefaultsLines::above(above, line) {
             return written.default_place(list).map(Self::Default);
         }
@@ -109,6 +112,7 @@ impl CompletionPlace {
                     true => Inserted::Key,
                     false => Inserted::KeyWithColon,
                 },
+                adds_comma: text.needs_comma && !has_colon,
             },
             Self::Value { text, .. } => {
                 let quote = u32::from(text.is_quoted);
@@ -120,6 +124,7 @@ impl CompletionPlace {
                         ..range
                     },
                     inserts: Inserted::Nothing,
+                    adds_comma: text.needs_comma,
                 }
             }
             Self::Default(_) => LineEdit {
@@ -129,6 +134,7 @@ impl CompletionPlace {
                     end: utf16_len(text.lines().nth(line as usize).unwrap_or_default()),
                 },
                 inserts: Inserted::Nothing,
+                adds_comma: false,
             },
         }
     }
@@ -147,7 +153,8 @@ impl LineEdit {
             Inserted::Key => (COMPLETED_KEY, ""),
             Inserted::KeyWithColon => (COMPLETED_KEY, ": "),
         };
-        let edited = format!("{}{key}{colon}{}", &line[..start], &line[end..]);
+        let comma = if self.adds_comma { "," } else { "" };
+        let edited = format!("{}{key}{colon}{comma}{}", &line[..start], &line[end..]);
         *line = &edited;
         lines.join("\n")
     }
@@ -218,8 +225,141 @@ fn without_keywords(text: &str) -> (&str, bool) {
     (rest, rest.len() != text.len())
 }
 
-/// The flow collections that are open at the cursor, and the text of the entry or the item that
-/// the cursor is in.
+/// The flow collections and the quote that are open at a place in the document.
+#[derive(Default)]
+struct OpenTokens {
+    /// Each open bracket, and where the entry that has it starts. `$` is the `{` of an
+    /// interpolation.
+    brackets: Vec<(char, Option<usize>)>,
+    quote: Option<char>,
+    /// Where the entry or the item starts on the line, or `None` if it starts on a line above.
+    start: Option<usize>,
+    /// The indentation of the line that has the outermost open token.
+    indent: usize,
+}
+
+impl OpenTokens {
+    /// The tokens that are open below the lines `above`, at the start of `line`. `None` if `line`
+    /// is in a block scalar.
+    fn before(line: &str, above: &[&str]) -> Option<Self> {
+        let mut open = Self::default();
+        let mut block_scalar = None;
+        for (index, line) in above.iter().chain([&line]).enumerate() {
+            let is_last = index == above.len();
+            let is_blank = line.trim().is_empty();
+            if let Some(indent) = block_scalar {
+                if is_blank && !is_last || indent_of(line) > indent {
+                    if is_last {
+                        return None;
+                    }
+                    continue;
+                }
+                block_scalar = None;
+            }
+            open.start_line(line, is_blank);
+            if is_last {
+                break;
+            }
+            let end = open.read(line);
+            let written = &line[..end.unwrap_or(line.len())];
+            if !open.is_open() {
+                block_scalar = block_scalar_indent(written);
+            }
+            let is_complete = |start: usize| written[start..].trim().is_empty();
+            open.start = open.start.filter(|start| is_complete(*start));
+        }
+        Some(open)
+    }
+
+    fn is_open(&self) -> bool {
+        !self.brackets.is_empty() || self.quote.is_some()
+    }
+
+    fn start_line(&mut self, line: &str, is_blank: bool) {
+        // Text that is not indented more than the line with the open token is not a part of that
+        // token, so the token has no end yet.
+        let closes = line.trim_start().starts_with(['}', ']']);
+        if !is_blank && !closes && indent_of(line) <= self.indent {
+            *self = Self::default();
+        }
+        if !self.is_open() {
+            self.indent = indent_of(line);
+            self.start = Some(0);
+        }
+        self.start = self.start.map(|_| 0);
+        for (_, start) in &mut self.brackets {
+            *start = None;
+        }
+    }
+
+    /// Reads `text`, the start of a line or all of it. Gives the start of a comment.
+    fn read(&mut self, text: &str) -> Option<usize> {
+        let mut previous = ' ';
+        let mut closed_at = None;
+        let mut is_escaped = false;
+        for (index, ch) in text.char_indices() {
+            // A quote or a bracket has its meaning only at the start of a token.
+            let is_token_start = || {
+                let before = text[self.start.unwrap_or(0)..index].trim_end();
+                before.is_empty()
+                    || previous == ' ' && (before.ends_with(':') || before.ends_with('-'))
+            };
+            let is_in_brackets = !self.brackets.is_empty();
+            match (self.quote, ch) {
+                (Some(open), _) if ch == open && !is_escaped => {
+                    self.quote = None;
+                    closed_at = Some(index);
+                }
+                (Some(_), _) => {}
+                (None, '#') if previous.is_whitespace() => return Some(index),
+                // `''` is an escaped quote inside a single-quoted text.
+                (None, '\'') if previous == ch && closed_at == Some(index - 1) => {
+                    self.quote = Some(ch)
+                }
+                (None, '"' | '\'') if is_token_start() => self.quote = Some(ch),
+                (None, '{' | '[') if is_token_start() || is_in_brackets && previous != '$' => {
+                    self.brackets.push((ch, self.start));
+                    self.start = Some(index + 1);
+                }
+                // The `}` of an interpolation must not close the mapping that it is in.
+                (None, '{') if is_in_brackets => self.brackets.push(('$', self.start)),
+                (None, '}' | ']') => {
+                    if let Some((_, start)) = self.brackets.pop() {
+                        self.start = start;
+                    }
+                }
+                (None, ',') if is_in_brackets => self.start = Some(index + 1),
+                _ => {}
+            }
+            is_escaped = self.quote == Some('"') && ch == '\\' && !is_escaped;
+            previous = ch;
+        }
+        None
+    }
+}
+
+/// The indentation of the node that has a block scalar, if `line` starts one. The text of the
+/// scalar has more indentation.
+fn block_scalar_indent(line: &str) -> Option<usize> {
+    let line = line.trim_end();
+    let header = line.rfind([' ', '\t']).map_or(0, |space| space + 1);
+    let is_header = line[header..].starts_with(['|', '>'])
+        && line[header + 1..]
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ['+', '-'].contains(&ch));
+    is_header.then_some(())?;
+    let mut indent = indent_of(line);
+    while let Some(item) = line[indent..].strip_prefix("- ") {
+        let item = line.len() - item.trim_start().len();
+        if item == header {
+            break;
+        }
+        indent = item;
+    }
+    Some(indent)
+}
+
+/// The text of the entry or the item that the cursor is in.
 struct Written<'a> {
     line: &'a str,
     line_number: u32,
@@ -228,52 +368,25 @@ struct Written<'a> {
     start: usize,
     /// The innermost open bracket.
     bracket: Option<char>,
+    below: &'a [&'a str],
 }
 
 impl<'a> Written<'a> {
-    /// `None` in a comment, and after a value that is complete.
-    fn on(line: &'a str, cursor: usize, line_number: u32) -> Option<Self> {
-        let mut brackets = Vec::new();
-        let mut quote = None;
-        let mut start = 0;
-        let mut previous = ' ';
-        for (index, ch) in line[..cursor].char_indices() {
-            // A quote or a bracket has its meaning only at the start of a token.
-            let is_token_start = || {
-                let before = line[start..index].trim_end();
-                before.is_empty()
-                    || previous == ' ' && (before.ends_with(':') || before.ends_with('-'))
-            };
-            match (quote, ch) {
-                (Some(open), _) if ch == open && !(open == '"' && previous == '\\') => quote = None,
-                (Some(_), _) => {}
-                (None, '#') if previous.is_whitespace() => return None,
-                (None, '"' | '\'') if is_token_start() => quote = Some(ch),
-                (None, '{' | '[')
-                    if is_token_start() || !brackets.is_empty() && previous != '$' =>
-                {
-                    brackets.push((ch, start));
-                    start = index + 1;
-                }
-                // The `}` of an interpolation must not close the mapping that it is in.
-                (None, '{') if !brackets.is_empty() => brackets.push(('$', start)),
-                (None, '}' | ']') if !brackets.is_empty() => {
-                    start = brackets.pop().map_or(start, |(_, start)| start);
-                }
-                (None, ',') if !brackets.is_empty() => start = index + 1,
-                _ => {}
-            }
-            previous = ch;
+    /// `None` in a comment or a block scalar, after a value that is complete, and in an entry that
+    /// starts on a line above.
+    fn on(line: &'a str, cursor: usize, above: &[&str], below: &'a [&'a str]) -> Option<Self> {
+        let mut open = OpenTokens::before(line, above)?;
+        if open.quote.is_some() || open.read(&line[..cursor]).is_some() {
+            return None;
         }
+        let brackets = open.brackets.iter().map(|(bracket, _)| *bracket);
         Some(Self {
             line,
-            line_number,
+            line_number: above.len() as u32,
             cursor,
-            start,
-            bracket: brackets
-                .iter()
-                .map(|(bracket, _)| *bracket)
-                .rfind(|bracket| *bracket != '$'),
+            start: open.start?,
+            bracket: brackets.rev().find(|bracket| *bracket != '$'),
+            below,
         })
     }
 
@@ -299,8 +412,11 @@ impl<'a> Written<'a> {
                 )
             }
             None => {
-                // A line of a flow mapping can have its opening bracket on a line above.
-                let is_end = |ch: char| ch.is_whitespace() || [':', ',', ']', '}'].contains(&ch);
+                let is_end = |ch: char| {
+                    ch.is_whitespace()
+                        || ch == ':'
+                        || self.bracket.is_some() && [',', ']', '}'].contains(&ch)
+                };
                 let interpolation = match after.starts_with("${") {
                     true => after.find('}').map_or(0, |close| close + 1),
                     false => 0,
@@ -310,7 +426,18 @@ impl<'a> Written<'a> {
                 (written, start, end)
             }
         };
+        let is_after_text = |(index, line): (usize, &'a str)| {
+            let line = line.trim_start();
+            let is_comment = line.starts_with('#') && (index > 0 || after[end..].starts_with(' '));
+            (!line.is_empty() && !is_comment).then_some(line)
+        };
+        let end_quote = usize::from(quote.is_some() && after[end..].starts_with(['"', '\'']));
+        let rest = [&after[end + end_quote..]].into_iter();
+        let mut rest = rest.chain(self.below.iter().copied()).enumerate();
+        let next = rest.find_map(is_after_text);
         Some(CompletedText {
+            needs_comma: self.bracket == Some('{')
+                && next.is_some_and(|next| !next.starts_with([',', '}'])),
             partial: partial.to_string(),
             range: self.range(start..self.cursor + end),
             is_quoted: quote.is_some(),
@@ -357,10 +484,6 @@ impl<'a> Written<'a> {
                     .partial
                     .starts_with(['[', '{', '&', '*', '|', '>', '!'])
             {
-                return None;
-            }
-            // The comma can end an entry of a flow mapping that is opened on a line above.
-            if self.bracket.is_none() && !text.is_quoted && text.partial.contains(',') {
                 return None;
             }
             return Some(CompletionPlace::Value {
@@ -536,14 +659,27 @@ mod tests {
             ("m: [${x}, b|]", "none"),
             ("m: [${x|", "none"),
             ("  a: ${b}|", "a = `${b}` `${b}`"),
-            ("  _partial_: tr|ue,", "_partial_ = `tr` `true`"),
-            ("  a: re|lu}", "a = `re` `relu`"),
             ("  a: |${b}", "a = `` `${b}`"),
             ("  _target_: café|", "_target_ = `café` `café`"),
             ("  😀: re|", "😀 = `re` `re`"),
-            ("  a: b, c|", "none"),
-            ("m: {_target_: m.X,\n  a: true, b: |}", "none"),
-            ("m: {a: 1,\n  _target_: m.X, b: |}", "none"),
+            ("  a: b, c|", "a = `b, c` `b, c`"),
+            ("m: {_target_: m.X,\n  a: true, b: |}", "b = `` ``"),
+            ("m: {a: 1,\n  _target_: m.X, b|: 2}", "key `b` `b` colon"),
+            ("m: {\n  a: re|lu,\n}", "a = `re` `relu`"),
+            ("m: {\n\n  # {\n  a: 1, # {\n  b: re|lu}", "b = `re` `relu`"),
+            ("m: {a: {b: 1,\n  c: 2}, d: re|}", "d = `re` `re`"),
+            ("m: {a: 1, b: {\n  c: 2,\n}, d|}", "key `d` `d`"),
+            ("m: {a: 'it''s {', b: \"\\\\\",\n  c: |}", "c = `` ``"),
+            ("m: {a: ${x}, b: ${f:x,\n  ${y}}, c: |}", "c = `` ``"),
+            ("m: {a: [1,\n  2, b|]}", "none"),
+            ("m: {a:\n  b|}", "none"),
+            ("m: {a: 'b\n  c|'}", "none"),
+            ("a: b''c\n  {\nd: e|", "d = `e` `e`"),
+            ("m: {a: 1,\n  b: 2}\nc: d, e|", "c = `d, e` `d, e`"),
+            ("m: {a: 1\nc: d, e|", "c = `d, e` `d, e`"),
+            ("a: >\n  m: {\n  # x\nb: c, d|", "b = `c, d` `c, d`"),
+            ("- a: >-\n    {\n  b: c, d|", "b = `c, d` `c, d`"),
+            ("a: \"b\n  {\"\nc: d, e|", "c = `d, e` `d, e`"),
             ("  a: 'b, c|'", "a = `b, c` `b, c` quoted"),
             ("  # a|", "none"),
             ("  a: b # c|", "none"),
@@ -591,6 +727,13 @@ mod tests {
             ("a: \"re|", "a: "),
             ("a: 're|lu'", "a: "),
             ("defaults:\n  - d|\na: 1", "defaults:\n\na: 1"),
+            ("m: {\n  a|\n  b: 1}", "m: {\n  KEY: ,\n  b: 1}"),
+            (
+                "m: {\n  a: 'x|' # c\n\n  b: 1}",
+                "m: {\n  a: , # c\n\n  b: 1}",
+            ),
+            ("m: {\n  a: |,\n  b: 1}", "m: {\n  a: ,\n  b: 1}"),
+            ("m: {\n  a|\n  # c\n}", "m: {\n  KEY: \n  # c\n}"),
         ] {
             let before = text.split('|').next().unwrap();
             let line = before.matches('\n').count() as u32;
