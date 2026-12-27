@@ -34,12 +34,14 @@ pub(super) fn validate_target(
                 ResolveError::InvalidFormat(_) => {
                     format!("{}. {}", err, target_format_hint(db, target, python_config))
                 }
-                ResolveError::UnresolvedModule(_) | ResolveError::UnresolvedSymbol { .. } => {
-                    err.to_string()
-                }
+                _ => err.to_string(),
             };
             if !hydra_obj.rule_suppressed(rule, suppressions) {
-                diagnostics.push(rule_diagnostic(hydra_obj.target_range(), rule, msg));
+                let range = err
+                    .unresolved_part()
+                    .and_then(|part| hydra_obj.target_part_range(part))
+                    .unwrap_or_else(|| hydra_obj.target_range());
+                diagnostics.push(rule_diagnostic(range, rule, msg));
             }
             (diagnostics, None)
         }
@@ -55,7 +57,9 @@ impl ResolveError {
         match self {
             ResolveError::InvalidFormat(_) => DiagnosticRule::InvalidHydraParameter,
             ResolveError::UnresolvedModule(_) => DiagnosticRule::UnresolvedImport,
-            ResolveError::UnresolvedSymbol { .. } => DiagnosticRule::UnresolvedReference,
+            ResolveError::UnresolvedSymbol { .. }
+            | ResolveError::UnresolvedAttribute { .. }
+            | ResolveError::TargetIsModule(_) => DiagnosticRule::UnresolvedReference,
         }
     }
 }
@@ -161,7 +165,7 @@ mod tests {
         assert_one_error(
             &target_diagnostics("nonexistent.module.Class"),
             "unresolved-import",
-            "Could not resolve module",
+            "Could not resolve module: 'nonexistent'",
         );
     }
 
@@ -172,6 +176,110 @@ mod tests {
             "unresolved-reference",
             "Symbol 'NonExistentClass' not found in module 'my_module'",
         );
+    }
+
+    #[test]
+    fn the_part_that_does_not_resolve_is_reported() {
+        let workspace = tempfile::tempdir().unwrap();
+        let write = |name: &str, source: &str| {
+            crate::python::test_support::write_file(&workspace.path().join(name), source);
+        };
+        write(
+            "pkg/__init__.py",
+            "from pkg.models import relu\ndef make(): ...\nclass Base:\n    def train(self): ...\n",
+        );
+        write(
+            "pkg/models.py",
+            "def relu(x): ...\nclass Model:\n    size = 3\n    act = relu\n    def run(self): ...\n",
+        );
+        write("namespace/module.py", "");
+        let (db, config) = test_env(Some(workspace.path()));
+
+        // The part to underline is in brackets.
+        for (target, rule, message) in [
+            (
+                "[missing].module.Model",
+                "unresolved-import",
+                "Could not resolve module: 'missing'",
+            ),
+            (
+                "pkg.[modles].Model",
+                "unresolved-import",
+                "No module or symbol 'modles' in package 'pkg'",
+            ),
+            (
+                "namespace.[missing].Model",
+                "unresolved-import",
+                "No module or symbol 'missing' in package 'namespace'",
+            ),
+            (
+                "namespace.module.[Model]",
+                "unresolved-reference",
+                "Symbol 'Model' not found in module 'namespace.module'",
+            ),
+            (
+                "pkg.models.[Modle].run",
+                "unresolved-reference",
+                "Symbol 'Modle' not found in module 'pkg.models'",
+            ),
+            (
+                "pkg.models.Model.[rnu]",
+                "unresolved-reference",
+                "Could not resolve 'rnu' in class 'pkg.models.Model'",
+            ),
+            (
+                "pkg.models.Model.[size].x",
+                "unresolved-reference",
+                "Could not resolve 'size' in class 'pkg.models.Model'",
+            ),
+            (
+                "pkg.models.Model.[act]",
+                "unresolved-reference",
+                "Could not resolve 'act' in class 'pkg.models.Model'",
+            ),
+            (
+                "pkg.models.Model.run.[x]",
+                "unresolved-reference",
+                "'x' not found: 'pkg.models.Model.run' is a method",
+            ),
+            (
+                "pkg.make.[build]",
+                "unresolved-reference",
+                "'build' not found: 'pkg.make' is a function",
+            ),
+            (
+                "pkg.relu.[build]",
+                "unresolved-reference",
+                "'build' not found: 'pkg.relu' is a function",
+            ),
+            (
+                "pkg.[train].Trainer",
+                "unresolved-import",
+                "No module or symbol 'train' in package 'pkg'",
+            ),
+            (
+                "pkg.[models]",
+                "unresolved-reference",
+                "'pkg.models' is a module, not a class or function",
+            ),
+            (
+                "[pkg.make.]",
+                "unresolved-reference",
+                "'' not found: 'pkg.make' is a function",
+            ),
+        ] {
+            let start = target.find('[').unwrap() as u32;
+            let end = target.find(']').unwrap() as u32 - 1;
+            let value = target.replace(['[', ']'], "");
+            let object = build_hydra_object(&value, Vec::new(), 2, 0, 10, false);
+            let (found, _) = validate_target(&db, &object, &HashSet::new(), config);
+            assert_one_error(&found, rule, message);
+            assert_eq!(
+                found[0].range,
+                crate::yaml::line_range(2, 10 + start, 10 + end),
+                "{value}"
+            );
+        }
     }
 
     /// The `missing-value` rule reports a MISSING `_target_`, which is not resolved.

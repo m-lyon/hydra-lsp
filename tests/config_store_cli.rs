@@ -270,7 +270,7 @@ fn test_a_dict_node_supplies_values() {
     let config = format!("{PRIMARY}db:\n  port: 2\n");
     assert_eq!(
         check(&[("app.py", &app), ("conf/config.yaml", &config)]),
-        ["app.py:14:67: error: [unresolved-reference] Symbol 'Missing' not found in module 'app'"]
+        ["app.py:14:71: error: [unresolved-reference] Symbol 'Missing' not found in module 'app'"]
     );
     assert_eq!(
         call(

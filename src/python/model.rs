@@ -200,19 +200,64 @@ pub enum ResolveError {
     /// The target has no `.` separating a module from a symbol. Holds the
     /// target as written.
     InvalidFormat(String),
-    /// No search path contains the target's module. Holds the module path.
+    /// No search path contains this module, which the target starts with. The package before its
+    /// last dot, if any, does resolve.
     UnresolvedModule(String),
     /// The module resolved, but `symbol` is not defined or exported there.
     UnresolvedSymbol { module: String, symbol: String },
+    /// `owner`, a dotted path that the target starts with, resolved, but not `attribute` on it.
+    UnresolvedAttribute {
+        owner: String,
+        kind: TargetSymbolKind,
+        attribute: String,
+    },
+    /// The whole target is the path of a module.
+    TargetIsModule(String),
+}
+
+impl ResolveError {
+    /// The index of the first dotted part of the target that does not resolve.
+    pub fn unresolved_part(&self) -> Option<usize> {
+        let count = |path: &str| path.split('.').count();
+        match self {
+            Self::InvalidFormat(_) => None,
+            Self::UnresolvedModule(path) | Self::TargetIsModule(path) => Some(count(path) - 1),
+            Self::UnresolvedSymbol { module: path, .. }
+            | Self::UnresolvedAttribute { owner: path, .. } => Some(count(path)),
+        }
+    }
 }
 
 impl std::fmt::Display for ResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidFormat(target) => write!(f, "Invalid _target_ format: '{target}'"),
-            Self::UnresolvedModule(module) => write!(f, "Could not resolve module: '{module}'"),
+            Self::UnresolvedModule(module) => match module.rsplit_once('.') {
+                Some((package, name)) => {
+                    write!(f, "No module or symbol '{name}' in package '{package}'")
+                }
+                None => write!(f, "Could not resolve module: '{module}'"),
+            },
             Self::UnresolvedSymbol { module, symbol } => {
                 write!(f, "Symbol '{symbol}' not found in module '{module}'")
+            }
+            Self::UnresolvedAttribute {
+                owner,
+                kind,
+                attribute,
+            } => match kind {
+                TargetSymbolKind::Class => {
+                    write!(f, "Could not resolve '{attribute}' in class '{owner}'")
+                }
+                TargetSymbolKind::Function => {
+                    write!(f, "'{attribute}' not found: '{owner}' is a function")
+                }
+                TargetSymbolKind::Method => {
+                    write!(f, "'{attribute}' not found: '{owner}' is a method")
+                }
+            },
+            Self::TargetIsModule(module) => {
+                write!(f, "'{module}' is a module, not a class or function")
             }
         }
     }
@@ -465,10 +510,11 @@ mod tests {
 
     #[test]
     fn test_resolve_error_display_unresolved_module() {
-        let module = "no_such.module";
+        let message = |module: &str| ResolveError::UnresolvedModule(module.to_string()).to_string();
+        assert_eq!(message("no_such"), "Could not resolve module: 'no_such'");
         assert_eq!(
-            ResolveError::UnresolvedModule(module.to_string()).to_string(),
-            format!("Could not resolve module: '{}'", module)
+            message("package.no_such"),
+            "No module or symbol 'no_such' in package 'package'"
         );
     }
 
