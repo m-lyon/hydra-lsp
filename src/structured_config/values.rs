@@ -13,7 +13,7 @@ use crate::config::{
     ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source, StructuredClass, schema,
 };
 use crate::python::extract::has_unpacking;
-use crate::python_location::ClassRef;
+use crate::python::location::ClassRef;
 use crate::yaml::MISSING;
 
 impl PythonModule<'_> {

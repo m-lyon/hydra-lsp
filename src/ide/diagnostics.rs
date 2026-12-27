@@ -29,7 +29,7 @@ use tower_lsp::lsp_types::Diagnostic;
 
 use crate::config::ConfigDocument;
 use crate::context::{FileContexts, FileStatus};
-use crate::python::call_check::{DocumentCallChecks, call_checks};
+use crate::ide::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
@@ -169,7 +169,7 @@ fn target_position(object: &HydraObject) -> (u32, u32) {
 /// The rules in `suppressions` are off. Diagnostics keep their built-in severity:
 /// [`validate_document_in_contexts`] applies the configured ones.
 ///
-/// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
+/// `call_checks`, from [`call_checks`](crate::ide::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics. The argument rules skip the nodes
 /// that the `launches` cover, and every node when a launch that covers it can still be found.
 pub(crate) fn validate_parsed_content(

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::interpolation::Interpolation;
 use super::tree::{ComposedKind, ComposedMapping, ComposedNode, Source};
 use super::value::as_override_value;
-use crate::python_location::{ClassRef, PythonLocation};
+use crate::python::location::{ClassRef, PythonLocation};
 use crate::yaml::{ConfigScalar, Scalar};
 
 /// A dataclass as OmegaConf reads it.

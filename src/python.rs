@@ -1,4 +1,3 @@
-pub(crate) mod call_check;
 mod classify;
 pub(crate) mod definition;
 mod env;
@@ -6,15 +5,14 @@ pub(crate) mod environment;
 pub(crate) mod extract;
 pub(crate) mod format;
 mod import_resolver;
+pub(crate) mod location;
 pub(crate) mod model;
 pub(crate) mod modules;
-mod mro;
+pub(crate) mod mro;
 pub(crate) mod reachable;
 mod resolve;
-pub(crate) mod structured_config;
 mod stub_mapping;
 pub(crate) mod typeshed;
-mod value_type;
 
 /// Helpers shared by the unit tests of the modules above.
 #[cfg(test)]
