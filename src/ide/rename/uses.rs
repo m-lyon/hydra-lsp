@@ -98,6 +98,8 @@ pub(super) fn uses(
 struct Owned {
     /// As a parameter or as a field.
     parameters: Vec<ClassRef>,
+    /// Also true for a parameter of a function outside a class.
+    has_parameters: bool,
     members: Vec<ClassRef>,
 }
 
@@ -147,6 +149,7 @@ impl<'a> Visitor<'a> for Owners<'_> {
         }
         let is_place = |range: TextRange| self.places.contains(&Symbol { file, range });
         if defined.into_iter().any(is_place) {
+            self.found.has_parameters |= self.class.is_some() || statement.is_function_def_stmt();
             self.found.parameters.extend(self.class.clone());
         }
         if member.is_some_and(is_place) {
@@ -232,7 +235,10 @@ impl UseFinder<'_> {
             && matches!(&*call.func, Expr::Name(name) if name.id.as_str() == "super")
         {
             let class = self.class.as_ref();
-            return Some(class.is_some_and(|class| self.inherits(class, &self.owned.members)));
+            return Some(class.is_some_and(|class| {
+                let mut bases = self.names.ancestors(class).into_iter().skip(1);
+                bases.any(|base| self.owned.members.contains(&base))
+            }));
         }
         match self.type_names(expr)?.first()?.as_str() {
             "Unknown" | "Any" | "@Todo" if !self.is_other_parent(expr) => None,
@@ -369,7 +375,7 @@ impl UseFinder<'_> {
             _ => return false,
         };
         let owners = &self.owned.parameters;
-        !owners.is_empty()
+        self.owned.has_parameters
             && (FORWARDERS.contains(&name)
                 || self
                     .names

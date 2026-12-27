@@ -41,6 +41,7 @@ pub(super) fn conflict(
         let mut finder = ConflictFinder {
             index: semantic_index(db, db.program_file(*file)),
             places,
+            old_name,
             new_name,
             scopes: vec![FileScopeId::global()],
             found: None,
@@ -70,6 +71,7 @@ pub(super) fn conflict(
 struct ConflictFinder<'a> {
     index: &'a SemanticIndex<'a>,
     places: &'a HashSet<TextRange>,
+    old_name: &'a str,
     new_name: &'a str,
     /// The scopes around the node that is visited, outermost first.
     scopes: Vec<FileScopeId>,
@@ -77,15 +79,15 @@ struct ConflictFinder<'a> {
 }
 
 impl ConflictFinder<'_> {
-    fn binds(&self, scope: FileScopeId) -> bool {
-        let symbol = self.index.place_table(scope).symbol_by_name(self.new_name);
+    fn binds(&self, scope: FileScopeId, name: &str) -> bool {
+        let symbol = self.index.place_table(scope).symbol_by_name(name);
         symbol.is_some_and(|symbol| symbol.is_bound() || symbol.is_declared())
     }
 
     /// Check a statement that gives a value to the name at `range`.
     fn binding(&mut self, range: TextRange) {
         let scope = *self.scopes.last().expect("the module");
-        if self.places.contains(&range) && self.binds(scope) {
+        if self.places.contains(&range) && self.binds(scope, self.new_name) {
             self.found.get_or_insert(range);
         }
     }
@@ -96,12 +98,18 @@ impl ConflictFinder<'_> {
             return;
         }
         let last = self.scopes.len() - 1;
-        let is_taken = self.scopes.iter().enumerate().any(|(index, scope)| {
-            let is_class = self.index.scope(*scope).kind().is_class();
-            (index == last || !is_class) && self.binds(*scope)
-        });
-        if is_taken {
-            self.found.get_or_insert(range);
+        for (index, scope) in self.scopes.iter().enumerate().rev() {
+            if index != last && self.index.scope(*scope).kind().is_class() {
+                continue;
+            }
+            if self.binds(*scope, self.new_name) {
+                self.found.get_or_insert(range);
+                return;
+            }
+            // Python does not look for the name in the scopes around this one.
+            if self.binds(*scope, self.old_name) {
+                return;
+            }
         }
     }
 }

@@ -201,6 +201,45 @@ async fn an_argument_changes_in_the_code_and_in_each_config_that_gives_it() {
     .await;
 }
 
+#[tokio::test]
+async fn a_parameter_can_get_the_name_of_an_unused_module_variable() {
+    let code = "rate = 0.1\n\nclass Net:\n    def __init__(self, lr):\n        self.lr = lr\n\nclass Head:\n    def __init__(self, lr):\n        self.lr = lr * rate\n";
+    let files = [
+        ("my_app.py", code),
+        ("a.yaml", "_target_: my_app.Net\nlr: 1\n"),
+        ("b.yaml", "_target_: my_app.Head\nlr: 1\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "a.yaml", "|lr", "rate").await;
+    let expected = [
+        "a.yaml:2: rate: 1",
+        "my_app.py:4: def __init__(self, rate):",
+        "my_app.py:5: self.lr = rate",
+    ];
+    assert_eq!(found.unwrap(), expected);
+    let text = "my_app.py:9 already uses the name `rate`";
+    check_error(&mut ctx, "b.yaml", "|lr", "rate", text).await;
+}
+
+#[tokio::test]
+async fn a_forwarded_argument_of_a_function_needs_confirmation() {
+    let files = [
+        (
+            "my_app.py",
+            "from hydra.utils import instantiate\n\ndef build(depth): ...\n\ndef run(cfg):\n    instantiate(cfg.net, depth=3)\n",
+        ),
+        ("a.yaml", "_target_: my_app.build\ndepth: 2\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "a.yaml", "|depth", "size").await;
+    let expected = [
+        "a.yaml:2: size: 2",
+        "my_app.py:3: def build(size): ...",
+        "my_app.py:6: instantiate(cfg.net, size=3) (?)",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
 const STORED: &str = "\
 from dataclasses import dataclass, field
 
@@ -340,6 +379,30 @@ async fn a_name_of_an_installed_package_stays() {
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn a_super_call_of_an_installed_base_class_stays() {
+    let mut ctx = with_files(&[
+        (
+            "my_app.py",
+            "from lib import LibModel\n\nclass Model(LibModel):\n    @classmethod\n    def load(cls):\n        return super().load()\n",
+        ),
+        ("a.yaml", "_target_: my_app.Model.load\n"),
+    ]);
+    let library = "class LibModel:\n    @classmethod\n    def load(cls): ...\n";
+    write_venv(
+        ctx.workspace.path(),
+        ".venv",
+        &[("lib/__init__.py", library)],
+    );
+    start(&mut ctx, true).await;
+    let found = rename(&mut ctx, "a.yaml", "lo|ad", "read").await;
+    let expected = [
+        "a.yaml:1: _target_: my_app.Model.read",
+        "my_app.py:5: def read(cls):",
+    ];
+    assert_eq!(found.unwrap(), expected);
 }
 
 #[tokio::test]
