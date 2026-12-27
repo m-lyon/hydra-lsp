@@ -191,7 +191,7 @@ fn add_line_entries(
 
     for flag in InstantiateFlag::ALL {
         if let Some(hp) = hydra_obj.instantiate_flag(flag) {
-            add(hp.line, hp.key_start, EntryKind::InstantiateFlag(flag));
+            add(hp.line, hp.key_start, EntryKind::InstantiateFlag);
         }
     }
 
