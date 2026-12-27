@@ -549,6 +549,7 @@ impl<'a> Visitor<'a> for ImportFinder<'_> {
         }
 
         match stmt {
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
             Stmt::ImportFrom(import_from) => {
                 if let Some(alias) = import_from
                     .names
@@ -569,7 +570,7 @@ impl<'a> Visitor<'a> for ImportFinder<'_> {
                     });
                 }
             }
-            _ => {}
+            _ => ast::visitor::walk_stmt(self, stmt),
         }
     }
 }
@@ -1089,6 +1090,11 @@ mod tests {
             "if TYPE_CHECKING:\n    from ._implementation import ExportedClass\n\
              if not TYPE_CHECKING:\n    class ExportedClass: ...\n"
                 .to_string(),
+            "import sys\n\nif TYPE_CHECKING:\n    try:\n        import torch\n    \
+             except ImportError:\n        pass\n    \
+             else:\n        from ._implementation import ExportedClass\n\
+             else:\n    sys.modules[__name__] = make_lazy_module()\n"
+                .to_string(),
         ] {
             let init = format!("from typing import TYPE_CHECKING\n\n{body}");
             let (_temp, root) = lazy_export_fixture(&init, "ExportedClass");
@@ -1118,6 +1124,20 @@ mod tests {
                 None,
                 "{runtime}"
             );
+        }
+    }
+
+    #[test]
+    fn test_type_checking_import_in_a_nested_scope_remains_unresolved() {
+        for scope in ["def helper():", "class Helper:"] {
+            let init = format!(
+                "from typing import TYPE_CHECKING\n\n\
+                 if TYPE_CHECKING:\n    {scope}\n        \
+                 from ._implementation import ExportedClass\n\
+                 else:\n    ExportedClass = object\n"
+            );
+            let (_temp, root) = lazy_export_fixture(&init, "ExportedClass");
+            assert_eq!(resolve_lazy_export(&root, "ExportedClass"), None, "{scope}");
         }
     }
 
