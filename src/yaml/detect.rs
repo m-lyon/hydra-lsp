@@ -49,13 +49,19 @@ fn starts_defaults_list<'a>(line: &str, rest: impl Iterator<Item = &'a str>) -> 
 
 /// The text after the colon of an unindented `defaults:` key on `line`.
 fn defaults_key_value(line: &str) -> Option<&str> {
-    let after_key = ["", "\"", "'"].into_iter().find_map(|quote| {
-        line.strip_prefix(quote)?
-            .strip_prefix(DEFAULTS_KEY)?
-            .strip_prefix(quote)
-    })?;
-    let value = after_key.trim_start().strip_prefix(':')?;
+    let value = value_after_key(line, DEFAULTS_KEY)?;
     (value.is_empty() || value.starts_with(char::is_whitespace)).then_some(value)
+}
+
+/// The text after the colon of the key `key` that starts `line`. The key can have quotes.
+pub(super) fn value_after_key<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    ["", "\"", "'"].into_iter().find_map(|quote| {
+        line.strip_prefix(quote)?
+            .strip_prefix(key)?
+            .strip_prefix(quote)?
+            .trim_start()
+            .strip_prefix(':')
+    })
 }
 
 /// Whether `line` has `_target_` as a key, in block or flow style, before any comment.

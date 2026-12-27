@@ -1741,7 +1741,7 @@ root:
 
     #[test]
     fn test_convert_valid_values() {
-        for mode_str in ConvertMode::variants() {
+        for mode_str in ConvertMode::NAMES {
             let content = format!(
                 "\nmodel:\n  _target_: myproject.Model\n  _convert_: {}\n",
                 mode_str

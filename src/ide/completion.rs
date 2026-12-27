@@ -80,7 +80,7 @@ fn completion_items(context: CompletionContext) -> Option<CompletionResponse> {
                         ..Default::default()
                     })
                     .collect(),
-                InstantiateFlag::Convert => ConvertMode::variants()
+                InstantiateFlag::Convert => ConvertMode::NAMES
                     .iter()
                     .map(|v| CompletionItem {
                         label: v.to_string(),

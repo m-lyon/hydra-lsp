@@ -85,7 +85,7 @@ impl OpenSet {
         let by_path = documents
             .into_iter()
             .filter(|doc| !doc.text(db).is_empty())
-            .filter_map(|doc| Some((path_key(doc.path(db)?.as_str(), cfg!(windows)), doc)))
+            .filter_map(|doc| Some((path_key(doc.path(db)?), doc)))
             .collect();
         Self {
             by_path: Arc::new(by_path),
@@ -103,9 +103,7 @@ impl OpenSet {
 
 impl OpenDocuments for OpenSet {
     fn open_document(&self, path: &SystemPath) -> Option<Document> {
-        self.by_path
-            .get(&path_key(path.as_str(), cfg!(windows)))
-            .copied()
+        self.by_path.get(&path_key(path)).copied()
     }
 }
 
@@ -132,7 +130,7 @@ pub fn add_editor_document(db: &mut dyn salsa::Database, doc: Document) {
     let Some(path) = doc.path(db) else {
         return;
     };
-    let key = path_key(path.as_str(), cfg!(windows));
+    let key = path_key(path);
     let documents = EditorDocuments::get(db);
     let mut by_path = documents.by_path(db).clone();
     by_path.insert(key, doc);
@@ -175,7 +173,7 @@ impl<'a> EditorOpen<'a> {
 
 impl OpenDocuments for EditorOpen<'_> {
     fn open_document(&self, path: &SystemPath) -> Option<Document> {
-        let key = path_key(path.as_str(), cfg!(windows));
+        let key = path_key(path);
         self.read.borrow_mut().push(key.clone());
         editor_document(self.db, EditorPath::new(self.db, key))
     }
@@ -184,6 +182,7 @@ impl OpenDocuments for EditorOpen<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::path::path_text_key;
     use crate::database::HydraDatabase;
     use crate::python::test_support::filesystem_root;
 
@@ -208,7 +207,7 @@ mod tests {
 
     #[test]
     fn path_key_joins_the_windows_forms_of_one_path() {
-        let key = |path: &str| path_key(path, true);
+        let key = |path: &str| path_text_key(path, true);
         assert_eq!(
             key(r"c:\Users\me\conf\db\new.yaml"),
             r"C:\Users\me\conf\db\new.yaml"
@@ -219,6 +218,6 @@ mod tests {
         );
         assert_eq!(key(r"\\server\share\a.yaml"), r"\\server\share\a.yaml");
         // Elsewhere a `\` is a file name character, and the case of a name counts.
-        assert_eq!(path_key(r"/c:/a\b.yaml", false), r"/c:/a\b.yaml");
+        assert_eq!(path_text_key(r"/c:/a\b.yaml", false), r"/c:/a\b.yaml");
     }
 }

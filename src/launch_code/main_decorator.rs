@@ -35,22 +35,31 @@ pub struct HydraMain {
 }
 
 impl HydraMain {
-    /// The search path root of `config_path`. A relative directory starts at the
-    /// directory of the Python file. Where the decorator does not write `config_path`,
-    /// Hydra below `version_base="1.2"` uses the directory of the Python file, and from
-    /// 1.2 no directory.
     pub fn config_root(&self) -> Option<SearchPathRoot> {
-        let directory = self.file.parent()?;
-        match (&self.config_path, self.config_path_given, self.version_base) {
-            (Some(config_path), ..) => Some(search_path_root(config_path, directory)),
-            (None, true, _) | (None, false, VersionBase::Current) => None,
-            (None, false, VersionBase::Compat) => {
-                Some(SearchPathRoot::Directory(directory.to_path_buf()))
-            }
-            (None, false, VersionBase::Unknown) => Some(SearchPathRoot::Unsupported(
-                "the default `config_path` of `@hydra.main`".to_string(),
-            )),
-        }
+        let config_path = self
+            .config_path_given
+            .then_some(self.config_path.as_deref());
+        config_root(&self.file, config_path, self.version_base)
+    }
+}
+
+/// The search path root of the `config_path` of a call in `file`. A relative directory starts
+/// at the directory of the Python file. Where the call does not write `config_path`,
+/// Hydra below `version_base="1.2"` uses the directory of the Python file, and from
+/// 1.2 no directory.
+pub(super) fn config_root(
+    file: &SystemPath,
+    config_path: Option<Option<&str>>,
+    version_base: VersionBase,
+) -> Option<SearchPathRoot> {
+    let directory = file.parent()?;
+    match (config_path, version_base) {
+        (Some(config_path), _) => Some(search_path_root(config_path?, directory)),
+        (None, VersionBase::Current) => None,
+        (None, VersionBase::Compat) => Some(SearchPathRoot::Directory(directory.to_path_buf())),
+        (None, VersionBase::Unknown) => Some(SearchPathRoot::Unsupported(
+            "the default `config_path` of `@hydra.main`".to_string(),
+        )),
     }
 }
 
@@ -73,6 +82,8 @@ pub enum HydraMainError {
         argument: &'static str,
     },
 }
+
+impl std::error::Error for HydraMainError {}
 
 impl fmt::Display for HydraMainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

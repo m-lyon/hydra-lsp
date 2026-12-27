@@ -36,10 +36,6 @@ pub fn document_file_contexts(
     ))
 }
 
-pub(crate) fn document_key(path: &SystemPath) -> String {
-    path_key(path.as_str(), cfg!(windows))
-}
-
 /// The launches that the open documents and the project file give.
 pub struct OpenLaunches<'a> {
     open: &'a OpenSet,
@@ -139,7 +135,7 @@ impl<'a> OpenLaunches<'a> {
                 let composition = compose(db, python, context);
                 if composition.loads(path) {
                     files.extend(composition.read_keys());
-                    files.extend(other.path(db).map(document_key));
+                    files.extend(other.path(db).map(path_key));
                 }
             }
         }

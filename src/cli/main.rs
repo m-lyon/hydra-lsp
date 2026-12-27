@@ -16,7 +16,7 @@ use tracing::{Level, debug, error, info};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
-use hydrust::{WildcardOptions, long_flag};
+use hydrust::{WildcardOptions, is_launch_flag, long_flag};
 
 use crate::args::{CheckSubcommand, Cli, Command, Verbosity, launch, rule_levels};
 use crate::check::{Input, run};
@@ -63,16 +63,7 @@ fn launch_flag_of_check(arguments: &[OsString]) -> Option<(String, bool)> {
         };
         call_before |= argument == "call";
         let name = argument.split_once('=').map_or(argument, |(name, _)| name);
-        if long_flag(name).is_some()
-            || [
-                "--config-path",
-                "--config-name",
-                "--config-dir",
-                "--main",
-                "--compose",
-            ]
-            .contains(&name)
-        {
+        if is_launch_flag(name) {
             return Some((argument.to_string(), call_before));
         }
     }

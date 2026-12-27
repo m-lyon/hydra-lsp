@@ -109,7 +109,7 @@ impl Composition {
 
     /// Whether every unknown part is the value at one path.
     pub fn is_mostly_known(&self) -> bool {
-        self.unknown.iter().all(|unknown| unknown.path().is_some())
+        self.unknown.iter().all(|unknown| !unknown.affects_all())
     }
 
     /// Whether the composed config can be checked: Hydra composes it, and hydrust knows all of it
@@ -192,16 +192,13 @@ impl Composition {
 
     /// Whether the launch reads the file `path`: it loads it, or looked for it.
     pub fn reads(&self, path: &SystemPath) -> bool {
-        let key = path_key(path.as_str(), cfg!(windows));
+        let key = path_key(path);
         self.loads(path) || self.read.binary_search(&key).is_ok()
     }
 
     /// The [`path_key`] of each file that the launch [reads](Self::reads).
     pub(crate) fn read_keys(&self) -> impl Iterator<Item = String> + '_ {
-        let loaded = self
-            .configs
-            .iter()
-            .map(|config| path_key(config.path.as_str(), cfg!(windows)));
+        let loaded = self.configs.iter().map(|config| path_key(&config.path));
         loaded.chain(self.read.iter().cloned())
     }
 
@@ -230,24 +227,6 @@ impl Composition {
     #[cfg(test)]
     pub(crate) fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
         self.root.get_path(path)
-    }
-}
-
-/// The source of each `_target_` key in `node`, outermost first.
-fn target_keys(node: &ComposedNode, found: &mut Vec<Source>) {
-    match &node.kind {
-        ComposedKind::Mapping(mapping) => {
-            found.extend(mapping.entry(TARGET_KEY).map(|target| target.key_source));
-            for entry in &mapping.entries {
-                target_keys(&entry.value, found);
-            }
-        }
-        ComposedKind::Sequence(items) => {
-            for item in items {
-                target_keys(item, found);
-            }
-        }
-        ComposedKind::Scalar(_) | ComposedKind::Other => {}
     }
 }
 
@@ -332,7 +311,9 @@ fn compose_on(
         let Some((node, cause)) = placed_config(*id, &order.configs, parsed, &mut merged) else {
             continue;
         };
-        target_keys(&node, &mut loaded_targets);
+        node.walk(&mut Vec::new(), &mut |_, node| {
+            loaded_targets.extend(node.entry(TARGET_KEY).map(|target| target.key_source));
+        });
         add_python_files(db, &node, &mut python_files);
         merged.merge(node, cause);
     }
@@ -465,7 +446,7 @@ fn apply_overrides<'a>(
             continue;
         }
         let mut unknown = merged.unknown.iter();
-        let can_be_valid = unknown.any(|unknown| unknown.path().is_none())
+        let can_be_valid = unknown.any(|unknown| unknown.affects_all())
             || merged.is_hidden(&path)
             || can_have_group;
         match kind {

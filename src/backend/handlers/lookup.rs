@@ -40,31 +40,26 @@ impl HydraLspBackend {
         + Send
         + 'static,
     ) -> Result<Option<T>> {
-        if !feature(&self.settings.read().features) {
-            return Ok(None);
-        }
-        let Some(doc) = self.document(&params.text_document.uri) else {
-            return Ok(None);
-        };
-        let Some(snapshot) = self.snapshot() else {
-            return Ok(None);
-        };
         let docs = self.documents();
-        let position = params.position;
-        let cursor = Cursor { doc, position };
         let outcome = self
-            .run_cursor_job(snapshot, cursor, request, move |db, python_config, _| {
-                let open = open_set(&docs, db);
-                let launches = DocumentCompositions::find(db, python_config, &open, doc);
-                if launches.is_none() && !document::is_hydra_file(db, doc) {
-                    return Ok(None);
-                }
-                let parsed = document::parsed_yaml(db, doc);
-                let Ok(content) = parsed.result() else {
-                    return Ok(None);
-                };
-                job(db, python_config, content, position, launches.as_ref())
-            })
+            .cursor_job(
+                params,
+                feature,
+                request,
+                move |db, python_config, cursor| {
+                    let Cursor { doc, position } = cursor;
+                    let open = open_set(&docs, db);
+                    let launches = DocumentCompositions::find(db, python_config, &open, doc);
+                    if launches.is_none() && !document::is_hydra_file(db, doc) {
+                        return Ok(None);
+                    }
+                    let parsed = document::parsed_yaml(db, doc);
+                    let Ok(content) = parsed.result() else {
+                        return Ok(None);
+                    };
+                    job(db, python_config, content, position, launches.as_ref())
+                },
+            )
             .await?;
         Ok(self.resolved_answer(outcome, failure_context))
     }
@@ -107,16 +102,6 @@ impl HydraLspBackend {
             doc,
             position: params.position,
         };
-        self.run_cursor_job(snapshot, cursor, request, job).await
-    }
-
-    async fn run_cursor_job<T: Send + 'static>(
-        &self,
-        snapshot: SessionSnapshot,
-        cursor: Cursor,
-        request: &'static str,
-        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Clone + Send + 'static,
-    ) -> Result<Option<T>> {
         let job = move |db: &HydraDatabase, python_config| job(db, python_config, cursor);
         match self
             .run_document_job(&self.latency_pool, snapshot, cursor.doc, job)

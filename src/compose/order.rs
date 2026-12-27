@@ -253,10 +253,9 @@ impl<'a> Builder<'a> {
             if is_hydra_key(group) {
                 continue;
             }
-            let has_wildcard = item.value.as_deref().is_some_and(has_wildcard);
             // A pattern of the project file: the option of this launch is not known, and the
             // group can be one that no root has.
-            if unexpanded_wildcards && is_group_key(group) && has_wildcard {
+            if unexpanded_wildcards && item.has_wildcard_option() {
                 self.unknown(Cause::Override(index), UnknownKind::Pattern);
                 continue;
             }
@@ -267,7 +266,7 @@ impl<'a> Builder<'a> {
             // A `run` directive or the command line states one launch, so its `*` is not a
             // pattern. Hydra looks for a config with that name and finds none. hydrust
             // gives no error and records the option as not known.
-            if has_wildcard {
+            if item.value.as_deref().is_some_and(has_wildcard) {
                 self.unknown(Cause::Override(index), UnknownKind::Wildcard);
                 continue;
             }

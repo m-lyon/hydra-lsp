@@ -5,13 +5,9 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::Range;
 
 use super::search_path::{ConfigFile, FoundConfig, ResolvedSearchPath};
-use crate::config::OpenDocuments;
+use crate::config::{HYDRA_KEY, OpenDocuments, parent_group};
 use crate::launch_code::{Stored, StoredConfig};
 use crate::yaml::{DefaultKind, DefaultsEntry, MISSING, RangedText, normalize_config_path};
-
-/// The group of Hydra's own configs. It comes from `pkg://hydra.conf`, plugins and
-/// `ConfigStore`, which hydrust does not read.
-const HYDRA_GROUP: &str = "hydra";
 
 /// One config that a defaults-list entry selects, and what it resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +39,7 @@ pub enum Resolution {
     Dynamic,
 }
 
-/// Resolve the configs that `entry` selects. `parent_group` is the group of the config
+/// Resolve the configs that `entry` selects. `holder_group` is the group of the config
 /// that holds the defaults list: `db` for `db/mysql.yaml`, empty for a config at the root.
 ///
 /// The result has one item per selected option, so it is empty for `_self_`, for
@@ -52,22 +48,19 @@ pub fn resolve_default(
     db: &dyn ruff_db::Db,
     search_path: &ResolvedSearchPath,
     open: &dyn OpenDocuments,
-    parent_group: &str,
+    holder_group: &str,
     entry: &DefaultsEntry,
 ) -> Vec<ResolvedDefault> {
     let selected: Vec<(String, String, &RangedText, bool)> = match &entry.kind {
         DefaultKind::SelfConfig | DefaultKind::Malformed => Vec::new(),
         DefaultKind::Config(config) => {
-            let config_path = config.config_path(parent_group);
-            let group_path = match config_path.rsplit_once('/') {
-                Some((group, _)) => group.to_string(),
-                None => String::new(),
-            };
+            let config_path = config.config_path(holder_group);
+            let group_path = parent_group(&config_path).to_string();
             let dynamic = is_dynamic(&config.path.text);
             vec![(config_path, group_path, &config.path, dynamic)]
         }
         DefaultKind::Group(group) => {
-            let group_path = group.group_path(parent_group);
+            let group_path = group.group_path(holder_group);
             let dynamic_group = is_dynamic(&group.group.text);
             group
                 .options
@@ -115,7 +108,7 @@ pub(super) fn is_dynamic(text: &str) -> bool {
 }
 
 pub(super) fn in_hydra_group(group_path: &str) -> bool {
-    group_path.split('/').next() == Some(HYDRA_GROUP)
+    group_path.split('/').next() == Some(HYDRA_KEY)
 }
 
 #[cfg(test)]

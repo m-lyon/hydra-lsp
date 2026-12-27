@@ -3,6 +3,7 @@
 
 use tower_lsp::lsp_types::Position;
 
+use super::detect::value_after_key;
 use super::keywords::{InstantiateFlag, TARGET_KEY};
 use super::model::{EntryKind, ParsedContent};
 use super::position::utf16_col_to_byte_offset;
@@ -47,13 +48,7 @@ fn key_colon(text: &str) -> Option<usize> {
 fn target_key_value(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let line = line.strip_prefix("- ").map_or(line, str::trim_start);
-    ["", "\"", "'"].into_iter().find_map(|quote| {
-        line.strip_prefix(quote)?
-            .strip_prefix(TARGET_KEY)?
-            .strip_prefix(quote)?
-            .trim_start()
-            .strip_prefix(':')
-    })
+    value_after_key(line, TARGET_KEY)
 }
 
 impl ParsedContent {

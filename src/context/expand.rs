@@ -164,10 +164,7 @@ pub(super) fn expand_wildcards(
             .collect();
     }
     for launch in &mut launches {
-        launch.unexpanded_wildcards = launch
-            .overrides
-            .iter()
-            .any(|item| is_group_key(&item.key) && item.value.as_deref().is_some_and(has_wildcard));
+        launch.unexpanded_wildcards = launch.overrides.iter().any(Override::has_wildcard_option);
     }
     launches
 }

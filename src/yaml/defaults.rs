@@ -3,7 +3,7 @@
 use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Position, Range};
 
-use super::position::{line_range, utf16_len};
+use super::position::{contains, line_range, utf16_len};
 use super::scalar::{ConfigScalar, Scalar};
 use super::tree::{ConfigNode, NodeKind};
 
@@ -31,7 +31,7 @@ impl DefaultsList {
     pub fn entry_at(&self, position: Position) -> Option<&DefaultsEntry> {
         self.entries
             .iter()
-            .find(|entry| entry.range.start <= position && position <= entry.range.end)
+            .find(|entry| contains(entry.range, position))
     }
 }
 
@@ -98,7 +98,7 @@ impl ConfigDefault {
     /// The path of the config from the root of the search path, with no extension, for an
     /// entry in a config of the group `parent_group`.
     pub fn config_path(&self, parent_group: &str) -> String {
-        resolve_path(parent_group, &self.path.text)
+        resolve_config_path(parent_group, &self.path.text)
     }
 }
 
@@ -106,14 +106,14 @@ impl GroupDefault {
     /// The path of the group from the root of the search path, for an entry in a config of
     /// the group `parent_group`.
     pub fn group_path(&self, parent_group: &str) -> String {
-        resolve_path(parent_group, &self.group.text)
+        resolve_config_path(parent_group, &self.group.text)
     }
 }
 
 /// `path` from the root of the search path: relative to `parent_group` unless it starts with
 /// `/`, and with its `.` and `..` segments resolved. A path that leaves the root keeps its
 /// leading `..` segments.
-fn resolve_path(parent_group: &str, path: &str) -> String {
+pub(crate) fn resolve_config_path(parent_group: &str, path: &str) -> String {
     match path.strip_prefix('/') {
         Some(absolute) => normalize_config_path(absolute),
         None => normalize_config_path(&format!("{parent_group}/{path}")),

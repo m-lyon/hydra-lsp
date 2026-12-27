@@ -14,8 +14,8 @@ mod yaml;
 
 pub use crate::config::{NoOpenDocuments, OpenSet, SearchPathRoot};
 pub use crate::context::{
-    FileContext, FileContexts, Launch, ProjectFile, WildcardOptions, is_override_argument,
-    load_project_file, long_flag,
+    FileContext, FileContexts, Launch, ProjectFile, WildcardOptions, is_launch_flag,
+    is_override_argument, load_project_file, long_flag,
 };
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
 pub use database::HydraDatabase;

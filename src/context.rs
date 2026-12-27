@@ -12,13 +12,13 @@ use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
 use crate::config::{Context, EntryCode, OpenDocuments, Override, VersionBase};
-use crate::launch_code::{Problem, PythonCall, PythonLaunch, is_within, launch_store};
+use crate::launch_code::{Problem, PythonCall, PythonLaunch, is_within};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;
 pub(crate) use inferred::can_find_primary;
 use inferred::python_launches;
-pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
+pub use launch::{Launch, LaunchError, is_launch_flag, is_override_argument, long_flag};
 pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
 pub use project::{ProjectFile, load_project_file};
 pub use reach::{Reach, reach};
@@ -305,7 +305,7 @@ fn directive_contexts(
         // a directive does not give.
         context.base_directory = python.workspace_root(db).clone();
         match reach(db, python, open, context, path) {
-            Reach::Uncertain if launch_store(db, python, &context.entry).can_change() => {
+            Reach::Uncertain if context.can_change(db, python) => {
                 return Ok(None);
             }
             Reach::Reached | Reach::Uncertain => {}

@@ -244,17 +244,7 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
         match statement {
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    let name = alias.name.as_str();
-                    let top_level = name.split('.').next().unwrap_or(name);
-                    let bound = alias
-                        .asname
-                        .as_ref()
-                        .map_or(top_level, |name| name.as_str());
-                    let imported = if alias.asname.is_some() {
-                        name
-                    } else {
-                        top_level
-                    };
+                    let (bound, imported) = module_binding(alias);
                     self.bind(bound, Binding::Import);
                     self.imports.push((bound, Imported::Module(imported)));
                 }
@@ -318,5 +308,18 @@ impl<'a> Visitor<'a> for PythonNames<'a> {
             self.bind(name.as_str(), Binding::Other);
         }
         visitor::walk_pattern(self, pattern);
+    }
+}
+
+/// The name that an alias of an `import` statement binds, and the module that it names.
+/// `import a.b` binds `a`, to the top-level module.
+pub(super) fn module_binding(alias: &ast::Alias) -> (&str, &str) {
+    let name = alias.name.as_str();
+    match &alias.asname {
+        Some(bound) => (bound.as_str(), name),
+        None => {
+            let top_level = name.split('.').next().unwrap_or(name);
+            (top_level, top_level)
+        }
     }
 }

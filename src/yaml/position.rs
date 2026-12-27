@@ -5,6 +5,11 @@ use saphyr::MarkedYamlOwned;
 use saphyr_parser::Marker;
 use tower_lsp::lsp_types::{Position, Range};
 
+/// Whether `position` is in `range` or at one of its ends.
+pub(crate) fn contains(range: Range, position: Position) -> bool {
+    range.start <= position && position <= range.end
+}
+
 /// The columns `start` to `end` of the line `line`.
 pub(crate) fn line_range(line: u32, start: u32, end: u32) -> Range {
     Range::new(Position::new(line, start), Position::new(line, end))

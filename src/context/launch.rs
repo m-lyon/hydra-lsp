@@ -59,6 +59,8 @@ pub enum LaunchError {
     Entry(EntryError),
 }
 
+impl std::error::Error for LaunchError {}
+
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -102,6 +104,13 @@ pub fn long_flag(argument: &str) -> Option<&'static str> {
         .iter()
         .find(|(short, long, _)| *short == argument && short != long)
         .map(|(_, long, _)| *long)
+}
+
+/// Whether `argument` is the short or the long form of a flag of a launch.
+pub fn is_launch_flag(argument: &str) -> bool {
+    FLAGS
+        .iter()
+        .any(|(short, long, _)| [*short, *long].contains(&argument))
 }
 
 /// `text` split into arguments at whitespace. Single and double quotes keep whitespace in

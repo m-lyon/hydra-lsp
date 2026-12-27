@@ -38,7 +38,7 @@ pub(super) fn validate_hydra_keywords(
 
 fn expected_hydra_keyword_value(keyword: &str) -> String {
     match keyword {
-        CONVERT_KEY => format!("one of: {}", ConvertMode::variants().join(", ")),
+        CONVERT_KEY => format!("one of: {}", ConvertMode::NAMES.join(", ")),
         ARGS_KEY => "a list".to_string(),
         // _partial_ and _recursive_
         _ => "a boolean (true or false)".to_string(),

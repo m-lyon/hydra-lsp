@@ -15,8 +15,8 @@ use crate::ide::launches::shown_path;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
-    ConfigScalar, ParsedContent, Scalar, is_key_character, line_range, utf16_col_to_byte_offset,
-    utf16_len,
+    ConfigScalar, ParsedContent, Scalar, contains, is_key_character, line_range,
+    utf16_col_to_byte_offset, utf16_len,
 };
 
 /// A hover shows this many lines of a value.
@@ -43,7 +43,7 @@ fn key_at(content: &ParsedContent, position: Position) -> Option<KeyAtCursor<'_>
         let index = path
             .keys
             .iter()
-            .position(|(_, range)| range.start <= position && position <= range.end)?;
+            .position(|(_, range)| contains(*range, position))?;
         let (_, range) = path.keys[index];
         Some(KeyAtCursor {
             value: &found.path,
@@ -230,10 +230,7 @@ fn inline(value: &ComposedNode) -> String {
 
 fn scalar_text(scalar: &Scalar) -> String {
     let text = scalar.text.as_str();
-    let plain = Scalar {
-        text: text.to_string(),
-        style: saphyr::ScalarStyle::Plain,
-    };
+    let plain = Scalar::plain(text);
     match scalar.config_value() {
         ConfigScalar::Null => "null".to_string(),
         ConfigScalar::Str(_) if text.contains('\n') => format!("{text:?}"),

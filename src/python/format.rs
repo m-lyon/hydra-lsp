@@ -62,22 +62,14 @@ fn format_parameters(params: &[ParameterInfo]) -> Vec<String> {
 
 /// Format a function signature for display (e.g., in hover)
 pub(crate) fn format_function(sig: &FunctionSignature) -> String {
-    let mut result = String::new();
-    result.push_str("```python\n");
-    result.push_str(&format_callable(sig, None, None));
-    result.push_str("\n```");
-
-    result
+    python_block(&format_callable(sig, None, None))
 }
 
 /// Format a class for display (e.g., in hover)
 /// Shows class definition with base classes, class docstring,
 /// then __init__ method definition with its docstring
 pub(crate) fn format_class(class: &ClassInfo) -> String {
-    let mut result = String::new();
-    result.push_str("```python\n");
-
-    result.push_str(&format_definition(
+    let mut code = format_definition(
         "class",
         &class.name,
         &class.base_classes,
@@ -85,18 +77,16 @@ pub(crate) fn format_class(class: &ClassInfo) -> String {
         None,
         class.docstring.as_ref(),
         None,
-    ));
+    );
 
     // Add the constructor (`__init__`, or `__new__` when that is all the
     // class declares) if present
     if let Some(init_sig) = &class.init_signature {
-        result.push_str("\n\n");
-        result.push_str(&format_callable(init_sig, None, Some(4)));
+        code.push_str("\n\n");
+        code.push_str(&format_callable(init_sig, None, Some(4)));
     }
 
-    result.push_str("\n```");
-
-    result
+    python_block(&code)
 }
 
 /// Format a method for display (e.g., in hover)
@@ -110,12 +100,11 @@ pub(crate) fn format_method(method: &MethodInfo) -> String {
         None
     };
 
-    let mut result = String::new();
-    result.push_str("```python\n");
-    result.push_str(&format_callable(&method.signature, decorator, None));
-    result.push_str("\n```");
+    python_block(&format_callable(&method.signature, decorator, None))
+}
 
-    result
+fn python_block(code: &str) -> String {
+    format!("```python\n{code}\n```")
 }
 
 /// Render a callable's `def`, or one `@overload`-decorated `def` per entry

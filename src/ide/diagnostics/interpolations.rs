@@ -4,12 +4,9 @@
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
-use super::diagnostic::rule_diagnostic;
 use super::launch_diagnostic::{LaunchDiagnostic, Place};
 use crate::compose::{Composition, NamedKey, UnknownKind};
-use crate::config::{
-    ComposedKind, ComposedNode, ConfigDocument, HYDRA_KEY, Override, Source, resolver_type,
-};
+use crate::config::{ComposedKind, ConfigDocument, HYDRA_KEY, Override, Source, resolver_type};
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{InterpolationKind, InterpolationPath, interpolations};
@@ -24,14 +21,18 @@ pub(super) fn interpolation_diagnostics(
         return Vec::new();
     }
     let mut found = Vec::new();
-    check_node(
-        db,
-        composition,
-        overrides,
-        &composition.root,
-        &mut Vec::new(),
-        &mut found,
-    );
+    composition.root.walk(&mut Vec::new(), &mut |path, node| {
+        if let ComposedKind::Scalar(scalar) = &node.kind {
+            let value = CheckedValue {
+                composition,
+                path,
+                text: &scalar.text,
+            };
+            for problem in value.problems() {
+                found.push(located(db, composition, overrides, node.source, problem));
+            }
+        }
+    });
     found
 }
 
@@ -64,59 +65,29 @@ pub(super) fn unsupported_resolvers(
         .collect()
 }
 
-fn check_node(
+/// `problem`, one of [`CheckedValue::problems`], at the place in `source` that causes it.
+fn located(
     db: &dyn ty_python_semantic::Db,
     composition: &Composition,
     overrides: &[Override],
-    node: &ComposedNode,
-    path: &mut Vec<String>,
-    found: &mut Vec<LaunchDiagnostic>,
-) {
-    let mut check_child = |key: String, child| {
-        path.push(key);
-        check_node(db, composition, overrides, child, path, found);
-        path.pop();
+    source: Source,
+    (index, rule, mut message): (usize, DiagnosticRule, String),
+) -> LaunchDiagnostic {
+    if let Source::Override(index) = source
+        && let Some(item) = overrides.get(index)
+    {
+        message = format!("{message} (in the override '{item}')");
+    }
+    let place = match composition.location(source) {
+        Some((file, _)) => Place::File {
+            path: file.to_path_buf(),
+            range: written_range(db, composition, source, index),
+        },
+        None => Place::Launch,
     };
-    let scalar = match &node.kind {
-        ComposedKind::Mapping(mapping) => {
-            for entry in &mapping.entries {
-                check_child(entry.key.clone(), &entry.value);
-            }
-            return;
-        }
-        ComposedKind::Sequence(items) => {
-            for (index, item) in items.iter().enumerate() {
-                check_child(index.to_string(), item);
-            }
-            return;
-        }
-        ComposedKind::Scalar(scalar) => scalar,
-        ComposedKind::Other => return,
-    };
-    let value = CheckedValue {
-        composition,
-        path,
-        text: &scalar.text,
-    };
-    for (index, rule, mut message) in value.problems() {
-        if let Source::Override(index) = node.source
-            && let Some(item) = overrides.get(index)
-        {
-            message = format!("{message} (in the override '{item}')");
-        }
-        let range = written_range(db, composition, node.source, index);
-        let place = match composition.location(node.source) {
-            Some((file, _)) => Place::File {
-                path: file.to_path_buf(),
-                range,
-            },
-            None => Place::Launch,
-        };
-        found.push(LaunchDiagnostic {
-            place,
-            diagnostic: rule_diagnostic(range, rule, message),
-            argument: rule == DiagnosticRule::UnresolvedInterpolation,
-        });
+    LaunchDiagnostic {
+        argument: rule == DiagnosticRule::UnresolvedInterpolation,
+        ..LaunchDiagnostic::new(place, rule, message)
     }
 }
 
@@ -135,7 +106,7 @@ impl CheckedValue<'_> {
         // With text around it, the value is a string.
         let is_whole = interpolations
             .first()
-            .is_some_and(|first| first.span == (0..self.text.len()));
+            .is_some_and(|first| first.is_all_of(self.text));
         // The end of the last call of a resolver. The calls in its arguments get no hint.
         let mut resolver_end = 0;
         let mut problems = Vec::new();

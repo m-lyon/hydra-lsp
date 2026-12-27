@@ -66,11 +66,7 @@ impl PythonModule<'_> {
                 }
             }
             Expr::Dict(dict) => {
-                let mut mapping = ComposedMapping {
-                    entries: Vec::new(),
-                    sources: vec![source],
-                    class: None,
-                };
+                let mut mapping = ComposedMapping::new(source);
                 for item in &dict.items {
                     let Some((key, key_source)) = item.key.as_ref().and_then(|key| {
                         let node = nested(key);

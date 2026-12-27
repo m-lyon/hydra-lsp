@@ -15,9 +15,8 @@ use super::launch::root_directory;
 use super::{ContextOrigin, FileContext, FileContexts, FileStatus, WildcardOptions};
 use crate::config::{
     CONFIG_EXTENSION, ConfigSearchPath, Context, EntryPoint, OpenDocuments, Override,
-    SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, is_group_key,
-    matches_absolute, matches_path, matching_ancestors, normalize, relative_from, search_path_root,
-    strip_extension,
+    SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, matches_absolute,
+    matches_path, matching_ancestors, normalize, relative_from, search_path_root, strip_extension,
 };
 use crate::launch_code::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
@@ -529,9 +528,7 @@ impl BlockLaunch<'_> {
     }
 
     fn context(&self, primary: Option<String>, overrides: Vec<Override>) -> Context {
-        let unexpanded_wildcards = overrides
-            .iter()
-            .any(|item| is_group_key(&item.key) && item.value.as_deref().is_some_and(has_wildcard));
+        let unexpanded_wildcards = overrides.iter().any(Override::has_wildcard_option);
         Context {
             primary_config: primary,
             search_path: self.search_path.clone(),

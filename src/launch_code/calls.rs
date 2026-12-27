@@ -13,7 +13,7 @@ use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
+use super::main_decorator::{config_root, is_hydra_main, read_decorator};
 use super::python_files::{mentions, python_files};
 use super::python_names::{OVERRIDES, PythonNames, argument, has_unpacking};
 use super::scope::{Scope, function_name, is_within};
@@ -243,26 +243,20 @@ impl<'a> LaunchFinder<'a> {
             return None;
         }
         let config_path = match argument(call, "config_path", 0) {
-            Some(value) => self.names.literal(value)?.text(),
+            Some(value) => Some(self.names.literal(value)?.text()),
             None => None,
         };
         // Hydra rejects an absolute path here.
-        if config_path.is_some_and(|path| SystemPath::new(path).is_absolute()) {
+        if config_path
+            .flatten()
+            .is_some_and(|path| SystemPath::new(path).is_absolute())
+        {
             return None;
         }
         let version_base = self.names.version_base(call, 3);
-        // `initialize` reads `config_path` as `@hydra.main` does.
-        let as_main = HydraMain {
-            file: self.path.to_path_buf(),
-            config_path: config_path.map(str::to_string),
-            config_path_given: argument(call, "config_path", 0).is_some(),
-            config_name: None,
-            version_base,
-            function: String::new(),
-            unread: Vec::new(),
-        };
         Some(Initialized {
-            root: as_main.config_root(),
+            // `initialize` reads `config_path` as `@hydra.main` does.
+            root: config_root(self.path, config_path, version_base),
             version_base,
         })
     }

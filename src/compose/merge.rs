@@ -114,7 +114,7 @@ impl<'a> Merged<'a> {
     /// What the dataclasses of the launch do not accept, where the config is known.
     pub(super) fn take_errors(&mut self) -> Vec<ComposeError> {
         let rejected = std::mem::take(&mut self.rejected);
-        if self.unknown.iter().any(|unknown| unknown.path().is_none()) {
+        if self.unknown.iter().any(Unknown::affects_all) {
             return Vec::new();
         }
         rejected
@@ -387,10 +387,7 @@ impl<'a> Merged<'a> {
         let Some(hint) = value.hint.clone() else {
             return;
         };
-        let is_container = matches!(
-            node.kind,
-            ComposedKind::Mapping(_) | ComposedKind::Sequence(_)
-        );
+        let is_container = node.is_container();
         match hint.class().cloned() {
             Some(class) if node.mapping().is_some() => {
                 // The dataclass adds its keys, and no value.
@@ -659,10 +656,7 @@ impl<'a> Merged<'a> {
             matches!(&parent, Lookup::Found(parent) if self.existing(parent, last).is_some());
         let source = Source::Override(index);
         let value = parse_value(item.value.as_deref().unwrap_or_default(), source);
-        let is_container = matches!(
-            value.kind,
-            ComposedKind::Mapping(_) | ComposedKind::Sequence(_)
-        );
+        let is_container = value.is_container();
         let rejected = match item.kind {
             OverrideKind::Change if select(&self.root, &path).is_none() => {
                 Some(ComposeErrorKind::KeyNotFound { key })

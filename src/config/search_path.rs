@@ -4,7 +4,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::glob::normalize;
 use super::overrides::{Override, OverrideKind};
-use super::tree::Source;
+use super::tree::{HYDRA_KEY, Source};
 use super::value::parse_value;
 use crate::yaml::ConfigNode;
 
@@ -38,7 +38,7 @@ impl SearchPathRoot {
 /// The roots of the `hydra.searchpath` key of the config `tree`, in order.
 pub fn hydra_searchpath(tree: &ConfigNode) -> Vec<SearchPathRoot> {
     let Some(items) = tree
-        .get_path(&["hydra", "searchpath"])
+        .get_path(&[HYDRA_KEY, "searchpath"])
         .and_then(ConfigNode::items)
     else {
         return Vec::new();

@@ -53,34 +53,40 @@ pub enum ConvertMode {
     Object,
 }
 
-impl fmt::Display for ConvertMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ConvertMode {
+    const ALL: [Self; 4] = [Self::None, Self::Partial, Self::All, Self::Object];
+    /// The names of the modes, as they are written.
+    pub const NAMES: [&'static str; 4] = [
+        Self::None.name(),
+        Self::Partial.name(),
+        Self::All.name(),
+        Self::Object.name(),
+    ];
+
+    const fn name(self) -> &'static str {
         match self {
-            ConvertMode::None => write!(f, "none"),
-            ConvertMode::Partial => write!(f, "partial"),
-            ConvertMode::All => write!(f, "all"),
-            ConvertMode::Object => write!(f, "object"),
+            ConvertMode::None => "none",
+            ConvertMode::Partial => "partial",
+            ConvertMode::All => "all",
+            ConvertMode::Object => "object",
         }
     }
 }
 
-impl ConvertMode {
-    pub fn variants() -> &'static [&'static str] {
-        &["none", "partial", "all", "object"]
+impl fmt::Display for ConvertMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
 impl std::str::FromStr for ConvertMode {
     type Err = ();
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "none" => Ok(ConvertMode::None),
-            "partial" => Ok(ConvertMode::Partial),
-            "all" => Ok(ConvertMode::All),
-            "object" => Ok(ConvertMode::Object),
-            _ => Err(()),
-        }
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.name() == text)
+            .ok_or(())
     }
 }
 

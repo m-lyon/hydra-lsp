@@ -197,7 +197,7 @@ pub(crate) struct CheckOptions {
         long = "default-convert",
         value_name = "MODE",
         default_value = "none",
-        value_parser = clap::builder::PossibleValuesParser::new(ConvertMode::variants()),
+        value_parser = clap::builder::PossibleValuesParser::new(ConvertMode::NAMES),
     )]
     pub(crate) convert: String,
 

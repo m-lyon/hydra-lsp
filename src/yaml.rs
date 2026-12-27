@@ -19,11 +19,11 @@ mod tree;
 
 pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletionContext, completion_context_from_text};
-pub(crate) use defaults::defaults_list;
 pub use defaults::{
     DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, RangedText,
     normalize_config_path,
 };
+pub(crate) use defaults::{defaults_list, resolve_config_path};
 pub use detect::{is_hydra_text, is_yaml_path};
 pub use interpolation::{InterpolationKind, InterpolationPath, interpolations};
 pub(crate) use interpolation::{is_interpolation, is_key_character, whole_interpolation};
@@ -41,7 +41,9 @@ pub use model::{
 pub(crate) use model::{InlineArgsText, MissingValue};
 pub use package::PackageHeader;
 pub use parse::parse;
-pub(crate) use position::{line_range, target_segments, utf16_col_to_byte_offset, utf16_len};
+pub(crate) use position::{
+    contains, line_range, target_segments, utf16_col_to_byte_offset, utf16_len,
+};
 pub use scalar::{ConfigScalar, MISSING, Scalar};
 pub use tree::{ConfigEntry, ConfigNode, NodeKind};
 

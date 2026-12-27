@@ -16,7 +16,7 @@ use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigEntry, ConfigNode, ConfigScalar, DEFAULTS_KEY,
     HYDRA_KEYWORDS, HydraObject, HydraParameter, InterpolationKind, KeywordValue, ParsedContent,
-    Scalar, TARGET_KEY, YamlValue, target_segments, utf16_len,
+    Scalar, TARGET_KEY, YamlValue, line_range, target_segments, utf16_len,
 };
 
 /// Represents a semantic token in the document (internal representation)
@@ -386,43 +386,30 @@ fn tokenize_parameters(hydra_object: &HydraObject, tokens: &mut Vec<HydraSemanti
         // Token(s) for parameter value
         if let YamlValue::Sequence(elements) = &param.value {
             for elem in elements {
-                let length = elem.end.saturating_sub(elem.start);
-                if length == 0 {
-                    continue;
-                }
-                let token_type = match &elem.value {
-                    YamlValue::Integer(_) | YamlValue::Float(_) => SemanticTokenType::Number,
-                    YamlValue::String(_) => SemanticTokenType::String,
-                    YamlValue::Bool(_) | YamlValue::Null => SemanticTokenType::Property,
-                    YamlValue::Mapping | YamlValue::Sequence(_) => continue,
-                };
-                tokens.push(HydraSemanticToken {
-                    line: elem.line,
-                    start_char: elem.start,
-                    length,
-                    token_type,
-                });
+                let range = line_range(elem.line, elem.start, elem.end);
+                tokens.extend(value_token(range, &elem.value));
             }
-        } else if !matches!(param.value, YamlValue::Mapping) {
-            let range = param.value_range;
-            let length = range.end.character.saturating_sub(range.start.character);
-            if range.start.line != range.end.line || length == 0 {
-                continue;
-            }
-            let token_type = match &param.value {
-                YamlValue::Integer(_) | YamlValue::Float(_) => SemanticTokenType::Number,
-                YamlValue::String(_) => SemanticTokenType::String,
-                YamlValue::Bool(_) => SemanticTokenType::Property,
-                _ => SemanticTokenType::Property,
-            };
-            tokens.push(HydraSemanticToken {
-                line: range.start.line,
-                start_char: range.start.character,
-                length,
-                token_type,
-            });
+        } else {
+            tokens.extend(value_token(param.value_range, &param.value));
         }
     }
+}
+
+/// The token of a scalar at `range`. `None` for a collection, or for no text on one line.
+fn value_token(range: Range, value: &YamlValue) -> Option<HydraSemanticToken> {
+    let token_type = match value {
+        YamlValue::Integer(_) | YamlValue::Float(_) => SemanticTokenType::Number,
+        YamlValue::String(_) => SemanticTokenType::String,
+        YamlValue::Bool(_) | YamlValue::Null => SemanticTokenType::Property,
+        YamlValue::Mapping | YamlValue::Sequence(_) => return None,
+    };
+    let length = range.end.character.saturating_sub(range.start.character);
+    (range.start.line == range.end.line && length > 0).then_some(HydraSemanticToken {
+        line: range.start.line,
+        start_char: range.start.character,
+        length,
+        token_type,
+    })
 }
 
 /// Tokenize all hydra keyword keys and their values, including `_target_`
