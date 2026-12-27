@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- A `_target_` now resolves when its module imports it in `if TYPE_CHECKING:` and defines it in the `else` branch, or replaces itself through `sys.modules[__name__]`.
+
 ## [0.9.0]
 
 - A config can now be checked in the context it runs in.
