@@ -5,7 +5,7 @@ use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use std::collections::{HashMap, HashSet};
 use tower_lsp::lsp_types::Range;
 
-use super::comments::{HeaderDirectives, header_directives, inline_suppressions};
+use super::comments::{header_directives, inline_suppressions};
 use super::defaults::{DEFAULTS_KEY, defaults_list};
 use super::interpolation::config_interpolations;
 use super::keywords::{
@@ -19,7 +19,8 @@ use super::model::{
 };
 use super::package::package_header;
 use super::position::{
-    cp_to_utf16_col, entry_span, marker_to_line0, node_lsp_range, node_range, utf16_len,
+    cp_to_utf16_col, entry_span, marker_to_line0, node_lsp_range, node_range,
+    utf16_col_to_byte_offset, utf16_len,
 };
 use super::scalar::Scalar;
 use super::tree::ConfigNode;
@@ -64,8 +65,7 @@ fn node_to_yaml_value(node: &MarkedYamlOwned, lines: &[&str], enclosing_line: u3
     }
 }
 
-/// Parse YAML content and extract all `_target_` references with their parameters
-/// Returns a vector of `TargetInfo` and a line-to-index lookup map
+/// Parse YAML content and extract all `_target_` references with their parameters.
 pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
     let (docs, scalars) = load_documents(content)?;
     if content.trim().is_empty() {
@@ -78,12 +78,16 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
         ));
     }
 
+    let header = header_directives(content);
+    let parsed = ParsedContent {
+        file_suppressions: header.suppressions,
+        instantiate_directives: header.instantiate,
+        context_directives: header.context,
+        package: package_header(content),
+        ..ParsedContent::default()
+    };
     let Some(document) = docs.first() else {
-        return Ok(ParsedContent {
-            package: package_header(content),
-            context_directives: header_directives(content).context,
-            ..ParsedContent::default()
-        });
+        return Ok(parsed);
     };
 
     let lines: Vec<&str> = content.lines().collect();
@@ -97,12 +101,7 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
         &mut hydra_objects,
     );
 
-    let HeaderDirectives {
-        suppressions: file_suppressions,
-        instantiate: instantiate_directives,
-        context: context_directives,
-    } = header_directives(content);
-    let file_options = instantiate_directives.options();
+    let file_options = parsed.instantiate_directives.options();
     for hydra_object in &mut hydra_objects {
         hydra_object.instantiate_options = hydra_object.instantiate_options.or(file_options);
     }
@@ -127,13 +126,10 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
     Ok(ParsedContent {
         hydra_objects,
         line_entries,
-        file_suppressions,
-        instantiate_directives,
-        context_directives,
         tree: Some(tree),
         defaults,
-        package: package_header(content),
         interpolations,
+        ..parsed
     })
 }
 
@@ -274,8 +270,7 @@ fn add_line_entries(
 /// An anchor or a tag may sit between the colon and the bracket
 /// (`_args_: &defaults [1, 2]`); neither is part of the sequence, so both
 /// are stepped over.
-fn value_bracket_byte(line_text: &str) -> Option<usize> {
-    let key = line_text.find(ARGS_KEY)?;
+fn value_bracket_byte(line_text: &str, key: usize) -> Option<usize> {
     let colon = key + line_text[key..].find(':')?;
     let mut value = line_text[colon + 1..]
         .find(|c: char| !c.is_whitespace())
@@ -332,7 +327,8 @@ fn extract_args_keyword(
         .collect();
 
     let line_text = lines.get(line as usize).copied().unwrap_or("");
-    let inline_info = value_bracket_byte(line_text).map(|bracket_byte| InlineArgsText {
+    let key = utf16_col_to_byte_offset(line_text, span.key_start as usize);
+    let inline_info = value_bracket_byte(line_text, key).map(|bracket_byte| InlineArgsText {
         bracket_col: utf16_len(&line_text[..bracket_byte]),
         text_after_bracket: line_text[bracket_byte + 1..].to_string(),
     });
@@ -2516,5 +2512,20 @@ a:
     fn test_parse_comment_only_file() {
         let parsed = parse("# @hydra\n").expect("a comment-only file parses");
         assert!(parsed.hydra_objects.is_empty());
+    }
+
+    #[test]
+    fn a_file_with_only_comments_keeps_its_directives() {
+        let parsed = parse(
+            "# hydrust: ignore[missing-value]\n# hydrust: convert[all]\n# hydrust: run[--main app:main]\n",
+        )
+        .unwrap();
+        assert!(
+            parsed
+                .file_suppressions
+                .contains(&DiagnosticRule::MissingValue)
+        );
+        assert!(parsed.instantiate_directives.convert.is_some());
+        assert_eq!(parsed.context_directives.runs.len(), 1);
     }
 }

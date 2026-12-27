@@ -37,6 +37,8 @@
 - Each rule's severity is now configurable: the `rules` setting maps a rule code to `error`, `warning`, `information`, `hint` or `off`, and takes precedence over `disabledRules` for the codes it names.
 - `hydrust check` takes `--error`, `--warn`, `--info`, `--hint` and `--ignore` to set a rule's level.
 - The "will be passed via **kwargs" hint now has the rule code `kwargs-argument`.
+- Fix: a `_target_` with an interpolation, such as `_target_: ${x}`, no longer gives an "Invalid _target_ format" error.
+- Fix: signature help now finds the right argument in an inline `_args_` list with a quote in it, such as `[don't, 1]` or `['C:\', 1]`, and in the second of two such lists on one line.
 - Fix: semantic tokens for a `_target_` now take the symbol kind from the Python definition the target resolves to, instead of guessing it from the spelling.
 - Added the `method` semantic token type to the legend.
 - A `_target_` that names a class defined inside another class, such as `pkg.Outer.Inner`, now resolves.
