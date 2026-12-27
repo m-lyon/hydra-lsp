@@ -1136,7 +1136,7 @@ async fn a_module_that_its_package_imports_stays() {
     let message = "is a module, and hydrust does not rename modules";
     check_error(&mut ctx, "a.yaml", "mod|els", "nets", message).await;
     check_error(&mut ctx, "b.yaml", "lay|ers", "nets", message).await;
-    let message = "hydrust cannot find `models` in the module `my_app`";
+    let message = "hydrust cannot find `models` in the module";
     check_error(&mut ctx, "c.yaml", "mod|els", "nets", message).await;
     check(
         &mut ctx,
