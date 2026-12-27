@@ -342,7 +342,6 @@ impl ScopeReader<'_, '_> {
                     let range = found.interpolation.span;
                     if let Some(text) = text_at(self.mentions.db, document, range) {
                         let written = self.written(path, &RangedText { text, range });
-                        self.choices(&written, 0..written.text.len());
                         self.resolver_key(&value, &written.text, 0, &|span| written.site(span));
                     }
                 }
@@ -469,8 +468,8 @@ impl ScopeReader<'_, '_> {
         }
     }
 
-    /// The key that `call`, the call of a resolver in the value at `value`, reads. The call is at
-    /// the byte `start` of the text of `site`.
+    /// The key or the group that `call`, the call of a resolver in the value at `value`, reads.
+    /// The call is at the byte `start` of the text of `site`.
     fn resolver_key(
         &mut self,
         value: &[String],
@@ -478,6 +477,7 @@ impl ScopeReader<'_, '_> {
         start: usize,
         site: &dyn Fn(Span<usize>) -> Site,
     ) {
+        self.choices(call, start, site);
         if let Some(names) = key_argument(call) {
             self.interpolation(value, &names, &|_, part| {
                 site(start + part.start..start + part.end)
@@ -485,17 +485,18 @@ impl ScopeReader<'_, '_> {
         }
     }
 
-    /// The group in `${hydra:runtime.choices.group}`, the text at `span` of `written`.
-    fn choices(&mut self, written: &Written, span: Span<usize>) {
-        let text = &written.text[span];
-        let named = text
+    /// The group in `${hydra:runtime.choices.group}`, the `call` at the byte `start` of the text
+    /// of `site`.
+    fn choices(&mut self, call: &str, start: usize, site: &dyn Fn(Span<usize>) -> Site) {
+        let named = call
             .strip_prefix("${")
             .and_then(|text| text.trim_start().strip_prefix("hydra:"))
             .and_then(|text| text.trim_start().strip_prefix("runtime.choices."))
             .and_then(|text| text.split('}').next());
         if let Some(named) = named {
-            let span = span_in(&written.text, named.trim_end());
-            self.choice_key(&written.text, span, &|span| written.site(span));
+            self.choice_key(call, span_in(call, named.trim_end()), &|span| {
+                site(start + span.start..start + span.end)
+            });
         }
     }
 
@@ -946,7 +947,8 @@ impl ScopeReader<'_, '_> {
         }
     }
 
-    /// The interpolations from the root in a file that the launch does not load.
+    /// The interpolations from the root, and the groups in `${hydra:runtime.choices.group}`, in a
+    /// file that the launch does not load.
     fn fragment(&mut self, path: &SystemPath, document: ConfigDocument) {
         let parsed = document.parsed(self.mentions.db);
         let Ok(content) = parsed.result() else {
@@ -959,12 +961,14 @@ impl ScopeReader<'_, '_> {
                     self.interpolation(&[], names, &|_, range| Site::text(path, *range));
                 }
                 InterpolationKind::Resolver { .. } => {
-                    let text = text_at(self.mentions.db, document, range);
-                    if let Some(text) = text
-                        && let Some(names) = key_argument(&text)
+                    let Some(text) = text_at(self.mentions.db, document, range) else {
+                        continue;
+                    };
+                    let written = self.written(path, &RangedText { text, range });
+                    self.choices(&written.text, 0, &|span| written.site(span));
+                    if let Some(names) = key_argument(&written.text)
                         && names.dots == 0
                     {
-                        let written = self.written(path, &RangedText { text, range });
                         self.interpolation(&[], &names, &|_, span| written.site(span.clone()));
                     }
                 }

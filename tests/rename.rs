@@ -240,6 +240,33 @@ async fn a_group_changes_with_its_directory_and_its_key() {
 }
 
 #[tokio::test]
+async fn a_group_changes_in_the_runtime_choices_of_hydra_configs_and_overrides() {
+    let project = format!(
+        "{PROJECT}overrides = [\"hydra.run.dir=out/${{hydra:runtime.choices.db}}/${{oc.env:db}}\"]\n"
+    );
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", &project),
+        ("conf/config.yaml", "defaults:\n  - db: mysql\n"),
+        ("conf/db/mysql.yaml", "port: 1\n"),
+        (
+            "conf/hydra/default.yaml",
+            "run:\n  dir: 'out/${hydra:runtime.choices.db}/${oc.env:db}'\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "conf/config.yaml", "|db: mysql", "database").await;
+    let expected = [
+        "conf/config.yaml:2: - database: mysql",
+        "conf/hydra/default.yaml:2: dir: 'out/${hydra:runtime.choices.database}/${oc.env:db}'",
+        "hydrust.toml:5: overrides = [\"hydra.run.dir=out/${hydra:runtime.choices.database}/${oc.env:db}\"]",
+        "conf/db -> conf/database",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
+#[tokio::test]
 async fn an_option_changes_with_its_file() {
     let mut ctx = launched(&[
         (
