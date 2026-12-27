@@ -308,14 +308,29 @@ async fn the_flags_in_a_flow_mapping_have_their_own_values() {
 }
 
 #[tokio::test]
-async fn an_earlier_entry_on_a_continuation_line_does_not_complete() {
-    for line in [
-        "bias: true, activation: |}",
-        "_convert_: all, _partial_: |}",
-        "_target_: lib.Model, width: |}",
+async fn a_flow_mapping_completes_on_each_of_its_lines() {
+    let booleans = &["true", "false", "null"][..];
+    for (mapping, expected) in [
+        ("{_target_: lib.Model,\n  depth: 1, bias: |}", booleans),
+        ("{depth: 1,\n  _target_: lib.Model, bias: |}", booleans),
+        (
+            "{\n  _target_: lib.Model,\n  bias: |\n  depth: 1\n}",
+            booleans,
+        ),
+        ("{_target_: lib.Model,\n  opts: {a: 1,\n    b: |}}", &[][..]),
+        ("{depth: 1,\n  _target_: lib.M|}", &["Model"]),
     ] {
-        let text = format!("m: {{depth: 1,\n  {line}\n");
-        assert_eq!(labels(&text).await, [""; 0], "{line}");
+        let found = labels(&format!("m: {mapping}\n")).await;
+        let found: Vec<_> = found.iter().filter(|it| *it != "models").collect();
+        assert_eq!(found, expected, "{mapping}");
+    }
+    // The entry that is being written has no comma yet.
+    for text in [
+        "m: {depth: 1,\n  _target_: lib.Model, w|}\n",
+        "m: {\n  _target_: lib.Model,\n  |\n  depth: 1\n}\n",
+    ] {
+        let expected = with_keywords(&["width", "activation", "bias"]);
+        assert_eq!(labels(text).await, expected, "{text}");
     }
 }
 
