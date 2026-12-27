@@ -99,6 +99,17 @@ async fn rename(
     Ok(edit.map_or_else(|| vec!["none".to_string()], |edit| changes(ctx, edit)))
 }
 
+/// The messages that the server showed, after at least one.
+async fn shown(ctx: &mut TestContext) -> &[String] {
+    if ctx.shown.is_empty() {
+        let shown = ctx.recv_until(|message| message["method"] == "window/showMessage");
+        let shown = shown.await.pop().unwrap();
+        ctx.shown
+            .push(shown["params"]["message"].as_str().unwrap().to_string());
+    }
+    &ctx.shown
+}
+
 fn changes(ctx: &TestContext, edit: WorkspaceEdit) -> Vec<String> {
     let root = ctx.workspace.path().to_path_buf();
     let relative = |uri: &Url| {
@@ -409,14 +420,122 @@ async fn a_compose_call_keeps_the_old_name_and_a_message_says_so() {
         "conf/db/mysql.yaml:3: url: ${.host}:${db.p}",
     ];
     assert_eq!(found.unwrap(), expected);
-    if ctx.shown.is_empty() {
-        let shown = ctx.recv_until(|message| message["method"] == "window/showMessage");
-        let shown = shown.await.pop().unwrap();
-        ctx.shown
-            .push(shown["params"]["message"].as_str().unwrap().to_string());
-    }
     let message = "hydrust does not change Python code. Change `port` to `p` in the Hydra calls at test_app.py:5.";
-    assert_eq!(ctx.shown, [message]);
+    assert_eq!(shown(&mut ctx).await, [message]);
+}
+
+#[tokio::test]
+async fn an_option_in_the_name_of_another_config_gives_a_message() {
+    let mut ctx = launched(&[
+        (
+            "config.yaml",
+            "defaults:\n  - dataset: imagenet\n  - model: resnet\n  - db: mysql\n  - optional dataset_model: ${dataset}_${model}\n",
+        ),
+        ("dataset/imagenet.yaml", "size: 1\n"),
+        ("model/resnet.yaml", "depth: 1\n"),
+        ("db/mysql.yaml", "port: 1\n"),
+        ("dataset_model/imagenet_resnet.yaml", "lr: 1\n"),
+    ])
+    .await;
+    let config = "conf/config.yaml";
+    let expected = [
+        "conf/config.yaml:4: - db: maria",
+        "conf/db/mysql.yaml -> conf/db/maria.yaml",
+    ];
+    let found = rename(&mut ctx, config, "my|sql", "maria").await;
+    assert_eq!(found.unwrap(), expected);
+    let expected = [
+        "conf/config.yaml:2: - dataset: imagenet1k",
+        "conf/dataset/imagenet.yaml -> conf/dataset/imagenet1k.yaml",
+    ];
+    let found = rename(&mut ctx, config, "image|net", "imagenet1k").await;
+    assert_eq!(found.unwrap(), expected);
+    let message = "The defaults-list entries at conf/config.yaml:5 use `imagenet` in the name of a config. Check the files that they select.";
+    assert_eq!(shown(&mut ctx).await, [message]);
+}
+
+#[tokio::test]
+async fn a_group_changes_with_the_key_that_a_group_package_gives() {
+    let files = [
+        (
+            "config.yaml",
+            "defaults:\n  - db@_group_.main: mysql\n  - db@conn: mysql\n  - _self_\nurl: ${db.main.port} ${conn.port}\n",
+        ),
+        ("db/mysql.yaml", "port: 1\n"),
+    ];
+    let mut ctx = launched(&files).await;
+    let expected: &[&str] = &[
+        "conf/config.yaml:2: - database@_group_.main: mysql",
+        "conf/config.yaml:3: - database@conn: mysql",
+        "conf/config.yaml:5: url: ${database.main.port} ${conn.port}",
+        "conf/db -> conf/database",
+    ];
+    let config = "conf/config.yaml";
+    let renames = [
+        (config, "d|b@_group_", "database", expected),
+        (config, "{d|b.main", "database", expected),
+    ];
+    check(&mut ctx, &renames).await;
+}
+
+#[tokio::test]
+async fn a_group_header_gives_the_key_of_the_group_only_below_1_2() {
+    for (version, url) in [("'1.1'", "database"), ("'1.2'", "db")] {
+        let launcher = LAUNCHER.replace("VERSION", version);
+        let files = [
+            ("launch.py", launcher.as_str()),
+            ("hydrust.toml", PROJECT),
+            (
+                "conf/config.yaml",
+                "defaults:\n  - db: mysql\n  - _self_\nurl: ${db.x.port}\n",
+            ),
+            ("conf/db/mysql.yaml", "# @package _group_.x\nport: 1\n"),
+        ];
+        let mut ctx = workspace(&files, true).await;
+        let found = rename(&mut ctx, "conf/config.yaml", "d|b: mysql", "database").await;
+        let mut expected = vec!["conf/config.yaml:2: - database: mysql".to_string()];
+        if url == "database" {
+            expected.push("conf/config.yaml:4: url: ${database.x.port}".to_string());
+        }
+        expected.push("conf/db -> conf/database".to_string());
+        assert_eq!(found.unwrap(), expected, "{version}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_changes_in_the_resolvers_that_read_it() {
+    let project = format!("{PROJECT}overrides = [\"+o=${{oc.select:db.port,1}}\"]\n");
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", project.as_str()),
+        (
+            "conf/config.yaml",
+            "db:\n  port: 1\n  own: ${oc.select:.port}\na: ${oc.select:db.port,3306}\nb: \"${oc.select:'db.port',${db.port}}\"\nc: ${oc.env:port}\nd: ${oc.dict.keys:db}\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let config = "conf/config.yaml";
+    let port: &[&str] = &[
+        "conf/config.yaml:2: p: 1",
+        "conf/config.yaml:3: own: ${oc.select:.p}",
+        "conf/config.yaml:4: a: ${oc.select:db.p,3306}",
+        "conf/config.yaml:5: b: \"${oc.select:'db.p',${db.p}}\"",
+        "hydrust.toml:5: overrides = [\"+o=${oc.select:db.p,1}\"]",
+    ];
+    let db: &[&str] = &[
+        "conf/config.yaml:1: conn:",
+        "conf/config.yaml:4: a: ${oc.select:conn.port,3306}",
+        "conf/config.yaml:5: b: \"${oc.select:'conn.port',${conn.port}}\"",
+        "conf/config.yaml:7: d: ${oc.dict.keys:conn}",
+        "hydrust.toml:5: overrides = [\"+o=${oc.select:conn.port,1}\"]",
+    ];
+    let renames = [
+        (config, "|port: 1", "p", port),
+        (config, "db.po|rt,3306", "p", port),
+        (config, "keys:d|b", "conn", db),
+    ];
+    check(&mut ctx, &renames).await;
 }
 
 #[tokio::test]

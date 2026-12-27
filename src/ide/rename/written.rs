@@ -22,6 +22,8 @@ pub(super) enum Site {
     Blocked(String),
     /// A call in a Python file, which keeps the old name.
     Call(String),
+    /// An entry of a defaults list whose option contains the name of this option.
+    Dependent(String),
     /// It joins two names that change together.
     Link(SystemPathBuf, String, usize),
 }

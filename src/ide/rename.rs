@@ -69,6 +69,7 @@ struct Occurrences {
     names: HashSet<Name>,
     sites: BTreeSet<Place>,
     calls: BTreeSet<String>,
+    dependents: BTreeSet<String>,
     is_complete: bool,
 }
 
@@ -126,6 +127,14 @@ pub(crate) fn rename_at(
             "hydrust does not change Python code. Change `{}` to `{new_name}` in the Hydra calls at {}.",
             found.name,
             calls.join(", ")
+        ));
+    }
+    if !found.dependents.is_empty() {
+        let places: Vec<&str> = found.dependents.iter().map(String::as_str).collect();
+        note.push(format!(
+            "The defaults-list entries at {} use `{}` in the name of a config. Check the files that they select.",
+            places.join(", "),
+            found.name
         ));
     }
     if !found.is_complete {
@@ -208,6 +217,7 @@ fn occurrences(
         names: HashSet::new(),
         sites: BTreeSet::new(),
         calls: BTreeSet::new(),
+        dependents: BTreeSet::new(),
         is_complete: visited.is_continue(),
     };
     let mut blocked = BTreeSet::new();
@@ -234,6 +244,9 @@ fn occurrences(
             }
             Site::Call(call) => {
                 found.calls.insert(call.clone());
+            }
+            Site::Dependent(place) => {
+                found.dependents.insert(place.clone());
             }
             Site::Link(..) => {}
         }
@@ -289,8 +302,9 @@ fn connected<'a>(mentions: &'a Mentions<'_>, start: &'a Site) -> Vec<(Option<&'a
             for index in &by_name[&name] {
                 let site = &mentions.found[*index].site;
                 found.push((Some(name.1), site));
-                // The same reason and the same call can be about other names.
-                let is_place = !matches!(site, Site::Blocked(_) | Site::Call(_));
+                // The same reason, call and entry can be about other names.
+                let is_place =
+                    !matches!(site, Site::Blocked(_) | Site::Call(_) | Site::Dependent(_));
                 if seen_sites.insert(site) && is_place {
                     pending.push(site);
                 }

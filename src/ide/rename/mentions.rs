@@ -11,8 +11,8 @@ use super::written::{Site, Written, span_in};
 use crate::compose::{ComposedConfig, Inclusion, NamedKey};
 use crate::config::{
     ComposedKind, ComposedNode, ConfigDocument, ConfigId, HYDRA_KEY, Override, OverrideKind,
-    Source, has_wildcard, is_group_key, is_hydra_key, option_list, parent_group, same_path, select,
-    split_top_level, strip_extension, sweep_function, unquote,
+    Source, has_wildcard, is_group_key, is_hydra_key, key_argument, option_list, parent_group,
+    same_path, select, split_top_level, strip_extension, sweep_function, unquote,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::{launch_label, shown_path};
@@ -343,6 +343,7 @@ impl ScopeReader<'_, '_> {
                     if let Some(text) = text_at(self.mentions.db, document, range) {
                         let written = self.written(path, &RangedText { text, range });
                         self.choices(&written, 0..written.text.len());
+                        self.resolver_key(&value, &written.text, 0, &|span| written.site(span));
                     }
                 }
                 InterpolationKind::Invalid => {}
@@ -468,6 +469,22 @@ impl ScopeReader<'_, '_> {
         }
     }
 
+    /// The key that `call`, the call of a resolver in the value at `value`, reads. The call is at
+    /// the byte `start` of the text of `site`.
+    fn resolver_key(
+        &mut self,
+        value: &[String],
+        call: &str,
+        start: usize,
+        site: &dyn Fn(Span<usize>) -> Site,
+    ) {
+        if let Some(names) = key_argument(call) {
+            self.interpolation(value, &names, &|_, part| {
+                site(start + part.start..start + part.end)
+            });
+        }
+    }
+
     /// The group in `${hydra:runtime.choices.group}`, the text at `span` of `written`.
     fn choices(&mut self, written: &Written, span: Span<usize>) {
         let text = &written.text[span];
@@ -491,7 +508,7 @@ impl ScopeReader<'_, '_> {
         };
         self.config_path("", text, span_in(text, group), false, site);
         if let Some(package) = package {
-            self.package(&[], group, text, span_in(text, package), site);
+            self.package(&[], Some(group), text, span_in(text, package), site);
         }
     }
 
@@ -508,6 +525,10 @@ impl ScopeReader<'_, '_> {
                 self.interpolation(value, names, &|_, part| {
                     site(span.start + part.start..span.start + part.end)
                 });
+            } else {
+                let start = span.start + found.span.start;
+                let call = &text[start..span.start + found.span.end];
+                self.resolver_key(value, call, start, site);
             }
         }
     }
@@ -570,11 +591,11 @@ impl ScopeReader<'_, '_> {
     }
 
     /// The keys in the package at `span` of `text`, for a config of the group `group` in a config
-    /// at `parent`.
+    /// at `parent`. With no `group`, `_group_` is a key like any other.
     fn package(
         &mut self,
         parent: &[String],
-        group: &str,
+        group: Option<&str>,
         text: &str,
         span: Span<usize>,
         site: &dyn Fn(Span<usize>) -> Site,
@@ -585,12 +606,23 @@ impl ScopeReader<'_, '_> {
             false => parent.to_vec(),
         };
         for part in package.split('.') {
-            match part {
-                GLOBAL => path.clear(),
-                "_here_" if part == package => {}
-                "_group_" => {
+            match (part, group) {
+                (GLOBAL, _) => path.clear(),
+                ("_here_", _) if part == package => {}
+                ("_group_", Some(group)) => {
                     let group = normalize_config_path(group);
-                    path.extend(group.split('/').map(str::to_string));
+                    let mut above = String::new();
+                    for part in group.split('/') {
+                        above.push_str(part);
+                        path.push(part.to_string());
+                        if self.wants(part) {
+                            let app = self.mentions.app;
+                            let link = Site::Link(above.as_str().into(), path.join("."), app);
+                            self.mentions.add(Name::Key(path.clone()), link.clone());
+                            self.mentions.add(Name::Group(above.clone()), link);
+                        }
+                        above.push('/');
+                    }
                 }
                 _ => {
                     if self.wants(part) {
@@ -634,7 +666,7 @@ impl ScopeReader<'_, '_> {
                     if let Some(package) = &entry.package {
                         let path = entry.config_path(holder);
                         let span = 0..package.text.len();
-                        let group = parent_group(&path);
+                        let group = Some(parent_group(&path));
                         self.package(&parent, group, &package.text, span, &place(package));
                     }
                 }
@@ -646,12 +678,17 @@ impl ScopeReader<'_, '_> {
                     }
                     if let Some(package) = &entry.package {
                         let span = 0..package.text.len();
-                        self.package(&parent, &group, &package.text, span, &place(package));
+                        self.package(&parent, Some(&group), &package.text, span, &place(package));
                     }
                     for option in entry.options.selected() {
                         let span = 0..option.text.len();
                         if option.text.contains("${") {
-                            self.option_interpolations(&option.text, &place(option));
+                            let line = option.range.start.line + 1;
+                            let entry = match &stored {
+                                Some(stored) => stored.call.to_string(),
+                                None => format!("{shown}:{line}"),
+                            };
+                            self.option_interpolations(&option.text, &entry, &place(option));
                         } else if !is_dynamic(&option.text) && !is_dynamic(text) {
                             self.config_path(&group, &option.text, span, true, &place(option));
                         }
@@ -663,16 +700,27 @@ impl ScopeReader<'_, '_> {
     }
 
     /// The groups that `text`, the option of a defaults list, names: `${db}` is the option of
-    /// the group `db`.
-    fn option_interpolations(&mut self, text: &str, site: &dyn Fn(Span<usize>) -> Site) {
+    /// the group `db`. `entry` is where the entry of the option is.
+    fn option_interpolations(
+        &mut self,
+        text: &str,
+        entry: &str,
+        site: &dyn Fn(Span<usize>) -> Site,
+    ) {
         for found in interpolations(text) {
             if let Some(names) = found.key_path()
                 && let [(name, span)] = names.keys.as_slice()
                 && names.dots == 0
-                && self.wants(name)
             {
-                let name = Name::Group(name.clone());
-                self.mentions.add(name, site(span.clone()));
+                if self.wants(name) {
+                    let name = Name::Group(name.clone());
+                    self.mentions.add(name, site(span.clone()));
+                }
+                if let Some(wanted) = self.mentions.wanted {
+                    let option = Name::Option(format!("{name}/{wanted}"));
+                    let site = Site::Dependent(entry.to_string());
+                    self.mentions.add(option, site);
+                }
             }
         }
     }
@@ -709,6 +757,8 @@ impl ScopeReader<'_, '_> {
         if has_package {
             return;
         }
+        // Hydra replaces `_group_` in a header only below 1.2.
+        let header_group = self.legacy.then_some(config_group);
         let package = keys(&config.package);
         let is_stored = matches!(config.document, ConfigDocument::Python(_));
         if is_stored {
@@ -717,7 +767,7 @@ impl ScopeReader<'_, '_> {
                 stored.and_then(|stored| Some((stored, stored.package.as_ref()?)))
             {
                 let text = &header.package;
-                self.package(&[], config_group, text, 0..text.len(), &|span| {
+                self.package(&[], header_group, text, 0..text.len(), &|span| {
                     stored_site(stored, &text[span])
                 });
                 return;
@@ -733,7 +783,7 @@ impl ScopeReader<'_, '_> {
                 };
                 let written = self.written(&config.path, &text);
                 let span = 0..text.text.len();
-                self.package(&[], config_group, &text.text, span, &|span| {
+                self.package(&[], header_group, &text.text, span, &|span| {
                     written.site(span)
                 });
                 return;
@@ -837,10 +887,22 @@ impl ScopeReader<'_, '_> {
             return;
         };
         for found in &content.interpolations {
-            if let InterpolationKind::Key(names) = &found.interpolation.kind
-                && names.dots == 0
-            {
-                self.interpolation(&[], names, &|_, range| Site::text(path, *range));
+            let range = found.interpolation.span;
+            match &found.interpolation.kind {
+                InterpolationKind::Key(names) if names.dots == 0 => {
+                    self.interpolation(&[], names, &|_, range| Site::text(path, *range));
+                }
+                InterpolationKind::Resolver { .. } => {
+                    let text = text_at(self.mentions.db, document, range);
+                    if let Some(text) = text
+                        && let Some(names) = key_argument(&text)
+                        && names.dots == 0
+                    {
+                        let written = self.written(path, &RangedText { text, range });
+                        self.interpolation(&[], &names, &|_, span| written.site(span.clone()));
+                    }
+                }
+                _ => {}
             }
         }
     }
