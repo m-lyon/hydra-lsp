@@ -151,6 +151,15 @@ impl<'db> FileDefinitions<'db> {
             })
     }
 
+    /// The reachable imports at module level that bind `name`, in source order,
+    /// including those in an `if TYPE_CHECKING:` block.
+    pub(super) fn imports(&self, name: &str) -> Vec<Import<'_>> {
+        self.definitions(self.module_scope(), name)
+            .into_iter()
+            .filter_map(|definition| self.import(definition))
+            .collect()
+    }
+
     /// The reachable imports at module level that bind `name` at runtime, in
     /// source order: not those in an `if TYPE_CHECKING:` block. ty does not
     /// see a guard spelled through an alias, such as `if TC:` after
@@ -164,15 +173,19 @@ impl<'db> FileDefinitions<'db> {
                     definition.full_range(self.db, &self.parsed).range(),
                 )
             })
-            .filter_map(|definition| match definition.kind(self.db) {
-                DefinitionKind::Import(import) => Some(Import::Module(import.alias(&self.parsed))),
-                DefinitionKind::ImportFrom(import) => Some(Import::From(
-                    import.import(&self.parsed),
-                    import.alias(&self.parsed),
-                )),
-                _ => None,
-            })
+            .filter_map(|definition| self.import(definition))
             .collect()
+    }
+
+    fn import(&self, definition: Definition<'db>) -> Option<Import<'_>> {
+        match definition.kind(self.db) {
+            DefinitionKind::Import(import) => Some(Import::Module(import.alias(&self.parsed))),
+            DefinitionKind::ImportFrom(import) => Some(Import::From(
+                import.import(&self.parsed),
+                import.alias(&self.parsed),
+            )),
+            _ => None,
+        }
     }
 
     /// The reachable `from ... import *` statements at module level that bind
@@ -276,6 +289,14 @@ pub(super) enum Import<'a> {
     Module(&'a ast::Alias),
     /// `from module import name`, possibly with an `as` name.
     From(&'a ast::StmtImportFrom, &'a ast::Alias),
+}
+
+impl<'a> Import<'a> {
+    pub(super) fn alias(&self) -> &'a ast::Alias {
+        match self {
+            Import::Module(alias) | Import::From(_, alias) => alias,
+        }
+    }
 }
 
 /// The `class` and `def` statements directly in a body, including those under
@@ -467,6 +488,26 @@ class Model:
         let roots = [dir.path().to_path_buf()];
         for (version, expected) in [(PythonVersion::PY311, "old"), (PythonVersion::PY312, "new")] {
             let function = expect_function(resolve("compat.helper", &roots, version));
+            assert_eq!(parameter_names(&function), [expected], "{version}");
+        }
+    }
+
+    #[test]
+    fn test_type_checking_import_in_a_version_branch_is_followed() {
+        let dir = TempDir::new().expect("tempdir");
+        write_file(
+            &dir.path().join("lazy/__init__.py"),
+            "import sys\nfrom typing import TYPE_CHECKING\n\
+             if TYPE_CHECKING:\n    \
+                 if sys.version_info >= (3, 12):\n        from ._new import helper\n    \
+                 else:\n        from ._old import helper\n\
+             else:\n    sys.modules[__name__] = make_lazy_module()\n",
+        );
+        write_file(&dir.path().join("lazy/_new.py"), "def helper(new): ...\n");
+        write_file(&dir.path().join("lazy/_old.py"), "def helper(old): ...\n");
+        let roots = [dir.path().to_path_buf()];
+        for (version, expected) in [(PythonVersion::PY311, "old"), (PythonVersion::PY312, "new")] {
+            let function = expect_function(resolve("lazy.helper", &roots, version));
             assert_eq!(parameter_names(&function), [expected], "{version}");
         }
     }

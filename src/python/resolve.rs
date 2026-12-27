@@ -56,15 +56,10 @@ fn resolve_attribute_chain<'db>(
         let is_last = i == attribute_chain.len() - 1;
 
         // The last attribute may be a method of the current class.
-        if let Some(method) = method_in_mro(db, current_file, &current_class, attr, environment) {
-            return if is_last {
-                Ok(method)
-            } else {
-                Err(BrokenChain {
-                    attribute: i + 1,
-                    owner: TargetSymbolKind::Method,
-                })
-            };
+        if is_last
+            && let Some(method) = method_in_mro(db, current_file, &current_class, attr, environment)
+        {
+            return Ok(method);
         }
 
         // Otherwise it must be a class attribute, possibly inherited. The
@@ -77,7 +72,18 @@ fn resolve_attribute_chain<'db>(
             attribute: i,
             owner: TargetSymbolKind::Class,
         };
-        let attribute = cached_attr.get().ok_or(broken)?;
+        let Some(attribute) = cached_attr.get() else {
+            let is_method = !is_last
+                && method_in_mro(db, current_file, &current_class, attr, environment).is_some();
+            return Err(if is_method {
+                BrokenChain {
+                    attribute: i + 1,
+                    owner: TargetSymbolKind::Method,
+                }
+            } else {
+                broken
+            });
+        };
         let value = attribute.info.value.as_str();
 
         if let Some((module_path, class_name)) = split_target(value) {
@@ -223,7 +229,14 @@ pub(super) fn extract_definition_info<'db>(
     // or nested pattern (e.g., "my_module.OuterClass.nested.nested_class.method")
     // or nested class pattern (e.g., "my_module.OuterClass.nested.nested_class")
     let chain = resolve_class_attribute_chain(db, target, environment);
-    let broken = chain.as_ref().err().copied().flatten();
+    let broken = match &chain {
+        // Used only if the class or method that the chain names is not found below.
+        Ok(_) => Some(BrokenChain {
+            attribute: symbol_start,
+            owner: TargetSymbolKind::Class,
+        }),
+        Err(broken) => *broken,
+    };
     match chain {
         Ok((
             module_end,
@@ -303,7 +316,10 @@ fn unresolved_part<'db>(
     let file = resolve_module_by_name(db, &module, environment);
     let is_last = module_end + 1 == parts.len();
     if !is_last {
-        if let Some(file) = file
+        let is_bound =
+            file.is_some_and(|file| FileDefinitions::new(db, file, environment).binds(symbol));
+        if is_bound
+            && let Some(file) = file
             && extract_function_signature_with_imports(db, file, symbol, environment).is_some()
         {
             return attribute_error(module_end + 1, TargetSymbolKind::Function);
@@ -313,8 +329,6 @@ fn unresolved_part<'db>(
             let name = file.path(db).as_str();
             name.ends_with("__init__.py") || name.ends_with("__init__.pyi")
         });
-        let is_bound =
-            file.is_some_and(|file| FileDefinitions::new(db, file, environment).binds(symbol));
         if is_package && !is_bound {
             return ResolveError::UnresolvedModule(path(module_end + 1));
         }
@@ -790,6 +804,26 @@ class Child(Base):
             config.init_signature.is_some(),
             "Config's __init__ comes from base.py"
         );
+    }
+
+    #[test]
+    fn a_class_attribute_shadows_an_inherited_method() {
+        let (dir, _path) = temp_module(
+            "mod.py",
+            "\
+class Loader:
+    @classmethod
+    def from_config(cls): ...
+
+class Base:
+    def loader(self): ...
+
+class Child(Base):
+    loader = Loader
+",
+        );
+        let info = resolve_in(dir.path(), "mod.Child.loader.from_config");
+        assert!(matches!(info, DefinitionInfo::Method(m) if m.class_name == "Loader"));
     }
 
     /// A nested class whose name is shared by another class in the file does
