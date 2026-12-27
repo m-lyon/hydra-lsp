@@ -240,6 +240,42 @@ async fn a_forwarded_argument_of_a_function_needs_confirmation() {
     assert_eq!(found.unwrap(), expected);
 }
 
+#[tokio::test]
+async fn an_argument_of_an_untyped_callee_needs_confirmation() {
+    let files = [
+        (
+            "my_app.py",
+            "class Opt:\n    def __init__(self, lr): ...\n    def fit(self, steps): ...\n\ndef known(lr, steps): ...\n\ndef run(factory, net):\n    factory(lr=1)\n    net.fit(steps=1)\n    factory()(lr=2)\n    known(lr=1, steps=1)\n",
+        ),
+        ("a.yaml", "_target_: my_app.Opt\n_partial_: true\nlr: 1\n"),
+        ("b.yaml", "_target_: my_app.Opt.fit\nsteps: 1\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("a.yaml", "|lr", "rate"),
+                &[
+                    "a.yaml:3: rate: 1",
+                    "my_app.py:2: def __init__(self, rate): ...",
+                    "my_app.py:8: factory(rate=1) (?)",
+                    "my_app.py:10: factory()(rate=2) (?)",
+                ],
+            ),
+            (
+                ("b.yaml", "|steps", "epochs"),
+                &[
+                    "b.yaml:2: epochs: 1",
+                    "my_app.py:3: def fit(self, epochs): ...",
+                    "my_app.py:9: net.fit(epochs=1) (?)",
+                ],
+            ),
+        ],
+    )
+    .await;
+}
+
 const STORED: &str = "\
 from dataclasses import dataclass, field
 

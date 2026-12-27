@@ -240,10 +240,13 @@ impl UseFinder<'_> {
                 bases.any(|base| self.owned.members.contains(&base))
             }));
         }
-        match self.type_names(expr)?.first()?.as_str() {
-            "Unknown" | "Any" | "@Todo" if !self.is_other_parent(expr) => None,
-            _ => Some(false),
-        }
+        (!self.is_unknown(expr) || self.is_other_parent(expr)).then_some(false)
+    }
+
+    fn is_unknown(&self, expr: &Expr) -> bool {
+        let names = self.type_names(expr).unwrap_or_default();
+        let first = names.first().map(String::as_str);
+        matches!(first, None | Some("Unknown" | "Any" | "@Todo"))
     }
 
     fn type_names(&self, expr: &Expr) -> Option<Vec<String>> {
@@ -372,11 +375,13 @@ impl UseFinder<'_> {
         let name = match callee {
             Expr::Name(name) => name.id.as_str(),
             Expr::Attribute(attribute) => attribute.attr.as_str(),
-            _ => return false,
+            _ => "",
         };
         let owners = &self.owned.parameters;
         self.owned.has_parameters
             && (FORWARDERS.contains(&name)
+                // The arguments of `ConfigStore.store` go to Hydra, also if Hydra is not installed.
+                || (name != "store" && self.is_unknown(callee))
                 || self
                     .names
                     .class_of(self.file, callee)
