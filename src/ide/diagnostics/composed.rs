@@ -103,11 +103,7 @@ fn launch_argument_diagnostics<'db>(
     let none = HashSet::new();
     let mut found = Vec::new();
     for (index, object) in objects.objects.iter().enumerate() {
-        let (mut target_diagnostics, definition_info) = validate_target(db, object, &none, python);
-        // hydrust does not resolve interpolations.
-        if object.target.value.contains("${") {
-            target_diagnostics.clear();
-        }
+        let (target_diagnostics, definition_info) = validate_target(db, object, &none, python);
         let diagnostics = argument_diagnostics(
             &objects.objects,
             index,

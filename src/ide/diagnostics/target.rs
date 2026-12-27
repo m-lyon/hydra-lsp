@@ -20,7 +20,7 @@ pub(super) fn validate_target(
     python_config: PythonConfig,
 ) -> (Vec<Diagnostic>, Option<DefinitionInfo>) {
     let mut diagnostics = Vec::new();
-    if hydra_obj.has_missing_target() {
+    if hydra_obj.has_missing_target() || hydra_obj.has_interpolated_target() {
         return (diagnostics, None);
     }
 
@@ -150,6 +150,13 @@ mod tests {
             "invalid-hydra-parameter",
             "Invalid _target_ format",
         );
+    }
+
+    #[test]
+    fn an_interpolated_target_is_not_resolved() {
+        for target in ["${x}", "pkg.${name}"] {
+            assert_eq!(target_diagnostics(target), [], "{target}");
+        }
     }
 
     #[test]

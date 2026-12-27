@@ -109,7 +109,7 @@ impl DocumentCompositions {
                 let Some(object) = composed_object(db, composition, node) else {
                     continue;
                 };
-                if object.has_missing_target() || object.target.value.contains("${") {
+                if object.has_missing_target() || object.has_interpolated_target() {
                     continue;
                 }
                 let label = if is_repeated && !path.is_empty() {

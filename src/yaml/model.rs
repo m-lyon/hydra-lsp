@@ -288,6 +288,11 @@ impl HydraObject {
         self.target.value == MISSING
     }
 
+    /// Whether the `_target_` has an interpolation, which hydrust does not resolve.
+    pub(crate) fn has_interpolated_target(&self) -> bool {
+        self.target.value.contains("${")
+    }
+
     /// Whether `rule` is off.
     pub(crate) fn rule_suppressed(
         &self,
