@@ -19,7 +19,7 @@ use super::package::PackageHeader;
 use super::position::{EntrySpan, line_range, target_segments, utf16_len};
 use super::scalar::{MISSING, Scalar};
 use super::tree::ConfigNode;
-use crate::python_location::ClassRef;
+use crate::python::location::ClassRef;
 use crate::rules::DiagnosticRule;
 
 /// A YAML value paired with its source position, used for sequence elements.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ruff_text_size::TextSize;
 
 use crate::config::{ComposedNode, parent_group, strip_extension};
-use crate::python_location::PythonLocation;
+use crate::python::location::PythonLocation;
 use crate::yaml::{ConfigNode, DefaultsList, PackageHeader, normalize_config_path};
 
 /// A call that stores a config.

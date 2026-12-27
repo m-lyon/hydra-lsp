@@ -161,7 +161,7 @@ pub(super) fn vendored_module_name(
 }
 
 /// The dotted name that imports the file `file`.
-pub(super) fn module_name(
+pub(crate) fn module_name(
     db: &dyn ty_module_resolver::Db,
     file: File,
     environment: ResolverEnvironment<'_>,

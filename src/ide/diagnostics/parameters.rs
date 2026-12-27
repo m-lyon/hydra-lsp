@@ -14,7 +14,7 @@ struct KeywordArg<'a> {
 }
 
 /// How a node's keys and `_args_` bind to a signature's parameters. Argument
-/// types are checked by ty instead, in [`crate::python::call_check`].
+/// types are checked by ty instead, in [`crate::ide::call_check`].
 struct ArgumentBinding<'a> {
     hydra_obj: &'a HydraObject,
     display_name: &'a str,

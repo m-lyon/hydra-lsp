@@ -8,10 +8,10 @@ use ty_python_semantic::embed::{
 };
 use ty_python_semantic::types::{Type, UnionType};
 
-use super::environment::{PythonConfig, resolver_environment};
-use super::modules::module_name;
 use crate::config::{ResolverType, resolver_type};
-use crate::python_location::ClassRef;
+use crate::python::environment::{PythonConfig, resolver_environment};
+use crate::python::location::ClassRef;
+use crate::python::modules::module_name;
 use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, whole_interpolation};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.

@@ -67,9 +67,9 @@ pub(super) struct ImportResolver<'db> {
 
 /// Where a symbol is defined: the file, and the symbol's name there.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ResolvedSymbol {
-    pub(super) file: File,
-    pub(super) name: String,
+pub(crate) struct ResolvedSymbol {
+    pub(crate) file: File,
+    pub(crate) name: String,
 }
 
 /// The cycle and depth state of one [`ImportResolver::resolve_symbol`] call.

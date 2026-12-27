@@ -332,7 +332,7 @@ fn class_defining_method_cycle<'db>(
 /// This function handles:
 /// - Simple names: `ParentClass` - looks up in the current file's imports
 /// - Qualified names: `module.ClassName` - resolves the module path
-pub(super) fn resolve_base_class<'db>(
+pub(crate) fn resolve_base_class<'db>(
     db: &'db dyn ty_python_semantic::Db,
     current_file: File,
     base_class_expr: &str,

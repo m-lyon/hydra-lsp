@@ -17,9 +17,9 @@ use super::store::{StoreCall, StoredConfig, Time, UnreadCall};
 use super::store_object::{is_store_call, module_at};
 use crate::config::{ComposedKind, config_node, strip_extension};
 use crate::python::environment::{PythonConfig, site_packages};
+use crate::python::location::PythonLocation;
 use crate::python::reachable::parsed_file_for_config;
-use crate::python::structured_config::PythonModule;
-use crate::python_location::PythonLocation;
+use crate::structured_config::PythonModule;
 use crate::yaml::{DEFAULTS_KEY, PackageHeader, defaults_list, normalize_config_path};
 
 pub(super) fn shown_path(

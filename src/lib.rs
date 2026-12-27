@@ -8,8 +8,8 @@ mod database;
 mod ide;
 mod launch;
 mod python;
-mod python_location;
 mod rules;
+mod structured_config;
 mod yaml;
 
 pub use crate::config::{NoOpenDocuments, OpenSet, SearchPathRoot};
