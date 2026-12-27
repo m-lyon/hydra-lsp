@@ -56,6 +56,30 @@ pub(super) struct ListedDefault {
 }
 
 impl ListedDefault {
+    /// A default that no config holds: the primary config, or a `+group=option` override.
+    pub(super) fn at_root(target: Target, included_by: Inclusion, cause: Cause) -> Self {
+        Self {
+            target,
+            package: None,
+            optional: false,
+            parent_group: String::new(),
+            parent_package: String::new(),
+            included_by,
+            cause,
+            choice: None,
+        }
+    }
+
+    /// The override key of a group default. A config default has none.
+    pub(super) fn choice_key(&self, legacy: bool) -> Option<String> {
+        matches!(self.target, Target::Group { .. }).then(|| self.override_key(legacy))
+    }
+
+    /// What selects the config: a choice for the group, else the default itself.
+    pub(super) fn choice_cause(&self) -> Cause {
+        self.choice.as_ref().unwrap_or(&self.cause).clone()
+    }
+
     pub(super) fn written_path(&self) -> &str {
         match &self.target {
             Target::Group { group, .. } => group,
