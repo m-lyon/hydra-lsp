@@ -355,7 +355,7 @@ impl<'a, C: Fn(Range) -> StoreCall> Visitor<'a> for StepFinder<'a, '_, C> {
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::launch_code::execution::workspace_store;
+    use crate::launch::execution::workspace_store;
     use crate::python::test_support::test_db;
 
     /// Each stored config as `path @package line,line`, and each call that is not read as

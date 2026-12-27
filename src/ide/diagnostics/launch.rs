@@ -16,7 +16,7 @@ use crate::compose::{Cause, ComposeErrorKind, Composition, Inclusion, NotCompose
 use crate::config::{Context, EditorOpen, parent_group, same_path};
 use crate::context::ContextOrigin;
 use crate::ide::launches::launch_label;
-use crate::launch_code::PythonCall;
+use crate::launch::PythonCall;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};

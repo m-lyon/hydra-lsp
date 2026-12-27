@@ -13,7 +13,7 @@ use crate::backend::capabilities::{ClientFeatures, server_capabilities};
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::SessionSnapshot;
 use crate::database::HydraDatabase;
-use crate::launch_code::search_python_files;
+use crate::launch::search_python_files;
 
 impl HydraLspBackend {
     pub(super) async fn initialize_response(

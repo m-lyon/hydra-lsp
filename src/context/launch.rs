@@ -10,7 +10,7 @@ use crate::config::{
     ConfigSearchPath, Context, OpenDocuments, Override, OverrideError, SearchPathRoot,
     expand_sweeps, search_path_root, strip_extension,
 };
-use crate::launch_code::{EntryError, NamedCode};
+use crate::launch::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
 
 const FLAGS: [(&str, &str, Flag); 5] = [

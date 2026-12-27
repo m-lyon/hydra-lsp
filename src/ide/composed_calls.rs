@@ -13,7 +13,7 @@ use crate::config::{
 };
 use crate::ide::composed_objects::composed_object;
 use crate::ide::launches::{OpenLaunches, launch_label};
-use crate::launch_code::StoredConfig;
+use crate::launch::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::{DefaultsList, HydraObject};

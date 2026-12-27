@@ -7,7 +7,7 @@ use tower_lsp::lsp_types::Range;
 
 use super::error::Cause;
 use crate::config::{ConfigDocument, ConfigId};
-use crate::launch_code::StoredConfig;
+use crate::launch::StoredConfig;
 use crate::yaml::DefaultsList;
 
 /// One config that a launch loads.
