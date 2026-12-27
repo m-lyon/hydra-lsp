@@ -1,4 +1,5 @@
 mod classify;
+mod dataclass;
 pub(crate) mod definition;
 pub(crate) mod docstring;
 mod env;

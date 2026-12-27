@@ -5,6 +5,7 @@ use ruff_db::files::File;
 use std::sync::Arc;
 use ty_module_resolver::ResolverEnvironment;
 
+use super::dataclass::{Unreadable, generated_init};
 use super::extract::{
     ClassAttribute, extract_class_attribute, extract_class_info, extract_method_info,
 };
@@ -104,7 +105,7 @@ pub(super) fn fill<T: Clone>(slot: &mut Option<T>, from: Option<&T>) {
 
 /// The key of each base class in `base_classes` that the MRO walks visit, or
 /// `None` for a base that did not resolve.
-fn parent_keys<'db, 'a>(
+pub(super) fn parent_keys<'db, 'a>(
     db: &'db dyn ty_python_semantic::Db,
     file: File,
     base_classes: &'a [String],
@@ -195,6 +196,15 @@ pub(super) fn inherited_class_members<'db>(
     let mut init = class_info.init_signature;
     let mut new_signature = class_info.new_signature;
 
+    // `@dataclass` does not replace an `__init__` that the class defines.
+    let mut has_unread_init = false;
+    if init.is_none() {
+        match generated_init(db, class_key, class_info.range, environment) {
+            Ok(generated) => init = generated,
+            Err(Unreadable) => has_unread_init = true,
+        }
+    }
+
     if docstring.is_some() && init.is_some() {
         return InheritedClassMembers::new(docstring, init, new_signature, true);
     }
@@ -214,6 +224,9 @@ pub(super) fn inherited_class_members<'db>(
         if docstring.is_some() && init.is_some() {
             break;
         }
+    }
+    if has_unread_init {
+        (init, new_signature, all_bases_resolved) = (None, None, false);
     }
 
     InheritedClassMembers::new(docstring, init, new_signature, all_bases_resolved)
