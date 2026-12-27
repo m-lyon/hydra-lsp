@@ -4,21 +4,9 @@ use std::fs;
 use std::time::Duration;
 
 use tower_lsp::jsonrpc;
-use tower_lsp::lsp_types::notification::DidChangeWatchedFiles;
 use tower_lsp::lsp_types::*;
 
 use crate::common::*;
-
-fn extract_code(diagnostic: &Diagnostic) -> String {
-    diagnostic
-        .code
-        .as_ref()
-        .map(|c| match c {
-            NumberOrString::Number(n) => n.to_string(),
-            NumberOrString::String(s) => s.clone(),
-        })
-        .unwrap_or_else(|| "none".to_string())
-}
 
 #[tokio::test]
 async fn test_diagnostics_multiple_errors() {
@@ -48,7 +36,7 @@ async fn test_diagnostics_multiple_errors() {
                 d.range.end.character,
                 d.message,
                 d.severity.unwrap(),
-                extract_code(d)
+                code(d)
             )
         })
         .collect();
@@ -84,7 +72,7 @@ async fn test_diagnostics_unknown_param() {
                 "Message: {}\nSeverity: {:?}\nCode: '{}'",
                 diag.message,
                 diag.severity.unwrap(),
-                extract_code(diag)
+                code(diag)
             )
         );
     }
@@ -101,7 +89,7 @@ model:
   batch_size: 32
   shuffle: true
 "#;
-    ctx.open_document("valid.yaml", content.to_string()).await;
+    ctx.open_document("valid.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -130,8 +118,7 @@ model:
   _target_: nonexistent.module.ClassName
   param1: value
 "#;
-    ctx.open_document("invalid_module.yaml", content.to_string())
-        .await;
+    ctx.open_document("invalid_module.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -154,7 +141,7 @@ model:
         );
         insta::assert_snapshot!(
             "diagnostic_module_not_found",
-            format!("Message: {}\nCode: '{}'", diag.message, extract_code(diag))
+            format!("Message: {}\nCode: '{}'", diag.message, code(diag))
         );
     }
 }
@@ -169,8 +156,7 @@ model:
   _target_: my_module.NonExistentClass
   param1: value
 "#;
-    ctx.open_document("invalid_symbol.yaml", content.to_string())
-        .await;
+    ctx.open_document("invalid_symbol.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -193,7 +179,7 @@ model:
         );
         insta::assert_snapshot!(
             "diagnostic_symbol_not_found",
-            format!("Message: {}\nCode: '{}'", diag.message, extract_code(diag))
+            format!("Message: {}\nCode: '{}'", diag.message, code(diag))
         );
     }
 }
@@ -208,8 +194,7 @@ model:
   _target_: InvalidTarget
   param1: value
 "#;
-    ctx.open_document("invalid_format.yaml", content.to_string())
-        .await;
+    ctx.open_document("invalid_format.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -234,7 +219,7 @@ model:
         );
         insta::assert_snapshot!(
             "diagnostic_invalid_format",
-            format!("Message: {}\nCode: '{}'", diag.message, extract_code(diag))
+            format!("Message: {}\nCode: '{}'", diag.message, code(diag))
         );
     }
 }
@@ -259,8 +244,7 @@ model:
   extra_param1: 123
   extra_param2: "another"
 "#;
-    ctx.open_document("kwargs_config.yaml", yaml_content.to_string())
-        .await;
+    ctx.open_document("kwargs_config.yaml", yaml_content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -359,7 +343,7 @@ async fn test_nested_diagnostics_all_errors() {
                 "end_char": d.range.end.character,
                 "message": d.message,
                 "severity": format!("{:?}", d.severity.unwrap()),
-                "code": extract_code(d)
+                "code": code(d)
             })
         })
         .collect();
@@ -385,8 +369,7 @@ training:
     partial_optimizer:
       _target_: made.up.mod
 "#;
-    ctx.open_document("two_missing.yaml", content.to_string())
-        .await;
+    ctx.open_document("two_missing.yaml", content).await;
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
 
@@ -407,7 +390,7 @@ training:
                 "end_char": d.range.end.character,
                 "message": d.message,
                 "severity": format!("{:?}", d.severity.unwrap()),
-                "code": extract_code(d)
+                "code": code(d)
             })
         })
         .collect();
@@ -429,8 +412,7 @@ model:
   _partial_: true
   shuffle: true
 "#;
-    ctx.open_document("partial_config.yaml", content.to_string())
-        .await;
+    ctx.open_document("partial_config.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -467,7 +449,7 @@ model:
   _partial_: false
   shuffle: true
 "#;
-    ctx.open_document("partial_false_config.yaml", content.to_string())
+    ctx.open_document("partial_false_config.yaml", content)
         .await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
@@ -498,8 +480,7 @@ model:
   _partial_: true
   batch_size: 32
 "#;
-    ctx.open_document("partial_valid.yaml", content.to_string())
-        .await;
+    ctx.open_document("partial_valid.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -533,8 +514,7 @@ test:
   name: "test_name"
   value: 42
 "#;
-    ctx.open_document("inherited_valid.yaml", content.to_string())
-        .await;
+    ctx.open_document("inherited_valid.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -563,8 +543,7 @@ test:
   _target_: my_module.ChildWithoutInit
   value: 42
 "#;
-    ctx.open_document("inherited_missing.yaml", content.to_string())
-        .await;
+    ctx.open_document("inherited_missing.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -588,7 +567,7 @@ test:
                 "Message: {}\nSeverity: {:?}\nCode: '{}'",
                 diag.message,
                 diag.severity.unwrap(),
-                extract_code(diag)
+                code(diag)
             )
         );
     }
@@ -606,8 +585,7 @@ test:
   name: "test"
   unknown_param: 123
 "#;
-    ctx.open_document("inherited_unknown.yaml", content.to_string())
-        .await;
+    ctx.open_document("inherited_unknown.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -631,7 +609,7 @@ test:
                 "Message: {}\nSeverity: {:?}\nCode: '{}'",
                 diag.message,
                 diag.severity.unwrap(),
-                extract_code(diag)
+                code(diag)
             )
         );
     }
@@ -649,8 +627,7 @@ test:
   name: "test_name"
   value: 42
 "#;
-    ctx.open_document("grandchild_valid.yaml", content.to_string())
-        .await;
+    ctx.open_document("grandchild_valid.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -686,8 +663,7 @@ my_module:
   # second comment
   another: 123
 "#;
-    ctx.open_document("params_before.yaml", content.to_string())
-        .await;
+    ctx.open_document("params_before.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -747,8 +723,7 @@ my_module:
   beep: 42
   shuffle: true
 "#;
-    ctx.open_document("comment_between.yaml", content.to_string())
-        .await;
+    ctx.open_document("comment_between.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -787,8 +762,7 @@ loader:
   _target_: my_module.DataLoader.from_config
   config_path: "/path/to/config"
 "#;
-    ctx.open_document("classmethod.yaml", content.to_string())
-        .await;
+    ctx.open_document("classmethod.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -829,8 +803,7 @@ model:
   _args_: [1, 2]
   batch_size: 32
 "#;
-    ctx.open_document("keywords.yaml", content.to_string())
-        .await;
+    ctx.open_document("keywords.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -865,8 +838,7 @@ model:
   _recursive_: "yes"
   batch_size: 32
 "#;
-    ctx.open_document("invalid_recursive.yaml", content.to_string())
-        .await;
+    ctx.open_document("invalid_recursive.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -903,8 +875,7 @@ model:
   _convert_: invalid_mode
   batch_size: 32
 "#;
-    ctx.open_document("invalid_convert.yaml", content.to_string())
-        .await;
+    ctx.open_document("invalid_convert.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -941,8 +912,7 @@ model:
   _args_: "not a list"
   batch_size: 32
 "#;
-    ctx.open_document("invalid_args.yaml", content.to_string())
-        .await;
+    ctx.open_document("invalid_args.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -981,8 +951,7 @@ model:
   _args_: [1, 2, 3]
   batch_size: 32
 "#;
-    ctx.open_document("valid_keywords.yaml", content.to_string())
-        .await;
+    ctx.open_document("valid_keywords.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -1014,8 +983,7 @@ func:
   _target_: my_module.strict_func
   _args_: [10, 20]
 "#;
-    ctx.open_document("args_satisfy.yaml", content.to_string())
-        .await;
+    ctx.open_document("args_satisfy.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -1042,8 +1010,7 @@ func:
   _target_: my_module.strict_func
   _args_: [10]
 "#;
-    ctx.open_document("args_partial.yaml", content.to_string())
-        .await;
+    ctx.open_document("args_partial.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -1077,7 +1044,7 @@ func:
   _args_: [10, 20]
   arg1: 10
 "#;
-    ctx.open_document("args_multiple_values.yaml", content.to_string())
+    ctx.open_document("args_multiple_values.yaml", content)
         .await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
@@ -1116,8 +1083,7 @@ func:
   _target_: my_module.my_func
   _args_: [10, 20, 30]
 "#;
-    ctx.open_document("args_variadic.yaml", content.to_string())
-        .await;
+    ctx.open_document("args_variadic.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -1139,8 +1105,7 @@ func:
   _target_: my_module.strict_func
   _args_: [10, 20, 30]
 "#;
-    ctx.open_document("args_too_many.yaml", content.to_string())
-        .await;
+    ctx.open_document("args_too_many.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -1178,8 +1143,7 @@ func:
   _target_: my_module.mixed_func
   _args_: [10, 20]
 "#;
-    ctx.open_document("args_kw_only.yaml", content.to_string())
-        .await;
+    ctx.open_document("args_kw_only.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -1212,8 +1176,7 @@ func:
   _target_: my_module.strict_func
   _args_: []
 "#;
-    ctx.open_document("args_empty.yaml", content.to_string())
-        .await;
+    ctx.open_document("args_empty.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let diagnostics = dp.diagnostics;
@@ -1250,7 +1213,7 @@ async fn test_watched_py_edit_refreshes_open_hydra_doc() {
     // (mirrors `test_no_diagnostics_valid_config`).
     let content =
         "# @hydra\nmodel:\n  _target_: my_module.DataLoader\n  batch_size: 32\n  shuffle: true\n";
-    ctx.open_document("clean.yaml", content.to_string()).await;
+    ctx.open_document("clean.yaml", content).await;
 
     // Drain the `did_open` publish and confirm the starting point is error-free.
     // Consuming it first guarantees the next `recv` can only be a *new* publish.
@@ -1267,25 +1230,12 @@ async fn test_watched_py_edit_refreshes_open_hydra_doc() {
 
     // Break the dependency on disk: overwrite `my_module.py` so the `DataLoader`
     // symbol disappears.
-    fs::write(
-        ctx.workspace.path().join("my_module.py"),
-        "class NotDataLoader:\n    pass\n",
-    )
-    .unwrap();
+    ctx.write("my_module.py", "class NotDataLoader:\n    pass\n");
 
     // Tell the server the watched Python file changed, exactly as the client's
-    // file watcher would. (Mirrors `notify_change` in `tests/watched_files.rs`,
-    // kept local since it is used only here.)
-    async fn notify_watched_change(ctx: &mut TestContext, path: &str, typ: FileChangeType) {
-        ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
-            changes: vec![FileEvent {
-                uri: ctx.doc_uri(path),
-                typ,
-            }],
-        })
+    // file watcher would.
+    ctx.notify_watched("my_module.py", FileChangeType::CHANGED)
         .await;
-    }
-    notify_watched_change(&mut ctx, "my_module.py", FileChangeType::CHANGED).await;
 
     // A fresh publish must arrive carrying the now-expected symbol error.
     // `common::recv` awaits forever, so the `timeout` is what turns the pre-fix
@@ -1330,7 +1280,7 @@ async fn test_pull_diagnostic_reflects_watched_py_edit() {
 
     let content =
         "# @hydra\nmodel:\n  _target_: my_module.DataLoader\n  batch_size: 32\n  shuffle: true\n";
-    ctx.open_document("clean.yaml", content.to_string()).await;
+    ctx.open_document("clean.yaml", content).await;
 
     // Pull the diagnostics rather than waiting for a push (there is none for a
     // pull client). A clean config yields an error-free report.
@@ -1374,18 +1324,9 @@ async fn test_pull_diagnostic_reflects_watched_py_edit() {
 
     // Break the dependency on disk, then tell the server the watched file changed
     // so the parse of `my_module.py` is invalidated.
-    fs::write(
-        ctx.workspace.path().join("my_module.py"),
-        "class NotDataLoader:\n    pass\n",
-    )
-    .unwrap();
-    ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
-        changes: vec![FileEvent {
-            uri: ctx.doc_uri("my_module.py"),
-            typ: FileChangeType::CHANGED,
-        }],
-    })
-    .await;
+    ctx.write("my_module.py", "class NotDataLoader:\n    pass\n");
+    ctx.notify_watched("my_module.py", FileChangeType::CHANGED)
+        .await;
 
     // The next pull recomputes at the newest revision and reports the missing
     // symbol.
@@ -1426,14 +1367,14 @@ async fn test_yaml_syntax_error_is_reported() {
 
     ctx.open_document(
         "broken.yaml",
-        "# @hydra\nservices:\n  web: image\n    ports: [8080\n".to_string(),
+        "# @hydra\nservices:\n  web: image\n    ports: [8080\n",
     )
     .await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     assert_eq!(dp.diagnostics.len(), 1, "got: {:?}", dp.diagnostics);
     let diagnostic = &dp.diagnostics[0];
-    assert_eq!(extract_code(diagnostic), "yaml-syntax-error");
+    assert_eq!(code(diagnostic), "yaml-syntax-error");
     assert_eq!(diagnostic.source.as_deref(), Some("hydrust"));
     assert!(
         diagnostic.message.starts_with("YAML syntax error: "),
@@ -1453,7 +1394,7 @@ async fn test_yaml_syntax_error_can_be_disabled() {
 
     ctx.open_document(
         "broken.yaml",
-        "# @hydra\nservices:\n  web: image\n    ports: [8080\n".to_string(),
+        "# @hydra\nservices:\n  web: image\n    ports: [8080\n",
     )
     .await;
 
@@ -1472,37 +1413,15 @@ async fn test_yaml_syntax_error_can_be_disabled() {
 /// files we do own.
 #[tokio::test]
 async fn test_pull_diagnostic_skips_non_hydra_file() {
-    use tower_lsp::lsp_types::request::DocumentDiagnosticRequest;
-
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     ctx.initialize_with_pull_support().await;
-
-    async fn pull(ctx: &mut TestContext, uri: Url) -> Vec<Diagnostic> {
-        let report = ctx
-            .request::<DocumentDiagnosticRequest>(DocumentDiagnosticParams {
-                text_document: TextDocumentIdentifier { uri },
-                identifier: None,
-                previous_result_id: None,
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-            })
-            .await;
-        match report {
-            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) => {
-                full.full_document_diagnostic_report.items
-            }
-            other => panic!("expected a Full report, got: {other:?}"),
-        }
-    }
 
     // Invalid YAML (the nested key is indented under a scalar value) with no
     // Hydra marker and no `_target_`, so `is_hydra_file` is false.
     let broken_yaml = "services:\n  web: image\n    ports: [8080\n";
 
-    ctx.open_document("plain.yaml", broken_yaml.to_string())
-        .await;
-    let plain_uri = ctx.doc_uri("plain.yaml");
-    let plain = pull(&mut ctx, plain_uri).await;
+    ctx.open_document("plain.yaml", broken_yaml).await;
+    let plain = ctx.pull_diagnostics("plain.yaml").await;
     assert!(
         plain.is_empty(),
         "a non-Hydra file should pull no diagnostics, got: {plain:?}"
@@ -1511,10 +1430,9 @@ async fn test_pull_diagnostic_skips_non_hydra_file() {
     // Same broken YAML, but marked as Hydra: the syntax error must still surface.
     ctx.open_document("broken.yaml", format!("# @hydra\n{broken_yaml}"))
         .await;
-    let broken_uri = ctx.doc_uri("broken.yaml");
-    let hydra = pull(&mut ctx, broken_uri).await;
+    let hydra = ctx.pull_diagnostics("broken.yaml").await;
     assert!(
-        hydra.iter().any(|d| extract_code(d) == "yaml-syntax-error"),
+        hydra.iter().any(|d| code(d) == "yaml-syntax-error"),
         "a Hydra file with invalid YAML should still report the syntax error, got: {hydra:?}"
     );
 }
@@ -1541,7 +1459,7 @@ async fn type_diagnostics(settings: serde_json::Value) -> Vec<String> {
                 "{}:{}-{end} {}: {}",
                 start.line,
                 start.character,
-                extract_code(d),
+                code(d),
                 d.message
             )
         })
@@ -1608,7 +1526,7 @@ async fn test_push_diagnostics_do_not_block_hover() {
     assert!(
         dp.diagnostics
             .iter()
-            .any(|d| extract_code(d) == "invalid-argument-type"),
+            .any(|d| code(d) == "invalid-argument-type"),
         "got: {:?}",
         dp.diagnostics
     );
@@ -1656,11 +1574,10 @@ async fn test_invalid_argument_type_can_be_turned_off_in_rules() {
 #[tokio::test]
 async fn test_rules_setting_sets_severities() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    fs::write(
-        ctx.workspace.path().join("levels.py"),
+    ctx.write(
+        "levels.py",
         "def strict(a: int) -> None: ...\ndef loose(a: int, **kwargs) -> None: ...\n",
-    )
-    .unwrap();
+    );
     ctx.initialize_with_settings(serde_json::json!({
         "disabledRules": ["unknown-argument", "missing-argument"],
         "rules": {
@@ -1674,13 +1591,13 @@ async fn test_rules_setting_sets_severities() {
 
     let content = "# @hydra\nstrict:\n  _target_: levels.strict\n  b: 1\n\
                    loose:\n  _target_: levels.loose\n  a: ???\n  extra: 1\n";
-    ctx.open_document("levels.yaml", content.to_string()).await;
+    ctx.open_document("levels.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let summary: Vec<_> = dp
         .diagnostics
         .iter()
-        .map(|d| (d.range.start.line, extract_code(d), d.severity.unwrap()))
+        .map(|d| (d.range.start.line, code(d), d.severity.unwrap()))
         .collect();
     assert_eq!(
         summary,
@@ -1700,28 +1617,20 @@ async fn test_rules_setting_sets_severities() {
 #[tokio::test]
 async fn test_kwargs_argument_can_be_turned_off() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    fs::write(
-        ctx.workspace.path().join("levels.py"),
-        "def loose(a: int, **kwargs) -> None: ...\n",
-    )
-    .unwrap();
+    ctx.write("levels.py", "def loose(a: int, **kwargs) -> None: ...\n");
     ctx.initialize_with_settings(serde_json::json!({ "rules": { "kwargs-argument": "off" } }))
         .await;
     let content = "# @hydra\nloose:\n  _target_: levels.loose\n  a: 1\n  extra: 1\n";
-    ctx.open_document("off.yaml", content.to_string()).await;
+    ctx.open_document("off.yaml", content).await;
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     assert!(dp.diagnostics.is_empty(), "got: {:?}", dp.diagnostics);
 
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    fs::write(
-        ctx.workspace.path().join("levels.py"),
-        "def loose(a: int, **kwargs) -> None: ...\n",
-    )
-    .unwrap();
+    ctx.write("levels.py", "def loose(a: int, **kwargs) -> None: ...\n");
     ctx.initialize().await;
     let content = "# @hydra\nloose:\n  _target_: levels.loose\n  a: 1\n  \
                    extra: 1  # hydrust: ignore[kwargs-argument]\n";
-    ctx.open_document("ignored.yaml", content.to_string()).await;
+    ctx.open_document("ignored.yaml", content).await;
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     assert!(dp.diagnostics.is_empty(), "got: {:?}", dp.diagnostics);
 }
@@ -1752,14 +1661,13 @@ self_keyword:
     x: 3
   factor: 2
 "#;
-    ctx.open_document("instance_method.yaml", content.to_string())
-        .await;
+    ctx.open_document("instance_method.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let summary: Vec<_> = dp
         .diagnostics
         .iter()
-        .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+        .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
         .collect();
     assert_eq!(summary.len(), 1, "got: {summary:?}");
     assert!(
@@ -1792,8 +1700,7 @@ from_config_bare:
   _target_: class_methods.AbstractFactory.from_config_bare
   cfg: {}
 "#;
-    ctx.open_document("abc_methods.yaml", content.to_string())
-        .await;
+    ctx.open_document("abc_methods.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     // ty reads only a plain `@staticmethod` as static, so it types the first parameter of an
@@ -1801,7 +1708,7 @@ from_config_bare:
     let summary: Vec<_> = dp
         .diagnostics
         .iter()
-        .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+        .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
         .filter(|d| !d.contains("invalid-argument-type: Invalid value for 'value' of 'make"))
         .collect();
     assert!(summary.is_empty(), "got: {summary:?}");
@@ -1830,14 +1737,13 @@ assigned:
 missing:
   _target_: aliased_decorators.AliasedFactory.imported_static
 "#;
-    ctx.open_document("aliased_static.yaml", content.to_string())
-        .await;
+    ctx.open_document("aliased_static.yaml", content).await;
 
     let dp = ctx.recv::<PublishDiagnosticsParams>().await;
     let summary: Vec<_> = dp
         .diagnostics
         .iter()
-        .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+        .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
         .collect();
     assert_eq!(summary.len(), 1, "got: {summary:?}");
     assert!(
@@ -1875,14 +1781,13 @@ shadowed_missing:
             Some(settings) => ctx.initialize_with_settings(settings.clone()).await,
             None => ctx.initialize().await,
         }
-        ctx.open_document("decorators.yaml", content.to_string())
-            .await;
+        ctx.open_document("decorators.yaml", content).await;
 
         let dp = ctx.recv::<PublishDiagnosticsParams>().await;
         let mut summary: Vec<_> = dp
             .diagnostics
             .iter()
-            .map(|d| format!("{}: {}: {}", d.range.start.line, extract_code(d), d.message))
+            .map(|d| format!("{}: {}: {}", d.range.start.line, code(d), d.message))
             .collect();
         summary.sort();
         // The shadowed method is an instance method, which Hydra calls unbound, so the

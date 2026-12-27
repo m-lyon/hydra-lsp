@@ -4,16 +4,11 @@
 
 mod common;
 
-use std::fs;
-use std::path::Path;
 use std::time::Duration;
 
-use tower_lsp::lsp_types::notification::{
-    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
-};
-use tower_lsp::lsp_types::request::DocumentDiagnosticRequest;
 use tower_lsp::lsp_types::*;
 
+use crate::common::files::{LAUNCHER, PROJECT};
 use crate::common::*;
 
 const PRIMARY: &str =
@@ -21,108 +16,14 @@ const PRIMARY: &str =
 
 const NO_PORT: &str = "0: invalid-runtime-context: Hydra rejects the override `db.port=7`: Could not override `db.port`: the config has no such key. To add the key, use `+db.port=7`";
 
-/// Code that launches a config. hydrust does not read its `version_base`.
-const LAUNCHER: &str =
-    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
-
-fn write(root: &Path, path: &str, contents: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let previous = fs::metadata(&path).and_then(|data| data.modified()).ok();
-    fs::write(&path, contents).unwrap();
-    // The server sees a change through the modification time, and a rewrite inside one
-    // tick of the file system clock keeps the time.
-    if let Some(previous) = previous {
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(previous + Duration::from_secs(1)))
-            .unwrap();
-    }
-}
-
 /// A context whose workspace has the config root `conf`.
 fn context() -> TestContext {
     let ctx = TestContext::new(TestWorkspace::Simple);
-    write(ctx.workspace.path(), "launch.py", LAUNCHER);
-    write(ctx.workspace.path(), "conf/config.yaml", PRIMARY);
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", "port: 3306\n");
-    write(
-        ctx.workspace.path(),
-        "conf/db/postgres.yaml",
-        "host: remote\n",
-    );
+    ctx.write("launch.py", LAUNCHER);
+    ctx.write("conf/config.yaml", PRIMARY);
+    ctx.write("conf/db/mysql.yaml", "port: 3306\n");
+    ctx.write("conf/db/postgres.yaml", "host: remote\n");
     ctx
-}
-
-fn described(diagnostics: &[Diagnostic]) -> Vec<String> {
-    diagnostics
-        .iter()
-        .map(|diagnostic| {
-            let code = match &diagnostic.code {
-                Some(NumberOrString::String(code)) => code.as_str(),
-                _ => "none",
-            };
-            format!(
-                "{}: {code}: {}",
-                diagnostic.range.start.line, diagnostic.message
-            )
-        })
-        .collect()
-}
-
-/// The diagnostics of `path` as `line: code: message`, by a pull request.
-async fn pull(ctx: &mut TestContext, path: &str) -> Vec<String> {
-    let report = ctx
-        .request::<DocumentDiagnosticRequest>(DocumentDiagnosticParams {
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri(path),
-            },
-            identifier: None,
-            previous_result_id: None,
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
-        .await;
-    let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) = report
-    else {
-        panic!("expected a full report, got {report:?}");
-    };
-    described(&full.full_document_diagnostic_report.items)
-}
-
-async fn next_publish(ctx: &mut TestContext) -> PublishDiagnosticsParams {
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        ctx.recv::<PublishDiagnosticsParams>(),
-    )
-    .await
-    .expect("the server must publish diagnostics")
-}
-
-async fn notify_watched(ctx: &mut TestContext, path: &str, typ: FileChangeType) {
-    ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
-        changes: vec![FileEvent {
-            uri: ctx.doc_uri(path),
-            typ,
-        }],
-    })
-    .await;
-}
-
-async fn change(ctx: &mut TestContext, path: &str, version: i32, text: &str) {
-    ctx.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
-        text_document: VersionedTextDocumentIdentifier {
-            uri: ctx.doc_uri(path),
-            version,
-        },
-        content_changes: vec![TextDocumentContentChangeEvent {
-            range: None,
-            range_length: None,
-            text: text.to_string(),
-        }],
-    })
-    .await;
 }
 
 #[tokio::test]
@@ -130,12 +31,11 @@ async fn test_a_run_directive_and_an_entry_get_the_errors_of_the_launch() {
     let mut ctx = context();
     ctx.initialize_with_pull_support().await;
     let primary = "# hydrust: run[--main launch:main -cp . -cn config]\n# hydrust: run[--main launch:main -cp . -cn config +db=postgres]\n# hydrust: run[--main launch:main -cp . -cn config db=oracle]\n# hydrust: run[--main launch:main -cp . -cn config db.port=range(1,5)]\ndefaults:\n  - db: mysql\n  - override cache: redis\n";
-    write(ctx.workspace.path(), "conf/cache/redis.yaml", "ttl: 60\n");
-    ctx.open_document("conf/config.yaml", primary.to_string())
-        .await;
+    ctx.write("conf/cache/redis.yaml", "ttl: 60\n");
+    ctx.open_document("conf/config.yaml", primary).await;
 
     assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
+        ctx.pull("conf/config.yaml").await,
         [
             "1: invalid-runtime-context: Hydra rejects the override `+db=postgres`: The defaults list selects the config group `db` more than once. To change its option, use `db=postgres`",
             "2: invalid-runtime-context: Hydra rejects the override `db=oracle`: Could not find the config `db/oracle`: the config group `db` has no such option",
@@ -150,10 +50,9 @@ async fn test_invalid_launch_is_an_error_and_unsupported_override_is_information
     let mut ctx = context();
     ctx.initialize().await;
     let primary = "# hydrust: run[--main launch:main -cp . -cn config db=oracle]\n# hydrust: run[--main launch:main -cp . -cn config db=glob(*)]\ndefaults:\n  - db: mysql\n";
-    ctx.open_document("conf/config.yaml", primary.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", primary).await;
 
-    let published = next_publish(&mut ctx).await;
+    let published = ctx.next_publish().await;
 
     let found: Vec<(Option<DiagnosticSeverity>, Range)> = published
         .diagnostics
@@ -178,22 +77,17 @@ async fn test_invalid_launch_is_an_error_and_unsupported_override_is_information
 #[tokio::test]
 async fn test_a_project_context_reports_at_the_start_of_the_document() {
     let mut ctx = context();
-    write(
-        ctx.workspace.path(),
+    ctx.write(
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"experiment=baseline\"]\n",
+        &format!("{PROJECT}overrides = [\"experiment=baseline\"]\n"),
     );
-    write(
-        ctx.workspace.path(),
-        "conf/experiment/baseline.yaml",
-        "a: 1\n",
-    );
+    ctx.write("conf/experiment/baseline.yaml", "a: 1\n");
     ctx.initialize_with_pull_support().await;
-    ctx.open_document("conf/config.yaml", "defaults:\n  - db: mysql\n".to_string())
+    ctx.open_document("conf/config.yaml", "defaults:\n  - db: mysql\n")
         .await;
 
     assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
+        ctx.pull("conf/config.yaml").await,
         [
             "0: invalid-runtime-context: Hydra rejects the override `experiment=baseline`: Could not override `experiment`: no defaults list selects this config group. To add the group, use `+experiment=baseline`"
         ]
@@ -205,11 +99,10 @@ async fn test_a_document_with_no_context_gets_no_launch_diagnostics() {
     let mut ctx = context();
     ctx.initialize_with_pull_support().await;
     let primary = "defaults:\n  - db: mysql\n  - db: postgres\n  - override cache: redis\n";
-    ctx.open_document("conf/config.yaml", primary.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", primary).await;
 
     assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
+        ctx.pull("conf/config.yaml").await,
         ["0: no-runtime-context: No runtime context: the defaults list is not checked"]
     );
 }
@@ -219,20 +112,18 @@ async fn test_a_document_with_no_context_gets_no_launch_diagnostics() {
 async fn test_a_change_on_disk_to_a_config_of_the_launch_is_read() {
     let mut ctx = context();
     ctx.initialize().await;
-    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
+    ctx.open_document("conf/config.yaml", PRIMARY).await;
+    assert_eq!(ctx.next_publish().await.diagnostics, []);
+
+    ctx.write("conf/db/mysql.yaml", "host: local\n");
+    ctx.notify_watched("conf/db/mysql.yaml", FileChangeType::CHANGED)
         .await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    assert_eq!(described(&ctx.next_publish().await.diagnostics), [NO_PORT]);
 
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", "host: local\n");
-    notify_watched(&mut ctx, "conf/db/mysql.yaml", FileChangeType::CHANGED).await;
-    assert_eq!(
-        described(&next_publish(&mut ctx).await.diagnostics),
-        [NO_PORT]
-    );
-
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", "port: 1\n");
-    notify_watched(&mut ctx, "conf/db/mysql.yaml", FileChangeType::CHANGED).await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    ctx.write("conf/db/mysql.yaml", "port: 1\n");
+    ctx.notify_watched("conf/db/mysql.yaml", FileChangeType::CHANGED)
+        .await;
+    assert_eq!(ctx.next_publish().await.diagnostics, []);
 }
 
 /// An open document is composed in place of its file, also while it is edited.
@@ -240,22 +131,16 @@ async fn test_a_change_on_disk_to_a_config_of_the_launch_is_read() {
 async fn test_an_open_buffer_is_composed_in_place_of_its_file() {
     let mut ctx = context();
     ctx.initialize_with_pull_support().await;
-    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
-        .await;
-    assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
-    );
+    ctx.open_document("conf/config.yaml", PRIMARY).await;
+    assert_eq!(ctx.pull("conf/config.yaml").await, Vec::<String>::new());
 
-    ctx.open_document("conf/db/mysql.yaml", "host: local\n".to_string())
+    ctx.open_document("conf/db/mysql.yaml", "host: local\n")
         .await;
-    assert_eq!(pull(&mut ctx, "conf/config.yaml").await, [NO_PORT]);
+    assert_eq!(ctx.pull("conf/config.yaml").await, [NO_PORT]);
 
-    change(&mut ctx, "conf/db/mysql.yaml", 2, "port: 9\n").await;
-    assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
-    );
+    ctx.change_document("conf/db/mysql.yaml", 2, "port: 9\n")
+        .await;
+    assert_eq!(ctx.pull("conf/config.yaml").await, Vec::<String>::new());
 }
 
 /// A project file writes `+experiment=*`: an experiment file is checked in its own launch
@@ -266,28 +151,20 @@ async fn test_a_wildcard_option_checks_the_experiment_file_that_is_opened() {
     const UNSEEDED: &str = "# @package _global_\nname: unseeded\n";
 
     let mut ctx = context();
-    write(
-        ctx.workspace.path(),
+    ctx.write(
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
+        &format!("{PROJECT}overrides = [\"+experiment=*\", \"seed=1\"]\n"),
     );
-    write(
-        ctx.workspace.path(),
-        "conf/experiment/unseeded.yaml",
-        UNSEEDED,
-    );
+    ctx.write("conf/experiment/unseeded.yaml", UNSEEDED);
     ctx.initialize_with_pull_support().await;
-    ctx.open_document("conf/config.yaml", "defaults:\n  - db: mysql\n".to_string())
+    ctx.open_document("conf/config.yaml", "defaults:\n  - db: mysql\n")
         .await;
-    ctx.open_document("conf/experiment/unseeded.yaml", UNSEEDED.to_string())
+    ctx.open_document("conf/experiment/unseeded.yaml", UNSEEDED)
         .await;
 
+    assert_eq!(ctx.pull("conf/experiment/unseeded.yaml").await, [NO_SEED]);
     assert_eq!(
-        pull(&mut ctx, "conf/experiment/unseeded.yaml").await,
-        [NO_SEED]
-    );
-    assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
+        ctx.pull("conf/config.yaml").await,
         [
             "0: incomplete-runtime-context: The composed config is not fully checked: the override '+experiment=*' is not expanded. To check the config files that it matches together with this config, open them"
         ]
@@ -302,21 +179,18 @@ async fn test_an_opened_experiment_file_is_checked_together_with_the_primary_con
     const ADDS: &str = "# @package _global_\nmodel:\n  size: 2\n";
 
     let mut ctx = context();
-    write(
-        ctx.workspace.path(),
+    ctx.write(
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n",
+        &format!("{PROJECT}overrides = [\"+experiment=*\"]\n"),
     );
-    write(ctx.workspace.path(), "conf/config.yaml", PRIMARY);
-    write(ctx.workspace.path(), "conf/experiment/adds.yaml", ADDS);
+    ctx.write("conf/config.yaml", PRIMARY);
+    ctx.write("conf/experiment/adds.yaml", ADDS);
     ctx.initialize_with_pull_support().await;
-    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
-        .await;
-    ctx.open_document("conf/experiment/adds.yaml", ADDS.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", PRIMARY).await;
+    ctx.open_document("conf/experiment/adds.yaml", ADDS).await;
 
     assert_eq!(
-        pull(&mut ctx, "conf/experiment/adds.yaml").await,
+        ctx.pull("conf/experiment/adds.yaml").await,
         [format!("2: {UNKNOWN_SIZE}")]
     );
 }
@@ -333,26 +207,22 @@ const UNKNOWN_SIZE: &str =
 #[tokio::test]
 async fn test_a_problem_in_a_fragment_moves_to_the_fragment_when_it_is_opened() {
     let mut ctx = context();
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.write("conf/db/mysql.yaml", MODEL_FRAGMENT);
     ctx.initialize_with_pull_support().await;
-    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY).await;
 
     assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
+        ctx.pull("conf/config.yaml").await,
         [format!("2: {UNKNOWN_SIZE} (in conf/db/mysql.yaml:3)")]
     );
 
-    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT)
         .await;
     assert_eq!(
-        pull(&mut ctx, "conf/db/mysql.yaml").await,
+        ctx.pull("conf/db/mysql.yaml").await,
         [format!("2: {UNKNOWN_SIZE}")]
     );
-    assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
-    );
+    assert_eq!(ctx.pull("conf/config.yaml").await, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -362,34 +232,29 @@ async fn test_a_missing_argument_of_a_fragment_is_reported_with_the_launch_that_
     let missing =
         "missing-argument: Missing required parameter 'name' for 'ClassWithInit.__init__'";
     let primary = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n";
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", fragment);
+    ctx.write("conf/db/mysql.yaml", fragment);
     ctx.initialize_with_pull_support().await;
 
-    ctx.open_document("conf/config.yaml", primary.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", primary).await;
     assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
+        ctx.pull("conf/config.yaml").await,
         [format!("2: {missing} (in conf/db/mysql.yaml:2)")]
     );
 
-    ctx.open_document("conf/db/mysql.yaml", fragment.to_string())
-        .await;
+    ctx.open_document("conf/db/mysql.yaml", fragment).await;
     assert_eq!(
-        pull(&mut ctx, "conf/db/mysql.yaml").await,
+        ctx.pull("conf/db/mysql.yaml").await,
         [format!("1: {missing}")]
     );
 
-    change(&mut ctx, "conf/config.yaml", 2, "a: 1\n").await;
-    assert_eq!(
-        pull(&mut ctx, "conf/db/mysql.yaml").await,
-        Vec::<String>::new()
-    );
+    ctx.change_document("conf/config.yaml", 2, "a: 1\n").await;
+    assert_eq!(ctx.pull("conf/db/mysql.yaml").await, Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn test_a_client_with_related_information_gets_a_link_to_the_fragment() {
     let mut ctx = context();
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.write("conf/db/mysql.yaml", MODEL_FRAGMENT);
     let mut initialize = ctx.initialize_params(
         hydrust::NegotiatedFeatures {
             pull_diagnostics: true,
@@ -406,26 +271,11 @@ async fn test_a_client_with_related_information_gets_a_link_to_the_fragment() {
     ctx.request::<request::Initialize>(initialize).await;
     ctx.notify::<notification::Initialized>(InitializedParams {})
         .await;
-    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY).await;
 
-    let report = ctx
-        .request::<DocumentDiagnosticRequest>(DocumentDiagnosticParams {
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("conf/config.yaml"),
-            },
-            identifier: None,
-            previous_result_id: None,
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
-        .await;
-    let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) = report
-    else {
-        panic!("expected a full report, got {report:?}");
-    };
-    let [diagnostic] = full.full_document_diagnostic_report.items.as_slice() else {
-        panic!("expected one diagnostic, got {full:?}");
+    let diagnostics = ctx.pull_diagnostics("conf/config.yaml").await;
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("expected one diagnostic, got {diagnostics:?}");
     };
     assert_eq!(
         described(std::slice::from_ref(diagnostic)),
@@ -444,15 +294,15 @@ async fn test_a_client_with_related_information_gets_a_link_to_the_fragment() {
 #[tokio::test]
 async fn test_an_edit_to_the_primary_config_refreshes_the_open_fragment() {
     let mut ctx = context();
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.write("conf/db/mysql.yaml", MODEL_FRAGMENT);
     ctx.initialize().await;
-    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
-        .await;
-    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY).await;
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT)
         .await;
 
     let without_name = MODEL_PRIMARY.replace("db:\n  name: main\n", "");
-    change(&mut ctx, "conf/config.yaml", 2, &without_name).await;
+    ctx.change_document("conf/config.yaml", 2, &without_name)
+        .await;
 
     let fragment = ctx.doc_uri("conf/db/mysql.yaml");
     let missing =
@@ -499,31 +349,26 @@ async fn wait_for_fragment(ctx: &mut TestContext, expected: &[String]) {
 #[tokio::test]
 async fn test_a_fragment_is_refreshed_when_no_launch_loads_it_any_more() {
     let mut ctx = context();
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.write("conf/db/mysql.yaml", MODEL_FRAGMENT);
     ctx.initialize().await;
-    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT)
         .await;
-    let alone = described(&next_publish(&mut ctx).await.diagnostics);
+    let alone = described(&ctx.next_publish().await.diagnostics);
     let launched = [format!("2: {UNKNOWN_SIZE}")];
     assert_ne!(alone, launched);
 
-    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY).await;
     wait_for_fragment(&mut ctx, &launched).await;
 
     let postgres = MODEL_PRIMARY.replace("mysql", "postgres");
-    change(&mut ctx, "conf/config.yaml", 2, &postgres).await;
+    ctx.change_document("conf/config.yaml", 2, &postgres).await;
     wait_for_fragment(&mut ctx, &alone).await;
 
-    change(&mut ctx, "conf/config.yaml", 3, MODEL_PRIMARY).await;
+    ctx.change_document("conf/config.yaml", 3, MODEL_PRIMARY)
+        .await;
     wait_for_fragment(&mut ctx, &launched).await;
 
-    ctx.notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
-        text_document: TextDocumentIdentifier {
-            uri: ctx.doc_uri("conf/config.yaml"),
-        },
-    })
-    .await;
+    ctx.close_document("conf/config.yaml").await;
     wait_for_fragment(&mut ctx, &alone).await;
 }
 
@@ -544,38 +389,31 @@ async fn published_until_quiet(ctx: &mut TestContext) -> Vec<Url> {
 #[tokio::test]
 async fn test_an_edit_refreshes_only_the_documents_of_its_launches() {
     let mut ctx = context();
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.write("conf/db/mysql.yaml", MODEL_FRAGMENT);
     ctx.initialize().await;
-    ctx.open_document("conf/config.yaml", MODEL_PRIMARY.to_string())
+    ctx.open_document("conf/config.yaml", MODEL_PRIMARY).await;
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT)
         .await;
-    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
-        .await;
-    ctx.open_document("conf/other.yaml", MODEL_FRAGMENT.to_string())
-        .await;
-    ctx.open_document("conf/unrelated.yaml", "a: 1\n".to_string())
-        .await;
+    ctx.open_document("conf/other.yaml", MODEL_FRAGMENT).await;
+    ctx.open_document("conf/unrelated.yaml", "a: 1\n").await;
     published_until_quiet(&mut ctx).await;
 
-    change(&mut ctx, "conf/unrelated.yaml", 2, "a: 2\n").await;
+    ctx.change_document("conf/unrelated.yaml", 2, "a: 2\n")
+        .await;
     let unrelated = ctx.doc_uri("conf/unrelated.yaml");
     assert_eq!(published_until_quiet(&mut ctx).await, [unrelated]);
 
     let postgres = MODEL_PRIMARY.replace("mysql", "postgres");
     let primary = ctx.doc_uri("conf/config.yaml");
     let fragment = ctx.doc_uri("conf/db/mysql.yaml");
-    change(&mut ctx, "conf/config.yaml", 2, &postgres).await;
+    ctx.change_document("conf/config.yaml", 2, &postgres).await;
     assert_eq!(
         published_until_quiet(&mut ctx).await,
         [primary.clone(), fragment]
     );
 
-    change(
-        &mut ctx,
-        "conf/config.yaml",
-        3,
-        &format!("{postgres}# end\n"),
-    )
-    .await;
+    ctx.change_document("conf/config.yaml", 3, &format!("{postgres}# end\n"))
+        .await;
     assert_eq!(published_until_quiet(&mut ctx).await, [primary]);
 }
 
@@ -584,26 +422,26 @@ async fn test_an_edit_refreshes_only_the_documents_of_its_launches() {
 #[tokio::test]
 async fn test_a_fragment_is_refreshed_when_another_fragment_drops_the_launch() {
     let mut ctx = context();
-    write(ctx.workspace.path(), "conf/db/mysql.yaml", MODEL_FRAGMENT);
+    ctx.write("conf/db/mysql.yaml", MODEL_FRAGMENT);
     let primary = format!("{MODEL_PRIMARY}extra: 1\n")
         .lines()
         .filter(|line| !line.starts_with("# hydrust"))
         .map(|line| format!("{line}\n"))
         .collect::<String>()
         .replace("defaults:\n", "defaults:\n  - side\n");
-    write(ctx.workspace.path(), "conf/config.yaml", &primary);
+    ctx.write("conf/config.yaml", &primary);
     ctx.initialize().await;
-    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT.to_string())
+    ctx.open_document("conf/db/mysql.yaml", MODEL_FRAGMENT)
         .await;
-    let alone = described(&next_publish(&mut ctx).await.diagnostics);
+    let alone = described(&ctx.next_publish().await.diagnostics);
     let launched = [format!("2: {UNKNOWN_SIZE}")];
     assert_ne!(alone, launched);
 
     let side = "# hydrust: run[--main launch:main -cp . -cn config]\nside: 1\n";
-    ctx.open_document("conf/side.yaml", side.to_string()).await;
+    ctx.open_document("conf/side.yaml", side).await;
     wait_for_fragment(&mut ctx, &launched).await;
 
-    change(&mut ctx, "conf/side.yaml", 2, "side: 1\n").await;
+    ctx.change_document("conf/side.yaml", 2, "side: 1\n").await;
     wait_for_fragment(&mut ctx, &alone).await;
 }
 
@@ -614,27 +452,20 @@ async fn test_the_incomplete_hint_moves_to_the_fragment_when_it_is_opened() {
     const FRAGMENT: &str = "# @package _global_\nval: {n: 1}\n";
 
     let mut ctx = context();
-    write(ctx.workspace.path(), "conf/exp/fast.yaml", FRAGMENT);
+    ctx.write("conf/exp/fast.yaml", FRAGMENT);
     ctx.initialize_with_pull_support().await;
     ctx.open_document(
         "conf/config.yaml",
         "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - _self_\n  - exp: fast\nval: ${my_resolver:1}\n"
-            .to_string(),
+            ,
     )
     .await;
     assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
+        ctx.pull("conf/config.yaml").await,
         [format!("3: {HINT} (in conf/exp/fast.yaml:2)")]
     );
 
-    ctx.open_document("conf/exp/fast.yaml", FRAGMENT.to_string())
-        .await;
-    assert_eq!(
-        pull(&mut ctx, "conf/exp/fast.yaml").await,
-        [format!("1: {HINT}")]
-    );
-    assert_eq!(
-        pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
-    );
+    ctx.open_document("conf/exp/fast.yaml", FRAGMENT).await;
+    assert_eq!(ctx.pull("conf/exp/fast.yaml").await, [format!("1: {HINT}")]);
+    assert_eq!(ctx.pull("conf/config.yaml").await, Vec::<String>::new());
 }

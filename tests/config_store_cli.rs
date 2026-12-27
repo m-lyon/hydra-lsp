@@ -1,11 +1,14 @@
 //! End-to-end tests for the configs that Python code stores in `ConfigStore`, through
 //! `hydrust check` and `hydrust check call`.
 
-use std::fs;
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 use tempfile::TempDir;
+
+use crate::common::cli::{run_compact, workspace_with};
+use crate::common::files::write_venv;
 
 const APP: &str = r#"from dataclasses import dataclass
 
@@ -29,61 +32,27 @@ def main(cfg): ...
 
 const PRIMARY: &str = "defaults:\n  - base_schema\n  - _self_\n";
 
-fn write(dir: &Path, path: &str, contents: &str) {
-    let path = dir.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
-
-fn workspace(files: &[(&str, &str)]) -> TempDir {
-    let dir = TempDir::new().unwrap();
-    for (path, contents) in files {
-        write(dir.path(), path, contents);
-    }
-    dir
-}
-
-fn run(dir: &Path, args: &[&str]) -> Vec<String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_hydrust"))
-        .args(args)
-        .args(["--verbosity", "error", "--output-format", "compact"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .filter(|line| !line.starts_with("OK - "))
-        .map(str::to_string)
-        .collect()
+fn lines(dir: &Path, args: &[&str]) -> Vec<String> {
+    let output = run_compact(dir, args);
+    assert_eq!(output.stderr, "");
+    output.lines().into_iter().map(str::to_string).collect()
 }
 
 fn check(files: &[(&str, &str)]) -> Vec<String> {
-    run(workspace(files).path(), &["check", "conf"])
+    lines(workspace_with(files).path(), &["check", "conf"])
 }
 
 /// `hydrust check call --main app:main`, with `overrides`.
 fn call(files: &[(&str, &str)], overrides: &[&str]) -> Vec<String> {
     let mut args = vec!["check", "call", "--main", "app:main"];
     args.extend(overrides);
-    run(workspace(files).path(), &args)
+    lines(workspace_with(files).path(), &args)
 }
 
 /// `files` with a virtual environment that has the installed files `packages`.
 fn with_packages(files: &[(&str, &str)], packages: &[(&str, &str)]) -> TempDir {
-    let dir = workspace(files);
-    let site_packages = match cfg!(windows) {
-        true => ".venv/Lib/site-packages",
-        false => ".venv/lib/python3.12/site-packages",
-    };
-    fs::create_dir_all(dir.path().join("base/bin")).unwrap();
-    let home = dir.path().join("base/bin");
-    let settings = format!("home = {}\nversion = 3.12.0\n", home.display());
-    write(dir.path(), ".venv/pyvenv.cfg", &settings);
-    for (path, contents) in packages {
-        write(dir.path(), &format!("{site_packages}/{path}"), contents);
-    }
+    let dir = workspace_with(files);
+    write_venv(dir.path(), ".venv", packages);
     dir
 }
 
@@ -550,7 +519,7 @@ fn test_a_config_can_come_from_an_installed_package() {
         );
         let files = [("app.py", app.as_str()), ("conf/config.yaml", &config)];
         let dir = with_packages(&files, packages);
-        run(dir.path(), &["check", "conf", "--python", ".venv"])
+        lines(dir.path(), &["check", "conf", "--python", ".venv"])
     };
     let init = ("lib/__init__.py", "from .configs import schemas\n");
     let sub = ("lib/configs/__init__.py", "");
@@ -595,7 +564,7 @@ fn test_a_store_call_of_an_installed_package_can_give_the_primary_config() {
         ("conf/db/mysql.yaml", "defaults:\n  - missing\n"),
     ];
     let dir = with_packages(&files, &[("lib/__init__.py", lib)]);
-    let found = run(dir.path(), &["check", "conf", "--python", ".venv"]);
+    let found = lines(dir.path(), &["check", "conf", "--python", ".venv"]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
         found[0].starts_with("conf/db/mysql.yaml:2:5: error: [unresolved-default]"),
@@ -615,7 +584,7 @@ fn test_a_shared_store_object_can_come_from_an_installed_package() {
     let store = "from hydra.core.config_store import ConfigStore\n\ncs = ConfigStore.instance()\n";
     let dir = with_packages(&files, &[("lib/__init__.py", ""), ("lib/store.py", store)]);
     assert_eq!(
-        run(dir.path(), &["check", "conf", "--python", ".venv"]),
+        lines(dir.path(), &["check", "conf", "--python", ".venv"]),
         [NOT_IN_CLASS]
     );
 }
@@ -623,7 +592,7 @@ fn test_a_shared_store_object_can_come_from_an_installed_package() {
 #[test]
 fn test_config_store_support_can_be_turned_off() {
     let config = format!("{PRIMARY}epoch: 20\n");
-    let dir = workspace(&[("app.py", APP), ("conf/config.yaml", &config)]);
+    let dir = workspace_with(&[("app.py", APP), ("conf/config.yaml", &config)]);
     let not_found = [
         "conf/config.yaml:2:5: error: [unresolved-default] Could not find the config `base_schema`: it is not in the config search path. `ConfigStore` support is off, so hydrust does not look for it in Python code",
     ];
@@ -631,7 +600,7 @@ fn test_config_store_support_can_be_turned_off() {
         &["check", "conf", "--no-config-store"][..],
         &["check", "call", "--main", "app:main", "--no-config-store"],
     ] {
-        assert_eq!(run(dir.path(), args), not_found, "{args:?}");
+        assert_eq!(lines(dir.path(), args), not_found, "{args:?}");
     }
 }
 

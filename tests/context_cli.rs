@@ -2,13 +2,16 @@
 //! the `run` directive of `hydrust check`, and the `unresolved-default` rule they make
 //! possible.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use tempfile::TempDir;
 
-const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
+use crate::common::cli::{CheckOutput, HYDRUST, run_compact, workspace_with};
+use crate::common::files::{LAUNCHER, PROJECT, write};
 
 /// A primary config that selects one option that exists and one that does not.
 const PRIMARY: &str = "defaults:\n  - db@main: mysql\n  - db: oracle\n";
@@ -17,76 +20,36 @@ const UNRESOLVED_ORACLE: &str = "conf/config.yaml:3:9: error: [unresolved-defaul
 
 const MAIN_SOURCE: &str = "import hydra\n\n\n@hydra.main(version_base=None, config_path=\"../conf\", config_name=\"config\")\ndef main(cfg):\n    pass\n\n\n@hydra.main(config_path=CONFIG_DIR, config_name=\"config\")\ndef dynamic(cfg):\n    pass\n\n\ndef plain(cfg):\n    pass\n";
 
-struct CheckOutput {
-    code: i32,
-    stdout: String,
-    stderr: String,
-}
-
-impl CheckOutput {
-    /// The diagnostics of the compact format, one per line.
-    fn lines(&self) -> Vec<&str> {
-        self.stdout
-            .lines()
-            .filter(|line| !line.starts_with("OK - "))
-            .collect()
-    }
-}
-
 fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
-    run_in(dir, &["check"], args)
+    run_compact(dir, &[&["check"], args].concat())
 }
 
 fn call_in(dir: &Path, args: &[&str]) -> CheckOutput {
-    run_in(dir, &["check", "call"], args)
+    run_compact(dir, &[&["check", "call"], args].concat())
 }
 
 /// `hydrust check call` for a launch by [`LAUNCHER`].
 fn launch_in(dir: &Path, args: &[&str]) -> CheckOutput {
-    run_in(dir, &["check", "call", "--main", "launch:main"], args)
-}
-
-fn run_in(dir: &Path, subcommand: &[&str], args: &[&str]) -> CheckOutput {
-    let output = Command::new(HYDRUST)
-        .args(subcommand)
-        .args(args)
-        .args(["--verbosity", "error", "--output-format", "compact"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-
-    CheckOutput {
-        code: output.status.code().unwrap(),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
-}
-
-/// Code that launches a config. hydrust does not read its `version_base`.
-const LAUNCHER: &str =
-    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
-
-fn write(dir: &Path, path: &str, contents: &str) {
-    let path = dir.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
+    run_compact(
+        dir,
+        &[&["check", "call", "--main", "launch:main"], args].concat(),
+    )
 }
 
 /// A config root `conf`, a second root `extra` and a Python package `app`.
 fn workspace() -> TempDir {
-    let dir = TempDir::new().unwrap();
-    write(dir.path(), "launch.py", LAUNCHER);
-    write(dir.path(), "conf/config.yaml", PRIMARY);
-    write(dir.path(), "conf/db/mysql.yaml", "port: 3306\n");
-    write(
-        dir.path(),
-        "extra/experiment/baseline.yaml",
-        "defaults:\n  - /db: sqlite\nname: baseline\n",
-    );
-    write(dir.path(), "extra/experiment/plain.yaml", "name: plain\n");
-    write(dir.path(), "app/__init__.py", "");
-    write(dir.path(), "app/cli.py", MAIN_SOURCE);
-    dir
+    workspace_with(&[
+        ("launch.py", LAUNCHER),
+        ("conf/config.yaml", PRIMARY),
+        ("conf/db/mysql.yaml", "port: 3306\n"),
+        (
+            "extra/experiment/baseline.yaml",
+            "defaults:\n  - /db: sqlite\nname: baseline\n",
+        ),
+        ("extra/experiment/plain.yaml", "name: plain\n"),
+        ("app/__init__.py", ""),
+        ("app/cli.py", MAIN_SOURCE),
+    ])
 }
 
 fn workspace_with_no_hydra_call() -> TempDir {
@@ -415,7 +378,7 @@ fn test_project_file_gives_each_file_its_contexts() {
         ("pyproject.toml", "[[tool.hydrust.context]]"),
     ] {
         let dir = workspace();
-        write(dir.path(), name, &format!("{table}\n{PROJECT_BLOCK}"));
+        write(dir.path(), name, format!("{table}\n{PROJECT_BLOCK}"));
 
         let result = check_in(dir.path(), &["."]);
 
@@ -446,7 +409,7 @@ fn test_a_wildcard_character_in_the_workspace_path_is_literal() {
     write(
         &root,
         "hydrust.toml",
-        &format!("[[context]]\n{PROJECT_BLOCK}"),
+        format!("[[context]]\n{PROJECT_BLOCK}"),
     );
 
     let result = check_in(&root, &["."]);
@@ -464,7 +427,7 @@ fn test_a_file_that_a_context_reaches_counts_as_a_hydra_file() {
     write(
         dir.path(),
         "hydrust.toml",
-        &format!("[[context]]\n{PROJECT_BLOCK}"),
+        format!("[[context]]\n{PROJECT_BLOCK}"),
     );
     let json = Command::new(HYDRUST)
         .args(["check", "extra/experiment", "-v", "error", "-f", "json"])
@@ -504,7 +467,7 @@ fn test_hydrust_toml_wins_over_pyproject() {
     write(
         dir.path(),
         "pyproject.toml",
-        &format!("[[tool.hydrust.context]]\n{PROJECT_BLOCK}"),
+        format!("[[tool.hydrust.context]]\n{PROJECT_BLOCK}"),
     );
     write(
         dir.path(),
@@ -540,11 +503,7 @@ fn test_project_file_is_read_at_the_workspace_root() {
 #[test]
 fn test_project_file_is_found_above_the_workspace_root() {
     let dir = workspace();
-    write(
-        dir.path(),
-        "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
-    );
+    write(dir.path(), "hydrust.toml", PROJECT);
 
     let result = check_in(&dir.path().join("app"), &["../conf"]);
     // A file outside the current directory is shown with its absolute path.
@@ -598,7 +557,7 @@ fn test_a_tool_table_is_reported_in_hydrust_toml_only() {
     write(
         dir.path(),
         "pyproject.toml",
-        &format!("[tool.ruff]\nline-length = 100\n\n{block}"),
+        format!("[tool.ruff]\nline-length = 100\n\n{block}"),
     );
     let result = check_in(dir.path(), &["."]);
     assert_eq!(result.code, 1, "got: {}", result.stderr);
@@ -613,7 +572,7 @@ fn test_run_directive_adds_a_context_to_the_project_file() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\nconfig-dir = \"other\"\n",
+        format!("{PROJECT}config-dir = \"other\"\n"),
     );
     write(dir.path(), "other/db/oracle.yaml", "");
 
@@ -626,7 +585,7 @@ fn test_run_directive_adds_a_context_to_the_project_file() {
     write(
         dir.path(),
         "conf/config.yaml",
-        &format!("# hydrust: run[--main launch:main -cp . -cn config]\n{PRIMARY}"),
+        format!("# hydrust: run[--main launch:main -cp . -cn config]\n{PRIMARY}"),
     );
     let both = check_in(dir.path(), &["conf/config.yaml"]);
     assert_eq!(both.code, 1, "got: {}", both.stderr);
@@ -715,7 +674,7 @@ fn test_unresolved_default_can_be_suppressed() {
     write(
         dir.path(),
         "conf/config.yaml",
-        &format!("# hydrust: ignore[unresolved-default]\n{PRIMARY}"),
+        format!("# hydrust: ignore[unresolved-default]\n{PRIMARY}"),
     );
     assert_eq!(lines(&[]), 0);
 
@@ -774,32 +733,25 @@ fn test_the_version_base_of_main_decides_whether_a_yml_name_is_found() {
 
 /// A model whose `width` only the group `size` supplies, and a `compose` call for it.
 fn inferred_workspace(compose_arguments: &str) -> TempDir {
-    let dir = TempDir::new().unwrap();
-    write(dir.path(), "launch.py", LAUNCHER);
-    write(
-        dir.path(),
-        "models.py",
-        "class Model:\n    def __init__(self, depth: int, width: int): ...\n",
-    );
-    write(
-        dir.path(),
-        "conf/config.yaml",
-        "defaults:\n  - size: small\n  - _self_\nmodel:\n  _target_: models.Model\n  depth: 2\n",
-    );
-    write(
-        dir.path(),
-        "conf/size/small.yaml",
-        "# @package model\nwidth: 1\n",
-    );
-    write(dir.path(), "conf/size/none.yaml", "# @package model\n");
-    write(
-        dir.path(),
-        "tests/test_model.py",
-        &format!(
-            "from hydra import compose, initialize\n\n\ndef test_model():\n    with initialize(config_path=\"../conf\", version_base=None):\n        cfg = compose({compose_arguments})\n"
+    workspace_with(&[
+        ("launch.py", LAUNCHER),
+        (
+            "models.py",
+            "class Model:\n    def __init__(self, depth: int, width: int): ...\n",
         ),
-    );
-    dir
+        (
+            "conf/config.yaml",
+            "defaults:\n  - size: small\n  - _self_\nmodel:\n  _target_: models.Model\n  depth: 2\n",
+        ),
+        ("conf/size/small.yaml", "# @package model\nwidth: 1\n"),
+        ("conf/size/none.yaml", "# @package model\n"),
+        (
+            "tests/test_model.py",
+            &format!(
+                "from hydra import compose, initialize\n\n\ndef test_model():\n    with initialize(config_path=\"../conf\", version_base=None):\n        cfg = compose({compose_arguments})\n"
+            ),
+        ),
+    ])
 }
 
 const MISSING_WIDTH: &str = "conf/config.yaml:5:13: error: [missing-argument] Missing required parameter 'width' for 'Model.__init__'";
@@ -833,7 +785,7 @@ fn test_a_compose_call_is_checked_beside_a_declared_context() {
         write(
             dir.path(),
             "conf/config.yaml",
-            &format!("{header}\n{config}"),
+            format!("{header}\n{config}"),
         );
         if let Some(project) = project {
             write(dir.path(), "hydrust.toml", project);
@@ -921,7 +873,7 @@ fn test_a_rejected_call_hides_the_missing_values_of_the_config() {
         write(
             dir.path(),
             "conf/config.yaml",
-            &config.replace("depth: 2", "depth: ???"),
+            config.replace("depth: 2", "depth: ???"),
         );
         check_in(dir.path(), &["conf"]).stdout
     };
@@ -1037,7 +989,7 @@ fn test_a_compose_call_must_select_every_option() {
         write(
             dir.path(),
             "conf/config.yaml",
-            &config.replace("size: small", "size: ???"),
+            config.replace("size: small", "size: ???"),
         );
         let result = check_in(dir.path(), &["conf"]);
         assert_eq!(result.lines(), Vec::from_iter(expected));
@@ -1051,7 +1003,7 @@ fn test_overrides_in_a_module_level_list_are_read() {
     write(
         dir.path(),
         "tests/test_model.py",
-        &format!("{test}\n\nEXTRA = [\"size=none\"]\n"),
+        format!("{test}\n\nEXTRA = [\"size=none\"]\n"),
     );
     assert_eq!(check_in(dir.path(), &["conf"]).lines(), [MISSING_WIDTH]);
 }
@@ -1071,7 +1023,7 @@ fn test_the_hint_says_why_a_call_is_skipped() {
     write(
         dir.path(),
         "tests/test_model.py",
-        &format!("{test}        compose(\"config\", overrides=[*extra])\n"),
+        format!("{test}        compose(\"config\", overrides=[*extra])\n"),
     );
     let result = check_in(dir.path(), &["conf"]);
     let expected = format!("{hint}. 1 other call is skipped");

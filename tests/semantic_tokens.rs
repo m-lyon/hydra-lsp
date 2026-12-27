@@ -23,21 +23,9 @@ model:
   batch_size: 32
   shuffle: true
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("test.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("test.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");
@@ -75,21 +63,9 @@ func:
   input_dim: 10
   output_dim: 5
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("test.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("test.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");
@@ -125,21 +101,9 @@ model:
   _target_: my.deep.nested.module.ModelClass
   hidden_size: 256
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("test.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("test.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");
@@ -180,21 +144,9 @@ optimizer:
   _target_: torch.optim.Adam
   lr: 0.001
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("test.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("test.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");
@@ -231,21 +183,9 @@ config:
   name: "test_model"
   path: '/tmp/model'
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("test.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("test.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");
@@ -280,19 +220,7 @@ async fn test_semantic_tokens_workspace_config() {
     let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
     ctx.open_document("config.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("config.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("config.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");
@@ -333,21 +261,9 @@ list:
   - item1
   - item2
 "#;
-    ctx.open_document("regular.yaml", content.to_string()).await;
+    ctx.open_document("regular.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("regular.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("regular.yaml").await;
 
     assert!(
         res.is_none(),
@@ -368,21 +284,9 @@ outer:
     _target_: my_module.InnerClass
     value: 42
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("test.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("test.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");
@@ -422,21 +326,9 @@ items:
     beep: ["boop", "bap"]
     bool: [true, false]
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SemanticTokensFullRequest>(SemanticTokensParams {
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri("test.yaml"),
-            },
-        })
-        .await;
+    let res = ctx.semantic_tokens("test.yaml").await;
 
     if let Some(SemanticTokensResult::Tokens(tokens)) = res {
         assert!(!tokens.data.is_empty(), "Should have semantic tokens");

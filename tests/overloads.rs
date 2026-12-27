@@ -9,27 +9,9 @@ use tower_lsp::lsp_types::*;
 use crate::common::*;
 
 async fn hover_text(ctx: &mut TestContext, path: &str, content: &str) -> String {
-    ctx.open_document(path, content.to_string()).await;
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri(path),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
-    match res.expect("expected hover").contents {
-        HoverContents::Markup(markup) => markup.value,
-        other => panic!("expected markup hover, got {other:?}"),
-    }
+    ctx.open_document(path, content).await;
+    let hover = ctx.hover_text(path, Position::new(2, 13)).await;
+    hover.expect("expected hover")
 }
 
 #[tokio::test]
@@ -93,28 +75,10 @@ async fn test_goto_definition_lands_on_matching_overload_and_implementation() {
 
     ctx.open_document(
         "goto.yaml",
-        "# @hydra\nf:\n  _target_: overloaded.load\n  path: a.bin\n  binary: true\n".to_string(),
+        "# @hydra\nf:\n  _target_: overloaded.load\n  path: a.bin\n  binary: true\n",
     )
     .await;
-    let res = ctx
-        .request::<request::GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 24,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("goto.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-            partial_result_params: PartialResultParams {
-                partial_result_token: None,
-            },
-        })
-        .await;
+    let res = ctx.goto_definition("goto.yaml", Position::new(2, 24)).await;
 
     let Some(GotoDefinitionResponse::Array(locations)) = res else {
         panic!("expected one location per definition, got {res:?}");
@@ -139,26 +103,10 @@ async fn test_signature_help_activates_matching_overload() {
 
     ctx.open_document(
         "sig.yaml",
-        "# @hydra\nf:\n  _target_: overloaded.load\n  path: a.bin\n  binary: true\n".to_string(),
+        "# @hydra\nf:\n  _target_: overloaded.load\n  path: a.bin\n  binary: true\n",
     )
     .await;
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 4,
-                    character: 4,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("sig.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("sig.yaml", Position::new(4, 4)).await;
 
     let sig_help = res.expect("expected signature help");
     let labels: Vec<&str> = sig_help

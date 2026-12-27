@@ -1,48 +1,17 @@
 //! End-to-end tests for the composition of a launch through `hydrust check` and
 //! `hydrust check call`: the `invalid-runtime-context` and `unsupported-override` rules.
 
-use std::fs;
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 use tempfile::TempDir;
 
-const HYDRUST: &str = env!("CARGO_BIN_EXE_hydrust");
-
-struct CheckOutput {
-    code: i32,
-    stdout: String,
-    stderr: String,
-}
-
-impl CheckOutput {
-    /// The diagnostics of the compact format, one per line.
-    fn lines(&self) -> Vec<&str> {
-        self.stdout
-            .lines()
-            .filter(|line| !line.starts_with("OK - "))
-            .collect()
-    }
-}
-
-fn run_in(dir: &Path, subcommand: &[&str], args: &[&str]) -> CheckOutput {
-    let output = Command::new(HYDRUST)
-        .args(subcommand)
-        .args(args)
-        .args(["--verbosity", "error", "--output-format", "compact"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-
-    CheckOutput {
-        code: output.status.code().unwrap(),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
-}
+use crate::common::cli::{CheckOutput, run_compact, workspace_with};
+use crate::common::files::{LAUNCHER, PROJECT, write};
 
 fn check_in(dir: &Path, args: &[&str]) -> CheckOutput {
-    run_in(dir, &["check"], args)
+    run_compact(dir, &[&["check"], args].concat())
 }
 
 /// `hydrust check call --main launch:main -cp conf -cn config`, with `overrides`.
@@ -52,17 +21,7 @@ fn call_in(dir: &Path, overrides: &[&str]) -> CheckOutput {
         .chain(overrides)
         .copied()
         .collect();
-    run_in(dir, &["check", "call"], &args)
-}
-
-/// Code that launches a config. hydrust does not read its `version_base`.
-const LAUNCHER: &str =
-    "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
-
-fn write(dir: &Path, path: &str, contents: &str) {
-    let path = dir.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
+    run_compact(dir, &[&["check", "call"], args.as_slice()].concat())
 }
 
 /// The `incomplete-runtime-context` hint at `place`.
@@ -76,17 +35,16 @@ const PRIMARY: &str = "defaults:\n  - db: mysql\nname: app\n";
 
 /// A config root `conf` with a primary config, the group `db` and the group `experiment`.
 fn workspace() -> TempDir {
-    let dir = TempDir::new().unwrap();
-    write(dir.path(), "launch.py", LAUNCHER);
-    write(dir.path(), "conf/config.yaml", PRIMARY);
-    write(dir.path(), "conf/db/mysql.yaml", "port: 3306\n");
-    write(dir.path(), "conf/db/postgres.yaml", "port: 5432\n");
-    write(
-        dir.path(),
-        "conf/experiment/baseline.yaml",
-        "# @package _global_\ndefaults:\n  - override /db: postgres\nname: baseline\n",
-    );
-    dir
+    workspace_with(&[
+        ("launch.py", LAUNCHER),
+        ("conf/config.yaml", PRIMARY),
+        ("conf/db/mysql.yaml", "port: 3306\n"),
+        ("conf/db/postgres.yaml", "port: 5432\n"),
+        (
+            "conf/experiment/baseline.yaml",
+            "# @package _global_\ndefaults:\n  - override /db: postgres\nname: baseline\n",
+        ),
+    ])
 }
 
 const NO_CONTEXT_BASELINE: &str = "conf/experiment/baseline.yaml:2:1: hint: [no-runtime-context] No runtime context: the defaults list is not checked";
@@ -479,7 +437,7 @@ fn test_a_project_context_reports_at_the_start_of_the_file() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[\"+experiment=*\"], [\"db=oracle\"]]\n",
+        format!("{PROJECT}overrides = [[\"+experiment=*\"], [\"db=oracle\"]]\n"),
     );
 
     let result = check_in(dir.path(), &["conf/config.yaml"]);
@@ -551,7 +509,7 @@ fn test_no_expand_checks_the_primary_config_without_the_override() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"seed=1\"]\n",
+        format!("{PROJECT}overrides = [\"+experiment=*\", \"seed=1\"]\n"),
     );
     let no_seed = |path: &str| {
         format!(
@@ -604,7 +562,7 @@ fn test_a_sweep_function_beside_a_wildcard_option_is_reported_once() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\", \"db.port=range(1,3)\"]\n",
+        format!("{PROJECT}overrides = [\"+experiment=*\", \"db.port=range(1,3)\"]\n"),
     );
     write(
         dir.path(),
@@ -646,22 +604,20 @@ const MODEL_SOURCE: &str =
 /// A config root whose primary config builds `my_app.models.Model`, with `size` from the
 /// primary config and `name` from the option of `db`.
 fn model_workspace() -> TempDir {
-    let dir = TempDir::new().unwrap();
-    write(dir.path(), "launch.py", LAUNCHER);
-    write(dir.path(), "my_app/__init__.py", "");
-    write(dir.path(), "my_app/models.py", MODEL_SOURCE);
-    write(
-        dir.path(),
-        "conf/config.yaml",
-        "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
-    );
-    write(
-        dir.path(),
-        "conf/db/mysql.yaml",
-        "# @package _global_\nmodel:\n  name: main\n  port: 3306\n",
-    );
-    write(dir.path(), "conf/db/postgres.yaml", "port: 5432\n");
-    dir
+    workspace_with(&[
+        ("launch.py", LAUNCHER),
+        ("my_app/__init__.py", ""),
+        ("my_app/models.py", MODEL_SOURCE),
+        (
+            "conf/config.yaml",
+            "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysql\n  - _self_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n",
+        ),
+        (
+            "conf/db/mysql.yaml",
+            "# @package _global_\nmodel:\n  name: main\n  port: 3306\n",
+        ),
+        ("conf/db/postgres.yaml", "port: 5432\n"),
+    ])
 }
 
 const FRAGMENT_MODEL: &str = "optim:\n  _target_: my_app.models.Model\n  size: 1\n";
@@ -676,7 +632,7 @@ fn test_a_marked_fragment_checked_alone_has_no_missing_argument() {
         write(
             dir.path(),
             path,
-            &format!("{header}\n{FRAGMENT_MODEL}  extra: 1\n"),
+            format!("{header}\n{FRAGMENT_MODEL}  extra: 1\n"),
         );
         let result = check_in(dir.path(), &[path]);
         let lines: Vec<String> = result.lines().into_iter().map(str::to_string).collect();
@@ -707,16 +663,12 @@ fn test_a_missing_value_in_a_fragment_is_reported_only_in_a_launch_that_loads_it
     write(dir.path(), path, model);
     assert_eq!(check_in(dir.path(), &[path]).lines(), [missing(5)]);
 
-    write(dir.path(), path, &format!("# hydrust: fragment\n{model}"));
+    write(dir.path(), path, format!("# hydrust: fragment\n{model}"));
     assert_eq!(check_in(dir.path(), &[path]).lines(), Vec::<&str>::new());
 
     // The project file makes the file a fragment, with no mark.
     write(dir.path(), path, model);
-    write(
-        dir.path(),
-        "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
-    );
+    write(dir.path(), "hydrust.toml", PROJECT);
     assert_eq!(check_in(dir.path(), &[path]).lines(), Vec::<&str>::new());
     assert_eq!(check_in(dir.path(), &["conf"]).lines(), [missing(5)]);
 
@@ -728,11 +680,7 @@ fn test_a_missing_value_in_a_fragment_is_reported_only_in_a_launch_that_loads_it
 #[test]
 fn test_a_file_that_no_block_makes_runnable_is_a_fragment() {
     let dir = model_workspace();
-    write(
-        dir.path(),
-        "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
-    );
+    write(dir.path(), "hydrust.toml", PROJECT);
     write(dir.path(), "conf/optim/adam.yaml", FRAGMENT_MODEL);
 
     let result = check_in(dir.path(), &["conf/optim/adam.yaml"]);
@@ -821,11 +769,7 @@ fn test_a_fragment_that_the_project_file_names_gets_a_warning() {
         ),
         ("main = \"app:main\"", mark, vec![]),
     ] {
-        write(
-            dir.path(),
-            "hydrust.toml",
-            &format!("[[context]]\n{keys}\n"),
-        );
+        write(dir.path(), "hydrust.toml", format!("[[context]]\n{keys}\n"));
         write(dir.path(), "conf/db/base.yaml", content);
 
         let result = check_in(dir.path(), &["conf/db/base.yaml"]);
@@ -963,7 +907,7 @@ fn test_a_problem_of_several_launches_outside_the_given_paths_is_reported_once()
         write(
             dir.path(),
             &format!("conf/experiment/{name}.yaml"),
-            &format!("# @package _global_\nname: {name}\n"),
+            format!("# @package _global_\nname: {name}\n"),
         );
     }
 
@@ -990,7 +934,7 @@ fn test_a_replaced_target_is_not_checked_alone() {
     write(
         dir.path(),
         "my_app/models.py",
-        &format!("{MODEL_SOURCE}class Derived:\n    def __init__(self, size: int) -> None: ...\n"),
+        format!("{MODEL_SOURCE}class Derived:\n    def __init__(self, size: int) -> None: ...\n"),
     );
     write(
         dir.path(),
@@ -1001,7 +945,7 @@ fn test_a_replaced_target_is_not_checked_alone() {
         write(
             dir.path(),
             "conf/config.yaml",
-            &format!(
+            format!(
                 "# hydrust: run[--main launch:main -cp . -cn config{run}]\ndefaults:\n  - model: base\n  - _self_\n{rest}"
             ),
         );
@@ -1054,7 +998,7 @@ fn test_an_unresolved_target_is_reported_where_it_is_written() {
         write(
             dir.path(),
             "conf/model/resnet.yaml",
-            &format!("_target_: {target}\nsize: 1\nname: a\n"),
+            format!("_target_: {target}\nsize: 1\nname: a\n"),
         );
     };
 
@@ -1127,31 +1071,24 @@ fn test_a_loaded_config_that_does_not_parse_is_reported() {
 
 /// A primary config whose `val` is `value`, with a mapping that merges onto it.
 fn data_workspace(value: &str) -> TempDir {
-    let dir = TempDir::new().unwrap();
-    write(dir.path(), "launch.py", LAUNCHER);
-    write(
-        dir.path(),
-        "app/__init__.py",
-        "class Data:\n    def __init__(self, root, batch: int): ...\n",
-    );
-    write(
-        dir.path(),
-        "conf/config.yaml",
-        &format!(
-            "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - _self_\n  - model: base\n  - exp: fast\ntrain:\n  _target_: app.Data\n  root: /d\n  batch: 8\nval: {value}\nmodel:\n  batch: 8\n"
+    workspace_with(&[
+        ("launch.py", LAUNCHER),
+        (
+            "app/__init__.py",
+            "class Data:\n    def __init__(self, root, batch: int): ...\n",
         ),
-    );
-    write(
-        dir.path(),
-        "conf/model/base.yaml",
-        "_target_: app.Data\nroot: /d\n",
-    );
-    write(
-        dir.path(),
-        "conf/exp/fast.yaml",
-        "# @package _global_\nval:\n  bogus: 2\n",
-    );
-    dir
+        (
+            "conf/config.yaml",
+            &format!(
+                "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - _self_\n  - model: base\n  - exp: fast\ntrain:\n  _target_: app.Data\n  root: /d\n  batch: 8\nval: {value}\nmodel:\n  batch: 8\n"
+            ),
+        ),
+        ("conf/model/base.yaml", "_target_: app.Data\nroot: /d\n"),
+        (
+            "conf/exp/fast.yaml",
+            "# @package _global_\nval:\n  bogus: 2\n",
+        ),
+    ])
 }
 
 const NOPE: &str = "conf/config.yaml:1:1: error: [invalid-runtime-context] Hydra rejects the override `nope=2`: Could not override `nope`: the config has no such key. To add the key, use `+nope=2`";
@@ -1215,7 +1152,7 @@ fn test_a_node_above_an_unknown_value_is_still_checked() {
         write(
             dir.path(),
             "conf/config.yaml",
-            &format!(
+            format!(
                 "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults: [_self_, {{exp: fast}}]\ntrain:\n  _target_: app.Data\n  root: /d\n{batch}"
             ),
         );
@@ -1248,13 +1185,13 @@ fn test_a_node_above_an_unknown_value_is_still_checked() {
 
 #[test]
 fn test_hydra_keys_can_be_interpolations() {
-    let dir = TempDir::new().unwrap();
-    write(dir.path(), "launch.py", LAUNCHER);
-    write(
-        dir.path(),
-        "app/__init__.py",
-        "class Data:\n    def __init__(self, root, batch: int, *, seed: int): ...\n",
-    );
+    let dir = workspace_with(&[
+        ("launch.py", LAUNCHER),
+        (
+            "app/__init__.py",
+            "class Data:\n    def __init__(self, root, batch: int, *, seed: int): ...\n",
+        ),
+    ]);
     for header in ["", "# hydrust: run[--main launch:main -cp . -cn config]\n"] {
         let check = |node: &str| {
             let config =
@@ -1310,7 +1247,7 @@ fn test_the_incomplete_hint_can_be_turned_off() {
         write(
             dir.path(),
             "conf/exp/fast.yaml",
-            &format!("# @package _global_\n{header}val:{comment}\n  bogus: 2\n"),
+            format!("# @package _global_\n{header}val:{comment}\n  bogus: 2\n"),
         );
     };
     let rule = "incomplete-runtime-context";
@@ -1334,7 +1271,7 @@ fn test_a_hint_of_several_launches_is_reported_once() {
     write(
         dir.path(),
         "hydrust.toml",
-        "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [[], [\"train.batch=9\"]]\n",
+        format!("{PROJECT}overrides = [[], [\"train.batch=9\"]]\n"),
     );
     assert_eq!(check_in(dir.path(), &["conf"]).lines(), [VAL_NOT_CHECKED]);
 }

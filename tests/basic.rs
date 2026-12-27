@@ -33,7 +33,7 @@ key: value
 nested:
   another_key: another_value
 "#;
-    ctx.open_document("regular.yaml", content.to_string()).await;
+    ctx.open_document("regular.yaml", content).await;
 
     insta::assert_snapshot!("non_hydra_file", "Non-Hydra YAML file opened");
 }

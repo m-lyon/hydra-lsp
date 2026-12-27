@@ -21,7 +21,6 @@ mod common;
 use std::fs;
 
 use tower_lsp::lsp_types::notification::DidChangeWatchedFiles;
-use tower_lsp::lsp_types::request::GotoDefinition;
 use tower_lsp::lsp_types::*;
 
 use crate::common::*;
@@ -43,29 +42,6 @@ fn target_position(content: &str, needle: &str) -> Position {
     }
 }
 
-/// Request goto-definition at `position` in `doc`.
-async fn goto(
-    ctx: &mut TestContext,
-    doc: &str,
-    position: Position,
-) -> Option<GotoDefinitionResponse> {
-    ctx.request::<GotoDefinition>(GotoDefinitionParams {
-        text_document_position_params: TextDocumentPositionParams {
-            position,
-            text_document: TextDocumentIdentifier {
-                uri: ctx.doc_uri(doc),
-            },
-        },
-        work_done_progress_params: WorkDoneProgressParams {
-            work_done_token: None,
-        },
-        partial_result_params: PartialResultParams {
-            partial_result_token: None,
-        },
-    })
-    .await
-}
-
 /// Assert a goto response resolved to a file whose path ends with `suffix`.
 fn assert_resolved_to(res: &Option<GotoDefinitionResponse>, suffix: &str) {
     match res {
@@ -78,17 +54,6 @@ fn assert_resolved_to(res: &Option<GotoDefinitionResponse>, suffix: &str) {
         }
         other => panic!("expected a scalar goto result ending in {suffix:?}, got {other:?}"),
     }
-}
-
-/// Notify the server of a single watched-file change.
-async fn notify_change(ctx: &mut TestContext, doc: &str, typ: FileChangeType) {
-    ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
-        changes: vec![FileEvent {
-            uri: ctx.doc_uri(doc),
-            typ,
-        }],
-    })
-    .await;
 }
 
 /// The server must ask the client to watch the expected globs via dynamic
@@ -149,12 +114,12 @@ async fn test_watched_create_resolves_new_module() {
 
     let yaml = "# @hydra\nnode:\n  _target_: brand_new_module.NewClass\n";
     fs::write(ctx.workspace.path().join("new_config.yaml"), yaml).unwrap();
-    ctx.open_document("new_config.yaml", yaml.to_string()).await;
+    ctx.open_document("new_config.yaml", yaml).await;
 
     let pos = target_position(yaml, "brand_new_module.NewClass");
 
     // Before the module exists, the target must not resolve.
-    let before = goto(&mut ctx, "new_config.yaml", pos).await;
+    let before = ctx.goto_definition("new_config.yaml", pos).await;
     assert!(
         before.is_none(),
         "target should not resolve before the module is created, got {before:?}"
@@ -166,10 +131,11 @@ async fn test_watched_create_resolves_new_module() {
         "class NewClass:\n    \"\"\"A brand new class.\"\"\"\n    pass\n",
     )
     .unwrap();
-    notify_change(&mut ctx, "brand_new_module.py", FileChangeType::CREATED).await;
+    ctx.notify_watched("brand_new_module.py", FileChangeType::CREATED)
+        .await;
 
     // The create must now be observed without any config change.
-    let after = goto(&mut ctx, "new_config.yaml", pos).await;
+    let after = ctx.goto_definition("new_config.yaml", pos).await;
     assert_resolved_to(&after, "brand_new_module.py");
 }
 
@@ -182,12 +148,11 @@ async fn test_watched_create_resolves_nested_module() {
 
     let yaml = "# @hydra\nnode:\n  _target_: pkg.sub.new_mod.NestedClass\n";
     fs::write(ctx.workspace.path().join("nested_config.yaml"), yaml).unwrap();
-    ctx.open_document("nested_config.yaml", yaml.to_string())
-        .await;
+    ctx.open_document("nested_config.yaml", yaml).await;
 
     let pos = target_position(yaml, "pkg.sub.new_mod.NestedClass");
 
-    let before = goto(&mut ctx, "nested_config.yaml", pos).await;
+    let before = ctx.goto_definition("nested_config.yaml", pos).await;
     assert!(
         before.is_none(),
         "nested target should not resolve before creation, got {before:?}"
@@ -204,9 +169,10 @@ async fn test_watched_create_resolves_nested_module() {
         "class NestedClass:\n    pass\n",
     )
     .unwrap();
-    notify_change(&mut ctx, "pkg/sub/new_mod.py", FileChangeType::CREATED).await;
+    ctx.notify_watched("pkg/sub/new_mod.py", FileChangeType::CREATED)
+        .await;
 
-    let after = goto(&mut ctx, "nested_config.yaml", pos).await;
+    let after = ctx.goto_definition("nested_config.yaml", pos).await;
     assert_resolved_to(&after, "new_mod.py");
 }
 
@@ -227,18 +193,19 @@ async fn test_watched_delete_unresolves_module() {
     // immediately.
     let yaml = "# @hydra\nnode:\n  _target_: my_module.DataLoader\n";
     fs::write(ctx.workspace.path().join("del_config.yaml"), yaml).unwrap();
-    ctx.open_document("del_config.yaml", yaml.to_string()).await;
+    ctx.open_document("del_config.yaml", yaml).await;
 
     let pos = target_position(yaml, "my_module.DataLoader");
 
-    let before = goto(&mut ctx, "del_config.yaml", pos).await;
+    let before = ctx.goto_definition("del_config.yaml", pos).await;
     assert_resolved_to(&before, "my_module.py");
 
     // Delete the module on disk and notify the server.
     fs::remove_file(ctx.workspace.path().join("my_module.py")).unwrap();
-    notify_change(&mut ctx, "my_module.py", FileChangeType::DELETED).await;
+    ctx.notify_watched("my_module.py", FileChangeType::DELETED)
+        .await;
 
-    let after = goto(&mut ctx, "del_config.yaml", pos).await;
+    let after = ctx.goto_definition("del_config.yaml", pos).await;
     assert!(
         after.is_none(),
         "target should stop resolving after the module is deleted, got {after:?}"
@@ -297,10 +264,10 @@ async fn test_watched_pth_change_under_symlinked_venv() {
 
     let yaml = "# @hydra\nnode:\n  _target_: editable_pkg.lib.Thing\n";
     fs::write(ctx.workspace.path().join("pth_config.yaml"), yaml).unwrap();
-    ctx.open_document("pth_config.yaml", yaml.to_string()).await;
+    ctx.open_document("pth_config.yaml", yaml).await;
     let pos = target_position(yaml, "editable_pkg.lib.Thing");
 
-    let before = goto(&mut ctx, "pth_config.yaml", pos).await;
+    let before = ctx.goto_definition("pth_config.yaml", pos).await;
     assert!(
         before.is_none(),
         "should not resolve before the .pth names the source, got {before:?}"
@@ -322,6 +289,6 @@ async fn test_watched_pth_change_under_symlinked_venv() {
     })
     .await;
 
-    let after = goto(&mut ctx, "pth_config.yaml", pos).await;
+    let after = ctx.goto_definition("pth_config.yaml", pos).await;
     assert_resolved_to(&after, "editable_pkg/lib.py");
 }

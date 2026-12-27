@@ -6,9 +6,9 @@ mod common;
 use std::fs;
 
 use tower_lsp::lsp_types::notification::DidChangeWatchedFiles;
-use tower_lsp::lsp_types::request::GotoDefinition;
 use tower_lsp::lsp_types::*;
 
+use crate::common::files::{installed, write_venv};
 use crate::common::*;
 
 const APP: &str = r#"from dataclasses import dataclass
@@ -33,47 +33,17 @@ def main(cfg): ...
 
 const PRIMARY: &str = "defaults:\n  - base_schema\n  - db: mysql\n  - _self_\nepoch: 20\n";
 
-fn write(ctx: &TestContext, path: &str, contents: &str) {
-    let path = ctx.workspace.path().join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let previous = fs::metadata(&path).and_then(|data| data.modified()).ok();
-    fs::write(&path, contents).unwrap();
-    // The server sees a change through the modification time.
-    if let Some(previous) = previous {
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(previous + std::time::Duration::from_secs(1)))
-            .unwrap();
-    }
-}
-
 fn context() -> TestContext {
     let ctx = TestContext::new(TestWorkspace::Simple);
-    write(&ctx, "app.py", APP);
-    write(&ctx, "conf/config.yaml", PRIMARY);
+    ctx.write("app.py", APP);
+    ctx.write("conf/config.yaml", PRIMARY);
     ctx
 }
 
 /// The definitions at a position of the primary config, as `(file, line, character)`.
 async fn definitions(ctx: &mut TestContext, line: u32, character: u32) -> Vec<(String, u32, u32)> {
-    let uri = ctx.doc_uri("conf/config.yaml");
-    let response = ctx
-        .request::<GotoDefinition>(GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri },
-                position: Position::new(line, character),
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
-        .await;
-    let locations = match response {
-        None => Vec::new(),
-        Some(GotoDefinitionResponse::Scalar(location)) => vec![location],
-        Some(GotoDefinitionResponse::Array(locations)) => locations,
-        Some(other) => panic!("unexpected {other:?}"),
-    };
+    let position = Position::new(line, character);
+    let locations = ctx.definitions("conf/config.yaml", position).await;
     locations
         .into_iter()
         .map(|location| {
@@ -88,8 +58,7 @@ async fn definitions(ctx: &mut TestContext, line: u32, character: u32) -> Vec<(S
 async fn an_entry_opens_the_dataclass_or_the_store_call() {
     let mut ctx = context();
     ctx.initialize().await;
-    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", PRIMARY).await;
 
     // `- base_schema`, a dataclass.
     assert_eq!(
@@ -104,30 +73,17 @@ async fn an_entry_opens_the_dataclass_or_the_store_call() {
     assert_eq!(definitions(&mut ctx, 3, 6).await, []);
 
     // Two files can store the config, so both are given.
-    write(
-        &ctx,
-        "app.py",
-        &format!("{APP}\nif FAST:\n    import other\n"),
-    );
-    changed(&mut ctx, "app.py", FileChangeType::CHANGED).await;
-    write(
-        &ctx,
-        "other.py",
+    ctx.write("app.py", &format!("{APP}\nif FAST:\n    import other\n"));
+    ctx.notify_watched("app.py", FileChangeType::CHANGED).await;
+    ctx.write("other.py",
         "from hydra.core.config_store import ConfigStore\n\nConfigStore.instance().store(name=\"base_schema\", node={})\n",
     );
-    changed(&mut ctx, "other.py", FileChangeType::CREATED).await;
+    ctx.notify_watched("other.py", FileChangeType::CREATED)
+        .await;
     assert_eq!(
         definitions(&mut ctx, 1, 6).await,
         [("app.py".to_string(), 7, 6), ("other.py".to_string(), 2, 0)]
     );
-}
-
-async fn changed(ctx: &mut TestContext, path: &str, typ: FileChangeType) {
-    let uri = ctx.doc_uri(path);
-    ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
-        changes: vec![FileEvent { uri, typ }],
-    })
-    .await;
 }
 
 async fn next_messages(ctx: &mut TestContext) -> Vec<String> {
@@ -141,7 +97,7 @@ async fn a_change_to_the_dataclass_refreshes_the_open_config() {
     let mut ctx = context();
     // Hydra rejects the key `db` too, because the dataclass has no such field.
     let config = PRIMARY.replace("  - db: mysql\n", "");
-    write(&ctx, "conf/config.yaml", &config);
+    ctx.write("conf/config.yaml", &config);
     ctx.initialize().await;
     ctx.open_document("conf/config.yaml", config).await;
     assert_eq!(
@@ -151,8 +107,8 @@ async fn a_change_to_the_dataclass_refreshes_the_open_config() {
         ]
     );
 
-    write(&ctx, "app.py", &APP.replace("epochs", "epoch"));
-    changed(&mut ctx, "app.py", FileChangeType::CHANGED).await;
+    ctx.write("app.py", &APP.replace("epochs", "epoch"));
+    ctx.notify_watched("app.py", FileChangeType::CHANGED).await;
     assert_eq!(next_messages(&mut ctx).await, [""; 0]);
 }
 
@@ -167,25 +123,15 @@ async fn messages_until(ctx: &mut TestContext, is_last: impl Fn(&[String]) -> bo
 /// A project whose code imports the installed module `lib`, and the settings to find it.
 fn context_with_library() -> (TestContext, String, serde_json::Value) {
     let ctx = context();
-    let site_packages = match cfg!(windows) {
-        true => ".venv/Lib/site-packages",
-        false => ".venv/lib/python3.12/site-packages",
-    };
-    let home = ctx.workspace.path().join("base/bin");
-    fs::create_dir_all(&home).unwrap();
-    let settings = format!("home = {}\nversion = 3.12.0\n", home.display());
-    write(&ctx, ".venv/pyvenv.cfg", &settings);
-    let path = format!("{site_packages}/lib.py");
-    write(&ctx, &path, "");
-    write(
-        &ctx,
+    write_venv(ctx.workspace.path(), ".venv", &[("lib.py", "")]);
+    ctx.write(
         "app.py",
         &APP.replace("import hydra\n", "import hydra\nimport lib\n"),
     );
-    write(&ctx, "conf/config.yaml", EXTRA);
+    ctx.write("conf/config.yaml", EXTRA);
     let interpreter = ctx.workspace.path().join(".venv");
     let settings = serde_json::json!({ "pythonInterpreter": interpreter.to_str().unwrap() });
-    (ctx, path, settings)
+    (ctx, installed(".venv", "lib.py"), settings)
 }
 
 const EXTRA: &str = "defaults:\n  - extra\n  - _self_\n";
@@ -206,18 +152,15 @@ async fn a_pull_client_pulls_again_after_the_search_of_the_installed_packages() 
         ..hydrust::NegotiatedFeatures::default()
     };
     ctx.initialize_with(features, Some(settings)).await;
-    ctx.open_document("conf/config.yaml", EXTRA.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", EXTRA).await;
     let (id, _) = ctx.recv_request("workspace/diagnostic/refresh").await;
     ctx.reply_ok(id).await;
-    let params = serde_json::json!({ "textDocument": { "uri": ctx.doc_uri("conf/config.yaml") } });
-    let report = ctx
-        .request::<request::DocumentDiagnosticRequest>(serde_json::from_value(params).unwrap())
-        .await;
-    let report = serde_json::to_string(&report).unwrap();
+    let messages = ctx.pull("conf/config.yaml").await;
     assert!(
-        report.contains("Could not find the config `extra`"),
-        "{report}"
+        messages
+            .iter()
+            .any(|message| message.contains("Could not find the config `extra`")),
+        "{messages:?}"
     );
 }
 
@@ -225,11 +168,10 @@ async fn a_pull_client_pulls_again_after_the_search_of_the_installed_packages() 
 async fn a_change_to_an_installed_package_refreshes_the_open_config() {
     let (mut ctx, library, settings) = context_with_library();
     ctx.initialize_with_settings(settings).await;
-    ctx.open_document("conf/config.yaml", EXTRA.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", EXTRA).await;
     messages_until(&mut ctx, is_extra_missing).await;
 
-    write(&ctx, &library, STORES_EXTRA);
+    ctx.write(&library, STORES_EXTRA);
     // The server knows an installed file by its canonical path.
     let library = fs::canonicalize(ctx.workspace.path().join(&library)).unwrap();
     ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
@@ -247,8 +189,7 @@ async fn a_setting_turns_the_support_off() {
     let mut ctx = context();
     ctx.initialize_with_settings(serde_json::json!({ "enableConfigStore": false }))
         .await;
-    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
-        .await;
+    ctx.open_document("conf/config.yaml", PRIMARY).await;
     let found = next_messages(&mut ctx).await;
     assert_eq!(found.len(), 2, "{found:?}");
     for message in &found {

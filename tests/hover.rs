@@ -21,20 +21,7 @@ async fn test_hover_on_class_target() {
         .unwrap();
 
     let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: target_line as u32,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("config.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
+        .hover("config.yaml", Position::new(target_line as u32, 13))
         .await;
 
     if let Some(hover) = res {
@@ -62,25 +49,10 @@ test:
   input_dim: 10
   output_dim: 5
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Position should be on line 2 where _target_ is (0-indexed)
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.hover("test.yaml", Position::new(2, 13)).await;
 
     if let Some(hover) = res {
         match hover.contents {
@@ -106,25 +78,10 @@ test:
   _target_: my_module.DataLoader
   batch_size: 32
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Try hovering on a parameter line (not _target_)
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.hover("test.yaml", Position::new(3, 5)).await;
 
     assert!(res.is_none(), "Should not get hover on non-target line");
 }
@@ -139,24 +96,9 @@ test:
   _target_: my_module.my_long_func
   param1: value1
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 16,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
     if let Some(hover) = res {
         match hover.contents {
             HoverContents::Markup(markup) => {
@@ -181,24 +123,9 @@ test:
   _target_: my_module.MyReallyReallyLongClassNameToTestLine
   some_parameter: value1
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 16,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
     if let Some(hover) = res {
         match hover.contents {
             HoverContents::Markup(markup) => {
@@ -225,24 +152,9 @@ test:
   name: "test"
   value: 42
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 16,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
 
     if let Some(hover) = res {
         match hover.contents {
@@ -271,24 +183,9 @@ test:
   name: "test"
   value: 42
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::HoverRequest>(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 16,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.hover("test.yaml", Position::new(2, 16)).await;
 
     if let Some(hover) = res {
         match hover.contents {
@@ -314,7 +211,7 @@ async fn test_hover_on_flow_mapping_targets_on_one_line() {
     let content = r#"# @hydra
 test: {loader: {_target_: my_module.DataLoader}, model: {_target_: my_module.create_model}}
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
     let line = content.lines().nth(1).unwrap();
 
     for (needle, expected) in [
@@ -322,19 +219,7 @@ test: {loader: {_target_: my_module.DataLoader}, model: {_target_: my_module.cre
         ("my_module.create", "create_model"),
     ] {
         let character = (line.find(needle).unwrap() + needle.len()) as u32;
-        let res = ctx
-            .request::<request::HoverRequest>(HoverParams {
-                text_document_position_params: TextDocumentPositionParams {
-                    position: Position { line: 1, character },
-                    text_document: TextDocumentIdentifier {
-                        uri: ctx.doc_uri("test.yaml"),
-                    },
-                },
-                work_done_progress_params: WorkDoneProgressParams {
-                    work_done_token: None,
-                },
-            })
-            .await;
+        let res = ctx.hover("test.yaml", Position::new(1, character)).await;
 
         let Some(Hover {
             contents: HoverContents::Markup(markup),

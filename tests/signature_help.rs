@@ -14,25 +14,9 @@ test:
   _target_: my_module.DataLoader
   batch_size: 32
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 5)).await;
 
     if let Some(sig_help) = res {
         assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -62,25 +46,9 @@ test:
   _target_: my_module.create_model
   input_dim: 10
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 5)).await;
 
     if let Some(sig_help) = res {
         assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -108,26 +76,10 @@ test:
   _target_: my_module.DataLoader
   batch_size: 32
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor on the _target_ line itself
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 2,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(2, 13)).await;
 
     assert!(
         res.is_none(),
@@ -147,66 +99,18 @@ test:
   output_dim: 20
   hidden_dim: 30
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Check input_dim (index 0)
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 5)).await;
     assert_eq!(res.unwrap().active_parameter, Some(0));
 
     // Check output_dim (index 1)
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 4,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(4, 5)).await;
     assert_eq!(res.unwrap().active_parameter, Some(1));
 
     // Check hidden_dim (index 2)
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 5,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(5, 5)).await;
     assert_eq!(res.unwrap().active_parameter, Some(2));
 }
 
@@ -220,25 +124,9 @@ test:
   _target_: my_module.create_model
   nonexistent_param: 10
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 5)).await;
 
     if let Some(sig_help) = res {
         assert!(
@@ -273,26 +161,10 @@ test:
     - 20
   keyword_only: value
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor on first positional arg (line 4: "    - 10")
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 4,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(4, 5)).await;
 
     let sig_help = res.expect("Expected signature help for positional arg");
     assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -305,23 +177,7 @@ test:
     );
 
     // Cursor on second positional arg (line 5: "    - 20") — should highlight regular (index 1)
-    let res2 = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 5,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res2 = ctx.signature_help("test.yaml", Position::new(5, 5)).await;
 
     let sig_help2 = res2.expect("Expected signature help for second positional arg");
     assert_eq!(
@@ -342,25 +198,9 @@ test:
   _target_: my_module.complex_function
   keyword_only: value
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 5)).await;
 
     let sig_help = res.expect("Expected signature help for keyword_only");
     let params = sig_help.signatures[0]
@@ -397,26 +237,10 @@ test:
     - hello
   some_kwarg: world
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor on positional arg — should highlight *args
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 4,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(4, 5)).await;
 
     let sig_help = res.expect("Expected signature help for positional arg");
     assert_eq!(
@@ -426,23 +250,7 @@ test:
     );
 
     // Cursor on keyword arg — should highlight **kwargs since it's an unknown kwarg
-    let res2 = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 5,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res2 = ctx.signature_help("test.yaml", Position::new(5, 5)).await;
 
     let sig_help2 = res2.expect("Expected signature help for kwarg");
     assert!(!sig_help2.signatures.is_empty());
@@ -476,26 +284,10 @@ test:
   _args_: [10, 20]
   keyword_only: value
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor on the inline _args_ line (line 3: "  _args_: [10, 20]")
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 5)).await;
 
     let sig_help = res.expect("Expected signature help for inline positional args");
     assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -528,26 +320,11 @@ test:
     //  line 3: "  _args_: [10, 20, 30]"
     //  columns: 0123456789012345678901
     //                      ^10 ^20 ^30
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Helper to request signature help at a given column on line 3
     async fn sig_help_at_col(ctx: &mut TestContext, col: u32) -> Option<SignatureHelp> {
-        ctx.request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: col,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await
+        ctx.signature_help("test.yaml", Position::new(3, col)).await
     }
 
     // Cursor before any item (on the _args_ key or '[') → first positional (pos_only, idx 0)
@@ -594,31 +371,10 @@ test:
   _args_:
     - 10
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Simulate signature help triggered by "-" on the args item line
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: Some(SignatureHelpContext {
-                trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some("-".to_string()),
-                is_retrigger: false,
-                active_signature_help: None,
-            }),
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 4,
-                    character: 6,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(4, 6)).await;
 
     let sig_help = res.expect("Signature help should trigger on '-' for _args_ items");
     assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -642,31 +398,10 @@ test:
   _args_: [10, 20]
   keyword_only: value
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Simulate signature help triggered by "[" on the inline args line
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: Some(SignatureHelpContext {
-                trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some("[".to_string()),
-                is_retrigger: false,
-                active_signature_help: None,
-            }),
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 11,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 11)).await;
 
     let sig_help = res.expect("Signature help should trigger on '[' for inline _args_");
     assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -683,31 +418,10 @@ test:
   _args_: [10, 20]
   keyword_only: value
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Simulate signature help triggered by "," between inline args
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: Some(SignatureHelpContext {
-                trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some(",".to_string()),
-                is_retrigger: false,
-                active_signature_help: None,
-            }),
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 14,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 14)).await;
 
     let sig_help = res.expect("Signature help should trigger on ',' for inline _args_");
     assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -725,25 +439,9 @@ test:
   _target_: my_module.variadic_function
   args: some_value
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: None,
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 5,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 5)).await;
 
     let sig_help = res.expect("Should still return signature help");
     // YAML key 'args' should NOT match '*args'. Since variadic_function has
@@ -776,31 +474,10 @@ test:
   _target_: my_module.complex_function
   _args_:
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Simulate the ":" trigger on the _args_ key line
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: Some(SignatureHelpContext {
-                trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some(":".to_string()),
-                is_retrigger: false,
-                active_signature_help: None,
-            }),
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 9,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 9)).await;
 
     assert!(
         res.is_none(),
@@ -822,31 +499,10 @@ test:
 "#;
     //  line 3: "  _args_: [1,]"
     //  columns: 01234567890123
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor right after the comma (col 13), before the closing ']'
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: Some(SignatureHelpContext {
-                trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some(",".to_string()),
-                is_retrigger: false,
-                active_signature_help: None,
-            }),
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 13,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 13)).await;
 
     let sig_help = res.expect("Signature help should trigger on ',' in inline _args_");
     // One comma seen → positional index 1 → should highlight "regular" (the second
@@ -869,33 +525,12 @@ test:
   _target_: my_module.complex_function
   _args_: []
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
 
     // Cursor inside the empty brackets (col 11, between [ and ])
     // line 3: "  _args_: []"
     // columns: 0123456789012
-    let res = ctx
-        .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-            context: Some(SignatureHelpContext {
-                trigger_kind: SignatureHelpTriggerKind::TRIGGER_CHARACTER,
-                trigger_character: Some("[".to_string()),
-                is_retrigger: false,
-                active_signature_help: None,
-            }),
-            text_document_position_params: TextDocumentPositionParams {
-                position: Position {
-                    line: 3,
-                    character: 11,
-                },
-                text_document: TextDocumentIdentifier {
-                    uri: ctx.doc_uri("test.yaml"),
-                },
-            },
-            work_done_progress_params: WorkDoneProgressParams {
-                work_done_token: None,
-            },
-        })
-        .await;
+    let res = ctx.signature_help("test.yaml", Position::new(3, 11)).await;
 
     let sig_help = res.expect("Signature help should trigger inside empty _args_: []");
     assert!(!sig_help.signatures.is_empty(), "Should have signatures");
@@ -922,7 +557,7 @@ async fn test_signature_help_flow_mapping_entries() {
     let content = r#"# @hydra
 test: {_target_: my_module.DataLoader, _partial_: true, shuffle: true, batch_size: 32}
 "#;
-    ctx.open_document("test.yaml", content.to_string()).await;
+    ctx.open_document("test.yaml", content).await;
     let line = content.lines().nth(1).unwrap();
 
     for (needle, expected) in [
@@ -932,18 +567,7 @@ test: {_target_: my_module.DataLoader, _partial_: true, shuffle: true, batch_siz
     ] {
         let character = (line.find(needle).unwrap() + needle.len()) as u32;
         let res = ctx
-            .request::<request::SignatureHelpRequest>(SignatureHelpParams {
-                context: None,
-                text_document_position_params: TextDocumentPositionParams {
-                    position: Position { line: 1, character },
-                    text_document: TextDocumentIdentifier {
-                        uri: ctx.doc_uri("test.yaml"),
-                    },
-                },
-                work_done_progress_params: WorkDoneProgressParams {
-                    work_done_token: None,
-                },
-            })
+            .signature_help("test.yaml", Position::new(1, character))
             .await;
 
         match expected {
