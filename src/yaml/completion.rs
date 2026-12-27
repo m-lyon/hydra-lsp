@@ -302,7 +302,12 @@ impl OpenTokens {
         for (index, ch) in text.char_indices() {
             // A quote or a bracket has its meaning only at the start of a token.
             let is_token_start = || {
-                let before = text[self.start.unwrap_or(0)..index].trim_end();
+                let mut before = text[self.start.unwrap_or(0)..index].trim_end();
+                let last_word = |text: &str| text.rfind(' ').map_or(0, |space| space + 1);
+                // An anchor or a tag can be before the token.
+                while previous == ' ' && before[last_word(before)..].starts_with(['&', '!']) {
+                    before = before[..last_word(before)].trim_end();
+                }
                 before.is_empty()
                     || previous == ' ' && (before.ends_with(':') || before.ends_with('-'))
             };
@@ -671,6 +676,10 @@ mod tests {
             ("m: {\n\n  # {\n  a: 1, # {\n  b: re|lu}", "b = `re` `relu`"),
             ("m: {\n  a: 1,\n# x\n  b: re|lu}", "b = `re` `relu`"),
             ("m:\n  {\n  a: 1,\n  b: re|lu}", "b = `re` `relu`"),
+            ("m: &x {\n  a: re|lu,\n  b: 1}", "a = `re` `relu`"),
+            ("m: &x !!map {\n  a: re|lu}", "a = `re` `relu`"),
+            ("m: b {\n  a: b, c|", "a = `b, c` `b, c`"),
+            ("m: !x a${b\n  a: b, c|", "a = `b, c` `b, c`"),
             ("m: {a: {b: 1,\n  c: 2}, d: re|}", "d = `re` `re`"),
             ("m: {a: 1, b: {\n  c: 2,\n}, d|}", "key `d` `d`"),
             ("m: {a: 'it''s {', b: \"\\\\\",\n  c: |}", "c = `` ``"),
