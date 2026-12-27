@@ -492,8 +492,8 @@ impl Explorer<'_> {
         ControlFlow::Continue(())
     }
 
-    /// Visit a launch for each file with the wanted name that is in a config directory, and that
-    /// no launch loads.
+    /// Visit a launch for each file of a config directory that no launch loads, and that has the
+    /// wanted name in its text or its group.
     fn other_files(&mut self, files: &[(SystemPathBuf, ConfigDocument)]) -> ControlFlow<()> {
         for base in 0..self.bases.len() {
             let context = self.bases[base].clone();
@@ -505,9 +505,10 @@ impl Explorer<'_> {
                 let Some(relative) = directories.find_map(|it| path.strip_prefix(it).ok()) else {
                     continue;
                 };
-                if self.loaded.contains(&(base, path_key(path)))
-                    || !document.text(self.db).contains(self.wanted)
-                {
+                let mut groups = relative.parent().into_iter().flat_map(|it| it.components());
+                let is_wanted = groups.any(|group| group.as_str() == self.wanted)
+                    || document.text(self.db).contains(self.wanted);
+                if self.loaded.contains(&(base, path_key(path))) || !is_wanted {
                     continue;
                 }
                 let relative = slashed(relative);

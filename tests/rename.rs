@@ -635,6 +635,30 @@ async fn a_group_changes_before_an_interpolation_of_a_defaults_list() {
 }
 
 #[tokio::test]
+async fn a_group_changes_with_its_key_if_only_a_dynamic_path_selects_from_it() {
+    let mut ctx = launched(&[
+        (
+            "config.yaml",
+            "defaults:\n  - dataset: imagenet\n  - model/${dataset}_head\n  - _self_\nw: ${model.width}\n",
+        ),
+        ("dataset/imagenet.yaml", "size: 1\n"),
+        ("model/imagenet_head.yaml", "width: 1\n"),
+    ])
+    .await;
+    let config = "conf/config.yaml";
+    let expected: &[&str] = &[
+        "conf/config.yaml:3: - net/${dataset}_head",
+        "conf/config.yaml:5: w: ${net.width}",
+        "conf/model -> conf/net",
+    ];
+    let renames = [
+        (config, "mod|el/", "net", expected),
+        (config, "{mod|el.width", "net", expected),
+    ];
+    check(&mut ctx, &renames).await;
+}
+
+#[tokio::test]
 async fn an_option_changes_with_the_key_that_a_name_package_gives_only_below_1_2() {
     for (version, is_linked) in [("'1.1'", true), ("'1.2'", false)] {
         let launcher = LAUNCHER.replace("VERSION", version);
