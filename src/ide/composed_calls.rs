@@ -6,13 +6,14 @@ use std::sync::Arc;
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{Position, Range};
 
-use crate::compose::{
-    ComposedKind, ComposedNode, Composition, ConfigDocument, ConfigId, EditorOpen, Inclusion,
-    OpenSet, Resolution, ResolvedSearchPath, Source, resolve_default, same_path,
+use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, resolve_default};
+use crate::config::{
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, OpenSet, Source,
+    parent_group, same_path,
 };
-use crate::context::config_store::StoredConfig;
-use crate::context::{Context, load_project_file, parent_group};
-use crate::ide::diagnostics::{OpenLaunches, composed_object, launch_label};
+use crate::ide::composed_objects::composed_object;
+use crate::ide::launches::{OpenLaunches, launch_label};
+use crate::launch::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::{DefaultsList, HydraObject};
@@ -52,12 +53,7 @@ impl DocumentCompositions {
         doc: Document,
     ) -> Option<Self> {
         let path = doc.path(db)?.to_path_buf();
-        let project = load_project_file(db, python.workspace_root(db)).unwrap_or(None);
-        let known = OpenLaunches {
-            open,
-            project: project.as_ref(),
-        };
-        let launches: Vec<Launch> = known
+        let launches: Vec<Launch> = OpenLaunches::new(db, python, open)
             .compositions(db, python, doc)
             .into_iter()
             .map(|(context, composition)| Launch {
@@ -109,7 +105,7 @@ impl DocumentCompositions {
                 let Some(object) = composed_object(db, composition, node) else {
                     continue;
                 };
-                if object.has_missing_target() || object.target.value.contains("${") {
+                if object.has_missing_target() || object.has_interpolated_target() {
                     continue;
                 }
                 let label = if is_repeated && !path.is_empty() {
@@ -337,7 +333,6 @@ fn joined(labels: &[String]) -> String {
     }
     text
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

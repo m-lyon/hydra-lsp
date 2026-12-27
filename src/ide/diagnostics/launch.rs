@@ -8,24 +8,18 @@ use std::sync::Arc;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
-use super::composed::{Place, composed_diagnostics, is_checked};
-use super::diagnostic_in;
+use super::composed::composed_diagnostics;
+use super::diagnostic::diagnostic_in;
+use super::launch_diagnostic::{LaunchDiagnostic, Place, rule_of};
 use super::unresolved_default::{is_selected, unresolved_defaults};
-use crate::compose::{
-    Cause, ComposeErrorKind, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path,
-};
-use crate::context::{Context, ContextOrigin, PythonCall, parent_group};
+use crate::compose::{Cause, ComposeErrorKind, Composition, Inclusion, NotComposed, compose};
+use crate::config::{Context, EditorOpen, parent_group, same_path};
+use crate::context::ContextOrigin;
+use crate::ide::launches::launch_label;
+use crate::launch::PythonCall;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaunchDiagnostic {
-    pub place: Place,
-    pub diagnostic: Diagnostic,
-    /// Whether an argument rule or `unresolved-interpolation` reports it for the composed config.
-    pub argument: bool,
-}
 
 /// One composed launch and its diagnostics.
 pub struct LaunchCheck {
@@ -41,7 +35,7 @@ impl LaunchCheck {
     /// that another config or an override replaces is one of them: the launch does not
     /// build it.
     pub fn composed_targets(&self, path: &SystemPath) -> Vec<(u32, u32)> {
-        if !is_checked(&self.composition) {
+        if !self.composition.is_checked() {
             return Vec::new();
         }
         self.composition
@@ -249,13 +243,6 @@ fn ignored_where_caused(
             .is_some_and(|line| inline_suppressions(&line).contains(&rule))
 }
 
-pub(crate) fn rule_of(diagnostic: &Diagnostic) -> Option<DiagnosticRule> {
-    match &diagnostic.code {
-        Some(tower_lsp::lsp_types::NumberOrString::String(code)) => DiagnosticRule::from_code(code),
-        _ => None,
-    }
-}
-
 /// Name the launch in each argument diagnostic that another checked launch of the same
 /// file does not give.
 pub fn label_disagreements(checks: &mut [LaunchCheck]) {
@@ -272,7 +259,7 @@ pub fn label_disagreements(checks: &mut [LaunchCheck]) {
     let mut given: HashMap<_, usize> = HashMap::new();
     let mut checking: HashMap<String, usize> = HashMap::new();
     for check in checks.iter() {
-        if !is_checked(&check.composition) {
+        if !check.composition.is_checked() {
             continue;
         }
         let mut paths: Vec<&str> = check
@@ -314,11 +301,4 @@ pub fn label_disagreements(checks: &mut [LaunchCheck]) {
             }
         }
     }
-}
-
-/// The launch as a command line: its primary config and overrides.
-pub(crate) fn launch_label(context: &Context) -> String {
-    let mut parts: Vec<String> = context.primary_config.iter().cloned().collect();
-    parts.extend(context.overrides.iter().map(ToString::to_string));
-    parts.join(" ")
 }

@@ -2,10 +2,8 @@
 
 use std::collections::HashSet;
 
-use super::interpolation::Interpolation;
-use super::merge::HYDRA_KEY;
-use super::tree::{ComposedKind, ComposedNode};
 use super::unknown::Unknown;
+use crate::config::{ComposedKind, ComposedNode, HYDRA_KEY, Interpolation, select};
 use crate::yaml::{InterpolationPath, TARGET_KEY, interpolations};
 
 /// A lookup that follows more interpolations than this is read as a cycle.
@@ -307,18 +305,4 @@ impl<'a> ConfigView<'a> {
             _ => None,
         }
     }
-}
-
-/// The node at `path`, through mapping keys and list indexes.
-pub(crate) fn select<'a, T: AsRef<str>>(
-    root: &'a ComposedNode,
-    path: &[T],
-) -> Option<&'a ComposedNode> {
-    path.iter()
-        .map(AsRef::as_ref)
-        .try_fold(root, |node, key| match &node.kind {
-            ComposedKind::Mapping(mapping) => mapping.entry(key).map(|entry| &entry.value),
-            ComposedKind::Sequence(items) => items.get(key.parse::<usize>().ok()?),
-            _ => None,
-        })
 }

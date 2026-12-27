@@ -2,22 +2,19 @@
 
 use std::sync::Arc;
 
-use super::composition::{Cause, ComposeError, ComposeErrorKind, ComposedConfig};
-use super::interpolation::Interpolation;
-use super::order::is_hydra_key;
-use super::schema::{Assignment, ClassRef, Mismatch, TypeHint, ValueType, described, string};
-use super::tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
+use super::error::{Cause, ComposeError, ComposeErrorKind};
+use super::loaded_config::ComposedConfig;
 use super::unknown::{Unknown, UnknownKind};
-use super::value::{as_override_value, equal_in_python, parse_value, split_top_level};
-use super::view::{ConfigView, Lookup, select};
-use crate::context::{Override, OverrideKind};
+use super::view::{ConfigView, Lookup};
+use crate::config::{
+    Assignment, ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Interpolation,
+    Mismatch, Override, OverrideKind, Source, TypeHint, ValueType, as_override_value, described,
+    equal_in_python, is_hydra_key, parse_value, select, select_mut, split_top_level, string,
+};
 use crate::python::environment::PythonConfig;
-use crate::python::structured_config::{is_subclass, structured_class};
+use crate::python::location::ClassRef;
+use crate::structured_config::{is_subclass, structured_class};
 use crate::yaml::{ConfigScalar, MISSING};
-
-/// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
-/// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
-pub(crate) const HYDRA_KEY: &str = "hydra";
 
 /// Reads the dataclasses that a merge needs.
 #[derive(Clone, Copy)]
@@ -835,15 +832,546 @@ fn different_values(text: &str, existing: &ComposedNode) -> Option<(String, Stri
     Some((as_override_value(written), as_override_value(existing)))
 }
 
-pub(super) fn select_mut<'a, T: AsRef<str>>(
-    root: &'a mut ComposedNode,
-    path: &[T],
-) -> Option<&'a mut ComposedNode> {
-    path.iter()
-        .map(AsRef::as_ref)
-        .try_fold(root, |node, key| match &mut node.kind {
-            ComposedKind::Mapping(mapping) => mapping.entry_mut(key).map(|entry| &mut entry.value),
-            ComposedKind::Sequence(items) => items.get_mut(key.parse::<usize>().ok()?),
-            _ => None,
-        })
+#[cfg(test)]
+mod tests {
+    //! The expected configs were checked against Hydra 1.3.2 (`hydra.compose`), with the key
+    //! order that OmegaConf gives.
+
+    use super::*;
+    use crate::compose::composition::Composition;
+    use crate::compose::test_support::{
+        Fixture, app, composed, config, errors, json, range, supplier, unknown,
+    };
+    use tower_lsp::lsp_types::Range;
+
+    /// The path from the fixture, range and text of the scalar at `path`.
+    fn supplied_by(
+        fixture: &Fixture,
+        composition: &Composition,
+        path: &[&str],
+    ) -> (String, Option<Range>) {
+        let node = composition.get_path(path).expect("a node");
+        supplier(fixture, composition, node.source)
+    }
+
+    /// `primary` with `layer` merged onto it.
+    fn layered(primary: &str, layer: &str) -> Fixture {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            &format!("defaults: [_self_, layer]\n{primary}"),
+        );
+        fixture.write("conf/layer.yaml", layer);
+        fixture
+    }
+
+    #[test]
+    fn merges_as_omegaconf_does() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "defaults:\n  - base\n  - _self_\nmapping:\n  b: 2\n  nested: {y: 2}\nlist: [3]\nscalar: new\nmissing: ???\nmissing_map: ???\nto_null: null\nto_scalar: 5\nto_map: {k: 1}\nadded: 1\n",
+        );
+        fixture.write(
+            "conf/base.yaml",
+            "mapping:\n  a: 1\n  nested: {x: 1}\nlist: [1, 2]\nscalar: old\nmissing: kept\nmissing_map: {k: 1}\nto_null: {k: 1}\nto_scalar: {k: 1}\nto_map: text\nonly_base: ${scalar}\nnested_defaults:\n  defaults: [1]\n",
+        );
+
+        assert_eq!(
+            config(&fixture, "config", &[]),
+            concat!(
+                r#"{"mapping":{"a":1,"nested":{"x":1,"y":2},"b":2},"list":[3],"scalar":"new","#,
+                r#""missing":"kept","missing_map":{"k":1},"to_null":null,"to_scalar":5,"#,
+                r#""to_map":{"k":1},"only_base":"${scalar}","nested_defaults":{"defaults":[1]},"added":1}"#
+            )
+        );
+    }
+
+    #[test]
+    fn applies_yaml_merge_keys() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            concat!(
+                "common: &common {port: 1, host: a}\n",
+                "other: &other {port: 5, user: root}\n",
+                "nested: &nested {<<: *other, user: me}\n",
+                "db: {host: x, <<: *common}\n",
+                "list: {<<: [*common, *nested]}\n",
+                "quoted: {\"<<\": *common}\n",
+            ),
+        );
+
+        assert_eq!(
+            config(&fixture, "config", &["db.port=2"]),
+            concat!(
+                r#"{"common":{"port":1,"host":"a"},"other":{"port":5,"user":"root"},"#,
+                r#""nested":{"port":5,"user":"me"},"db":{"port":2,"host":"x"},"#,
+                r#""list":{"port":1,"user":"me","host":"a"},"#,
+                r#""quoted":{"<<":{"port":1,"host":"a"}}}"#
+            )
+        );
+        assert_eq!(
+            errors(&fixture, "config", &["db.prot=2"]),
+            [
+                "Hydra rejects the override `db.prot=2`: Could not override `db.prot`: the config has no such key. To add the key, use `+db.prot=2`"
+            ]
+        );
+    }
+
+    /// OmegaConf merges the mapping into a copy of what the interpolation names.
+    #[test]
+    fn a_mapping_merges_onto_a_copy_of_the_target_of_an_interpolation() {
+        let train = r#""train":{"root":"/d","batch":8}"#;
+        for (primary, layer, expected) in [
+            // The copy has the keys that the layer changed before it, and no others.
+            (
+                "val: ${train}",
+                "train: {root: /e}\nval: {n: 1}",
+                r#"{"train":{"root":"/e","batch":8},"val":{"root":"/e","batch":8,"n":1}}"#
+                    .to_string(),
+            ),
+            (
+                "val: ${train}",
+                "val: {n: 1}\ntrain: {root: /e}",
+                r#"{"train":{"root":"/e","batch":8},"val":{"root":"/d","batch":8,"n":1}}"#
+                    .to_string(),
+            ),
+            (
+                "val: ${b}\nb: ${train}",
+                "val: {n: 1}",
+                format!(r#"{{{train},"val":{{"root":"/d","batch":8,"n":1}},"b":"${{train}}"}}"#),
+            ),
+            (
+                "g: {val: '${..train}', w: '${.x}', x: {y: 1}}",
+                "g: {val: {n: 1}, w: {n: 2}}",
+                format!(
+                    r#"{{{train},"g":{{"val":{{"root":"/d","batch":8,"n":1}},"w":{{"y":1,"n":2}},"x":{{"y":1}}}}}}"#
+                ),
+            ),
+            (
+                "l: [{b: {c: 1}}]\nval: '${l[0].b}'",
+                "val: {n: 1}",
+                format!(r#"{{{train},"l":[{{"b":{{"c":1}}}}],"val":{{"c":1,"n":1}}}}"#),
+            ),
+            (
+                "val: ${train}",
+                "val: ???",
+                format!(r#"{{{train},"val":{{"root":"/d","batch":8}}}}"#),
+            ),
+            // A target that is not a container is replaced.
+            (
+                "val: ${train.root}\nw: ${nope}\nname: run-${train.batch}",
+                "val: {n: 1}\nw: {n: 2}\nname: {n: 3}",
+                format!(r#"{{{train},"val":{{"n":1}},"w":{{"n":2}},"name":{{"n":3}}}}"#),
+            ),
+        ] {
+            let fixture = layered(
+                &format!("train: {{root: /d, batch: 8}}\n{primary}\n"),
+                layer,
+            );
+            let composition = composed(&fixture, "config", &[]);
+            assert!(composition.is_complete(), "{primary}");
+            assert_eq!(json(&composition.root), expected, "{primary}");
+        }
+    }
+
+    #[test]
+    fn a_copied_value_keeps_its_source() {
+        let fixture = layered("train: {root: /d}\nval: ${train}\n", "val: {n: 1}\n");
+        let composition = composed(&fixture, "config", &[]);
+        assert_eq!(
+            supplied_by(&fixture, &composition, &["val", "root"]),
+            ("conf/config.yaml".to_string(), Some(range(1, 14, 16)))
+        );
+        assert_eq!(
+            supplied_by(&fixture, &composition, &["val", "n"]),
+            ("conf/layer.yaml".to_string(), Some(range(0, 9, 10)))
+        );
+    }
+
+    #[test]
+    fn a_merge_onto_an_interpolation_that_is_not_resolved_hides_one_path() {
+        for value in [
+            "${my_resolver:1}",
+            "${a.${name}}",
+            "${loop}",
+            "${val}",
+            "${list}",
+            "${hydra.run}",
+        ] {
+            let fixture = layered(
+                &format!("val: {value}\nloop: ${{loop}}\nlist: [1]\nother: ${{val.x}}\nk: 1\n"),
+                "val: {n: 1}\nother: {n: 1}\n",
+            );
+            let overrides = ["val.root=/x", "~val.root", "other.root=/x", "nope=2"];
+            let composition = composed(&fixture, "config", &overrides);
+
+            assert_eq!(
+                unknown(&composition, &overrides),
+                [
+                    format!("'val' is not checked in the composed config: it merges onto '{value}', which hydrust does not resolve"),
+                    "'other' is not checked in the composed config: it merges onto '${val.x}', which hydrust does not resolve".to_string(),
+                ],
+            );
+            assert_eq!(
+                composition.unknown[0].cause,
+                Cause::Entry {
+                    path: fixture.path("conf/layer.yaml"),
+                    range: range(0, 0, 3),
+                }
+            );
+            assert!(composition.is_mostly_known());
+            assert_eq!(composition.errors.len(), 1, "{value}");
+            assert_eq!(composition.errors[0].cause, Cause::Override(3));
+            assert_eq!(
+                json(&composition.known_root()),
+                r#"{"val":"<other>","loop":"${loop}","list":[1],"other":"<other>","k":1,"nope":2}"#
+            );
+        }
+    }
+
+    #[test]
+    fn a_delete_through_an_alias_of_a_hidden_value_is_not_an_error() {
+        let fixture = layered("val: ${my_resolver:1}\nother: ${val}\n", "val: {n: 1}\n");
+        let composition = composed(&fixture, "config", &["~other.root"]);
+        assert_eq!(composition.errors, []);
+        assert_eq!(composition.unknown.len(), 1);
+        assert!(composition.is_mostly_known());
+    }
+
+    #[test]
+    fn a_hidden_value_is_known_again_when_an_override_replaces_or_deletes_it() {
+        let fixture = layered(
+            "train: {batch: '${my_resolver:1}'}\n",
+            "train: {batch: {n: 1}}\n",
+        );
+        for (item, expected) in [
+            ("train.batch=x", r#"{"train":{"batch":"x"}}"#),
+            ("train.batch=[1,2]", r#"{"train":{"batch":[1,2]}}"#),
+            ("train=x", r#"{"train":"x"}"#),
+            ("~train.batch", r#"{"train":{}}"#),
+            ("~train", "{}"),
+        ] {
+            let composition = composed(&fixture, "config", &[item]);
+            assert_eq!(composition.errors, [], "{item}");
+            assert_eq!(composition.unknown, [], "{item}");
+            assert_eq!(json(&composition.known_root()), expected, "{item}");
+        }
+        for item in ["train.batch={n: 2}", "train.batch.n=2", "train={k: 1}"] {
+            let composition = composed(&fixture, "config", &[item]);
+            assert_eq!(composition.unknown.len(), 1, "{item}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_value_is_known_again_when_a_later_config_replaces_it() {
+        for (value, unknown) in [("x", 0), ("[1]", 0), ("???", 1), ("{k: 1}", 1)] {
+            let fixture = layered("", "val: {n: 1}\n");
+            fixture.write(
+                "conf/config.yaml",
+                "defaults: [_self_, layer, last]\nval: ${my_resolver:1}\n",
+            );
+            fixture.write("conf/last.yaml", &format!("val: {value}\n"));
+            let composition = composed(&fixture, "config", &[]);
+            assert_eq!(composition.unknown.len(), unknown, "{value}");
+        }
+    }
+
+    /// OmegaConf merges an override into the target of the interpolation only when the
+    /// mapping of the override is above the interpolation.
+    #[test]
+    fn an_override_merges_onto_a_nested_interpolation() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "x: {c: 0, d: 1}\na: {b: \"${x}\"}\n");
+
+        for merge in ["++a={b: {c: 1}}", "+a={b: {c: 1}}", "a={b: {c: 1}}"] {
+            assert_eq!(
+                config(&fixture, "config", &[merge, "a.b.d=2"]),
+                r#"{"x":{"c":0,"d":1},"a":{"b":{"c":1,"d":2}}}"#,
+                "{merge}"
+            );
+        }
+
+        let rejected: [&[&str]; 6] = [
+            &["a.b.d=2"],
+            &["+a.b.d=2"],
+            &["++a.b.c=1", "a.b.d=2"],
+            &["++a.b={c: 1}", "a.b.d=2"],
+            &["++a={b: 5}", "a.b.d=2"],
+            &["++a={n: {c: 1}}", "a.n.d=2"],
+        ];
+        for overrides in rejected {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.is_complete(), "{overrides:?}");
+        }
+    }
+
+    #[test]
+    fn a_delete_through_an_interpolation_deletes_from_its_target() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "train: {root: /d, batch: 8}\nval: ${train}\nr: ${my_resolver:1}\n",
+        );
+
+        assert_eq!(
+            config(&fixture, "config", &["~val.root"]),
+            r#"{"train":{"batch":8},"val":"${train}","r":"${my_resolver:1}"}"#
+        );
+        for overrides in [
+            &["~val.nope"][..],
+            &["~val.root=/x"],
+            &["~val.root", "~train.root"],
+        ] {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.is_complete(), "{overrides:?}");
+        }
+
+        let overrides = ["~r.root", "nope=1"];
+        let composition = composed(&fixture, "config", &overrides);
+        assert_eq!(composition.errors, []);
+        assert!(!composition.is_mostly_known());
+        assert_eq!(
+            unknown(&composition, &overrides),
+            [
+                "The composed config is not fully checked: the override '~r.root' goes through an interpolation that hydrust does not resolve"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_value_keeps_the_file_and_range_that_supplied_it() {
+        let fixture = app();
+        let composition = composed(&fixture, "config", &[]);
+        let source = |path: &[&str]| supplied_by(&fixture, &composition, path);
+
+        assert_eq!(
+            source(&["db", "port"]),
+            ("conf/config.yaml".to_string(), Some(range(5, 8, 9)))
+        );
+        assert_eq!(
+            source(&["db", "host"]),
+            ("conf/db/mysql.yaml".to_string(), Some(range(3, 6, 15)))
+        );
+        assert_eq!(
+            source(&["db", "engine", "kind"]),
+            (
+                "conf/db/engine/innodb.yaml".to_string(),
+                Some(range(0, 6, 12))
+            )
+        );
+        // A list is replaced as a whole, with its items.
+        assert_eq!(
+            source(&["tags"]),
+            ("conf/config.yaml".to_string(), Some(range(7, 6, 12)))
+        );
+        let tags = composition.get_path(&["tags"]).unwrap().items().unwrap();
+        assert_eq!(
+            supplier(&fixture, &composition, tags[1].source),
+            ("conf/config.yaml".to_string(), Some(range(7, 10, 11)))
+        );
+
+        // The key of a scalar is where the winning value is written.
+        let port = composition
+            .get_path(&["db"])
+            .unwrap()
+            .entry("port")
+            .unwrap();
+        assert_eq!(
+            supplier(&fixture, &composition, port.key_source),
+            ("conf/config.yaml".to_string(), Some(range(5, 2, 6)))
+        );
+    }
+
+    #[test]
+    fn a_mapping_keeps_the_files_that_added_keys_to_it() {
+        let fixture = app();
+        let composition = composed(&fixture, "config", &[]);
+        let sources = |path: &[&str]| -> Vec<String> {
+            let mapping = composition.get_path(path).unwrap().mapping().unwrap();
+            mapping
+                .sources
+                .iter()
+                .map(|source| supplier(&fixture, &composition, *source).0)
+                .collect()
+        };
+
+        // `db` is the package of `engine/innodb` and of `mysql`, and a key of the primary.
+        assert_eq!(
+            sources(&["db"]),
+            [
+                "conf/db/engine/innodb.yaml",
+                "conf/db/mysql.yaml",
+                "conf/config.yaml"
+            ]
+        );
+        assert_eq!(
+            sources(&["db", "pool"]),
+            ["conf/db/mysql.yaml", "conf/config.yaml"]
+        );
+        assert_eq!(sources(&["db", "engine"]), ["conf/db/engine/innodb.yaml"]);
+        let pool = composition.get_path(&["db", "pool"]).unwrap();
+        assert_eq!(
+            supplier(&fixture, &composition, pool.mapping().unwrap().sources[1]),
+            ("conf/config.yaml".to_string(), Some(range(6, 8, 16)))
+        );
+    }
+
+    #[test]
+    fn key_overrides_set_add_force_and_delete_a_value() {
+        let fixture = app();
+        let all = [
+            "db.port=7",
+            "+db.user=root",
+            "++db.host=remote",
+            "++db.pool.idle=2",
+            "+limits={cpu: 2, tags: [x, y]}",
+            "++db.pool={max: 5}",
+            "tags.0=z",
+            "~server.tags",
+            "name=null",
+            "+name=other",
+        ];
+
+        let composition = composed(&fixture, "config", &all);
+
+        assert_eq!(composition.errors, []);
+        assert_eq!(
+            json(&composition.root),
+            concat!(
+                r#"{"db":{"engine":{"kind":"innodb"},"port":7,"host":"remote","pool":{"max":5,"min":1,"idle":2},"user":"root"},"#,
+                r#""server":{"name":"apache"},"name":"other","tags":["z","b"],"limits":{"cpu":2,"tags":["x","y"]}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_value_from_an_override_has_the_override_as_its_source() {
+        let fixture = app();
+
+        let composition = composed(
+            &fixture,
+            "config",
+            &["db.port=7", "+limits={cpu: 2}", "++db.pool={max: 5}"],
+        );
+
+        let source = |path: &[&str]| composition.get_path(path).unwrap().source;
+        assert_eq!(source(&["db", "port"]), Source::Override(0));
+        assert_eq!(source(&["limits"]), Source::Override(1));
+        assert_eq!(source(&["limits", "cpu"]), Source::Override(1));
+        assert_eq!(source(&["db", "pool", "max"]), Source::Override(2));
+        let db = composition.get_path(&["db"]).unwrap();
+        assert_eq!(db.entry("port").unwrap().key_source, Source::Override(0));
+        assert_eq!(composition.location(source(&["db", "port"])), None);
+        // The mapping keeps its files, and the override that added keys to it.
+        let pool = composition.get_path(&["db", "pool"]).unwrap();
+        assert_eq!(
+            pool.mapping().unwrap().sources.last(),
+            Some(&Source::Override(2))
+        );
+        assert!(matches!(pool.source, Source::File { .. }));
+        assert!(matches!(
+            source(&["db", "pool", "min"]),
+            Source::File { .. }
+        ));
+    }
+
+    #[test]
+    fn reports_a_delete_that_names_another_value() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\nquoted: \"3\"\nint: 3\noctal: 010\nfloat: 1e3\nyes: yes\n\"on\": on\nempty: \"\"\n",
+        );
+
+        for (text, written, value) in [
+            ("~name=other", "other", "app"),
+            ("~name='null'", "'null'", "app"),
+            ("~name=", "''", "app"),
+            ("~int=4", "4", "3"),
+            ("~int='3'", "'3'", "3"),
+            ("~int=3.5", "3.5", "3"),
+            ("~quoted=3", "3", "'3'"),
+            ("~octal=10", "10", "8"),
+            ("~float=1001", "1001", "1e3"),
+            ("~on=yes", "yes", "true"),
+            ("~on=false", "false", "true"),
+            ("~empty=x", "x", "''"),
+        ] {
+            let key = text[1..].split('=').next().unwrap();
+            assert_eq!(
+                errors(&fixture, "config", &[text]),
+                [format!(
+                    "Hydra rejects the override `{text}`: Could not delete `{key}={written}`: the value of this key is `{value}`. To delete the key, use `~{key}`"
+                )]
+            );
+        }
+        assert_eq!(
+            errors(&fixture, "config", &["~name=other", "name=x"]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_delete_that_names_the_same_value_deletes_the_key() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\nquoted: \"3\"\nint: 3\none: 1\noctal: 010\nfloat: 1e3\n\"on\": on\nempty: \"\"\n",
+        );
+
+        for text in [
+            "~name",
+            "~name=app",
+            "~name='app'",
+            "~name=null",
+            "~quoted='3'",
+            "~int=3",
+            "~int=3.0",
+            "~one=true",
+            "~octal=8",
+            "~float=1000",
+            "~on=true",
+            "~on=1",
+            "~empty=",
+            "~empty=''",
+        ] {
+            let composition = composed(&fixture, "config", &[text]);
+            let key = text[1..].split('=').next().unwrap();
+            assert_eq!(composition.errors, [], "{text}");
+            assert_eq!(composition.get_path(&[key]), None, "{text}");
+        }
+    }
+
+    /// Hydra rejects some of these. hydrust does not compare the values.
+    #[test]
+    fn a_delete_with_a_value_that_is_not_compared_is_not_reported() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "name: app\ninterpolated: ${name}\npartial: pre-${name}\nlist: [1, 2]\nmapping: {c: 0}\ncomma: a,b\nbackslash: 'a\\b'\nnot_a_number: .nan\n",
+        );
+
+        for text in [
+            "~interpolated=app",
+            "~partial=pre-app",
+            "~name=${interpolated}",
+            "~name=str(app)",
+            "~name=[app]",
+            "~name=app,other",
+            "~list=[1,2]",
+            "~list=[1]",
+            "~mapping={c: 0}",
+            "~mapping=1",
+            "~comma=a\\,b",
+            "~backslash=a\\\\b",
+            "~backslash='a\\b'",
+            "~not_a_number=nan",
+        ] {
+            assert_eq!(errors(&fixture, "config", &[text]), [""; 0], "{text}");
+        }
+    }
 }

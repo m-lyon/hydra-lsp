@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 
-use super::config_store::{Stored, StoredConfig};
-use super::{Context, Override, parent_group};
-use crate::compose::{ConfigFile, OpenDocuments, Resolution, resolve_default};
+use crate::compose::{ConfigFile, Resolution, resolve_default};
+use crate::config::{Context, OpenDocuments, Override, parent_group};
+use crate::launch::{Stored, StoredConfig};
 use crate::python::environment::PythonConfig;
 use crate::yaml::DefaultKind;
 
@@ -123,12 +123,11 @@ pub fn reach(
         Reach::NotReached
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{ConfigSearchPath, NoOpenDocuments, SearchPathRoot};
+    use crate::config::{ConfigSearchPath, NoOpenDocuments, SearchPathRoot};
     use crate::python::test_support::test_db;
 
     fn context(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Context {
@@ -142,11 +141,11 @@ mod tests {
                 .map(|text| Override::parse(text).unwrap())
                 .collect(),
             base_directory: fixture.path("."),
-            version_base: crate::compose::VersionBase::Unknown,
+            version_base: crate::config::VersionBase::Unknown,
             unexpanded_wildcards: false,
-            entry: crate::context::EntryPoint {
+            entry: crate::config::EntryPoint {
                 path: fixture.path("app.py"),
-                code: crate::context::EntryCode::Main,
+                code: crate::config::EntryCode::Main,
             },
         }
     }

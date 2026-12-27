@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::compose::{option_list, split_top_level};
+use super::value::split_top_level;
 
 /// What the prefix of an override asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -175,6 +175,35 @@ pub fn expand_sweeps(overrides: &[Override]) -> Vec<Vec<Override>> {
             .collect();
     }
     launches
+}
+
+/// The options of a `group=[option, ...]` override. `None` when `value` is not a list.
+pub(crate) fn option_list(value: &str) -> Option<Vec<String>> {
+    let items = value.trim().strip_prefix('[')?.strip_suffix(']')?;
+    Some(
+        split_top_level(items, ',')
+            .into_iter()
+            .map(|item| unquote(item.trim()).to_string())
+            .filter(|item| !item.is_empty())
+            .collect(),
+    )
+}
+
+pub(crate) fn unquote(text: &str) -> &str {
+    for quote in ['\'', '"'] {
+        if let Some(inner) = text
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    text
+}
+/// Whether `key` is in the `hydra` group or the `hydra` package, which hydrust does not
+/// read.
+pub(crate) fn is_hydra_key(key: &str) -> bool {
+    key.split(['/', '.', '@']).next() == Some("hydra")
 }
 
 #[cfg(test)]

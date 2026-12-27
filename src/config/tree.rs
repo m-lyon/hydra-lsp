@@ -8,16 +8,15 @@ use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::Range;
 
 use super::interpolation::Interpolation;
-use super::schema::{ClassRef, TypeHint};
+use super::schema::TypeHint;
+use crate::python::location::ClassRef;
 use crate::yaml::{ConfigEntry, ConfigNode, ConfigScalar, NodeKind, Scalar, TARGET_KEY};
 
-/// One config that a composition loaded: an index into [`Composition::configs`].
+/// One config that a composition loaded: an index into the `configs` of its `Composition`.
 ///
 /// A file that the launch loads at two packages has two ids.
-///
-/// [`Composition::configs`]: super::Composition::configs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ConfigId(pub(super) u32);
+pub struct ConfigId(pub(crate) u32);
 
 impl ConfigId {
     pub fn index(self) -> usize {
@@ -51,7 +50,7 @@ impl Source {
         }
     }
 
-    pub(super) fn is_python(self) -> bool {
+    pub(crate) fn is_python(self) -> bool {
         matches!(self, Self::Python { .. })
     }
 
@@ -127,7 +126,7 @@ impl ComposedNode {
     }
 
     /// The config tree `node` of the config `config`.
-    pub(super) fn from_config(node: &ConfigNode, config: ConfigId) -> Self {
+    pub(crate) fn from_config(node: &ConfigNode, config: ConfigId) -> Self {
         let source = Source::File {
             config,
             range: node.range,
@@ -172,7 +171,7 @@ impl ComposedNode {
     }
 
     /// This node under the keys of `package`, each a mapping that `source` creates.
-    pub(super) fn at_package(self, package: &[&str], source: Source) -> Self {
+    pub(crate) fn at_package(self, package: &[&str], source: Source) -> Self {
         package.iter().rev().fold(self, |value, key| Self {
             source,
             kind: ComposedKind::Mapping(ComposedMapping {
@@ -236,7 +235,7 @@ impl ComposedNode {
     }
 
     /// Whether OmegaConf reads this node as `None`.
-    pub(super) fn is_null(&self) -> bool {
+    pub(crate) fn is_null(&self) -> bool {
         self.scalar()
             .is_some_and(|scalar| matches!(scalar.config_value(), ConfigScalar::Null))
     }
@@ -250,11 +249,11 @@ impl ComposedNode {
             }
     }
 
-    pub(super) fn is_missing(&self) -> bool {
+    pub(crate) fn is_missing(&self) -> bool {
         self.scalar().is_some_and(Scalar::is_missing)
     }
 
-    pub(super) fn interpolation(&self) -> Option<Interpolation> {
+    pub(crate) fn interpolation(&self) -> Option<Interpolation> {
         Interpolation::parse(&self.scalar()?.text)
     }
 }
@@ -342,4 +341,35 @@ impl ComposedMapping {
         let index = self.entries.iter().position(|entry| entry.key == key)?;
         Some(self.entries.remove(index))
     }
+}
+
+/// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
+/// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
+pub(crate) const HYDRA_KEY: &str = "hydra";
+
+pub(crate) fn select_mut<'a, T: AsRef<str>>(
+    root: &'a mut ComposedNode,
+    path: &[T],
+) -> Option<&'a mut ComposedNode> {
+    path.iter()
+        .map(AsRef::as_ref)
+        .try_fold(root, |node, key| match &mut node.kind {
+            ComposedKind::Mapping(mapping) => mapping.entry_mut(key).map(|entry| &mut entry.value),
+            ComposedKind::Sequence(items) => items.get_mut(key.parse::<usize>().ok()?),
+            _ => None,
+        })
+}
+
+/// The node at `path`, through mapping keys and list indexes.
+pub(crate) fn select<'a, T: AsRef<str>>(
+    root: &'a ComposedNode,
+    path: &[T],
+) -> Option<&'a ComposedNode> {
+    path.iter()
+        .map(AsRef::as_ref)
+        .try_fold(root, |node, key| match &node.kind {
+            ComposedKind::Mapping(mapping) => mapping.entry(key).map(|entry| &entry.value),
+            ComposedKind::Sequence(items) => items.get(key.parse::<usize>().ok()?),
+            _ => None,
+        })
 }

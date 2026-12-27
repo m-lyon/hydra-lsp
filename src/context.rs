@@ -2,168 +2,26 @@
 //! path and overrides. The project file, the `run` header directive and the flags of
 //! `hydrust check call` declare the contexts, and Hydra calls in Python files state them.
 
-pub(crate) mod config_store;
-mod entry;
 mod expand;
-mod glob;
 mod inferred;
-mod installed;
 mod launch;
-mod main_decorator;
-mod overrides;
 mod project;
-mod python_names;
 mod reach;
-mod store_object;
 
-use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
-use config_store::{Stored, launch_store};
-pub use entry::{EntryCode, EntryPoint};
-pub(crate) use glob::has_wildcard;
-pub use inferred::PythonCall;
-use inferred::{Problem, PythonLaunch, is_within, python_launches};
-pub(crate) use inferred::{can_find_primary, search_python_files};
-pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
-pub use main_decorator::{HydraMain, HydraMainError};
-pub(crate) use overrides::is_group_key;
-pub use overrides::{Override, OverrideError, OverrideKind};
-pub use project::{
-    ContextBlock, PROJECT_FILE_NAMES, ProjectFile, is_project_file_name, load_project_file,
-};
-pub use reach::{Reach, reach};
-
-use crate::compose::{
-    ConfigFile, ConfigSearchPath, OpenDocuments, ResolvedSearchPath, VersionBase,
-    searchpath_override,
-};
+use crate::config::{Context, EntryCode, OpenDocuments, Override, VersionBase};
+use crate::launch::{Problem, PythonCall, PythonLaunch, is_within, launch_store};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;
-
-pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
-
-/// One Hydra launch.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Context {
-    pub primary_config: Option<String>,
-    pub search_path: ConfigSearchPath,
-    pub overrides: Vec<Override>,
-    pub base_directory: SystemPathBuf,
-    /// The code that launches it.
-    pub entry: EntryPoint,
-    pub version_base: VersionBase,
-    /// Whether a `*` or `?` in the option of an override is a pattern. The composition
-    /// skips that override, because its option is not known.
-    pub unexpanded_wildcards: bool,
-}
-
-impl Context {
-    /// Whether the search of the installed packages can find a config that this launch uses.
-    pub(crate) fn can_change(&self, db: &dyn ty_python_semantic::Db, python: PythonConfig) -> bool {
-        launch_store(db, python, &self.entry).can_change()
-    }
-
-    /// Resolve the search path of this launch.
-    pub fn resolve(
-        &self,
-        db: &dyn ty_python_semantic::Db,
-        python: PythonConfig,
-        open: &dyn OpenDocuments,
-    ) -> ResolvedSearchPath {
-        let store = launch_store(db, python, &self.entry);
-        let declared = self
-            .search_path
-            .resolve(db, python, &self.base_directory)
-            .with_version_base(self.version_base)
-            .with_store(store.clone());
-        let file = self.primary_file(db, open, &declared);
-        let stored = match self.primary_config.as_deref() {
-            Some(primary) if file.is_none() => declared.find_stored(primary),
-            _ => None,
-        };
-        if file.is_none() && stored.is_none() {
-            return declared;
-        }
-        let mut search_path = self.search_path.clone();
-        if let Some(roots) = searchpath_override(&self.overrides) {
-            search_path.extend(roots);
-        } else {
-            let parsed = file.map(|file| file.document.parsed(db));
-            let tree = match (&parsed, &stored) {
-                (Some(parsed), _) => parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()),
-                (None, Some(Stored::Config(stored))) => stored.tree.as_ref(),
-                _ => None,
-            };
-            let Some(tree) = tree else {
-                return declared;
-            };
-            search_path.extend_from_config(tree);
-        }
-        search_path
-            .resolve(db, python, &self.base_directory)
-            .with_version_base(self.version_base)
-            .with_store(store)
-    }
-
-    /// Whether `other` gives the same config: it can start in other code that stores the same
-    /// configs.
-    fn is_same_launch(
-        &self,
-        db: &dyn ty_python_semantic::Db,
-        python: PythonConfig,
-        other: &Self,
-    ) -> bool {
-        let moved = Self {
-            entry: self.entry.clone(),
-            ..other.clone()
-        };
-        *self == moved
-            && (self.entry == other.entry
-                || launch_store(db, python, &self.entry).has_same_configs(&launch_store(
-                    db,
-                    python,
-                    &other.entry,
-                )))
-    }
-
-    /// Find the file of the primary config on `search_path`. Return `None` if this launch
-    /// has no primary config, or if no root of `search_path` holds it.
-    pub fn primary_file(
-        &self,
-        db: &dyn ruff_db::Db,
-        open: &dyn OpenDocuments,
-        search_path: &ResolvedSearchPath,
-    ) -> Option<ConfigFile> {
-        let primary = self.primary_config.as_deref()?;
-        search_path.find_config(db, open, primary)
-    }
-
-    /// Find the config group of the file `path` in this launch. For the primary config,
-    /// return the group of the primary config. For another file, return its directory
-    /// from the first root that holds it. Return `None` if no root holds the file.
-    pub fn group_of(
-        &self,
-        db: &dyn ruff_db::Db,
-        open: &dyn OpenDocuments,
-        search_path: &ResolvedSearchPath,
-        path: &SystemPath,
-    ) -> Option<String> {
-        if let Some(primary) = &self.primary_config
-            && self
-                .primary_file(db, open, search_path)
-                .is_some_and(|file| *file.path == *path)
-        {
-            return Some(parent_group(primary).to_string());
-        }
-        search_path.locate(path).map(|location| location.group)
-    }
-}
-
-pub(crate) fn parent_group(config_path: &str) -> &str {
-    config_path.rsplit_once('/').map_or("", |(group, _)| group)
-}
+pub(crate) use inferred::can_find_primary;
+use inferred::python_launches;
+pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
+pub use project::{ContextBlock, ProjectFile, load_project_file};
+pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
+pub use reach::{Reach, reach};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WildcardOptions {
@@ -453,14 +311,14 @@ fn directive_contexts(
     }
     Ok(Some(contexts))
 }
-
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::Position;
 
     use super::*;
+    use crate::compose::compose;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{NoOpenDocuments, compose};
+    use crate::config::NoOpenDocuments;
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::parse;
@@ -565,7 +423,7 @@ mod tests {
         );
         assert_eq!(
             found.contexts[0].search_path.roots(),
-            [crate::compose::SearchPathRoot::Directory(
+            [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/benchmark")
             )]
         );
@@ -575,7 +433,7 @@ mod tests {
         );
         assert_eq!(
             found.contexts[1].search_path.roots(),
-            [crate::compose::SearchPathRoot::Directory(
+            [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/full")
             )]
         );
@@ -901,7 +759,7 @@ mod tests {
         assert_eq!(found.contexts[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
             found.contexts[0].search_path.roots(),
-            [crate::compose::SearchPathRoot::Directory(
+            [crate::config::SearchPathRoot::Directory(
                 fixture.path("app/conf")
             )]
         );

@@ -4,7 +4,7 @@ use crate::yaml::{InterpolationKind, interpolations};
 
 /// A scalar with a `${...}` in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Interpolation {
+pub(crate) enum Interpolation {
     /// It gives a string, such as `run-${name}` or `${a}${b}`.
     Text,
     Path {

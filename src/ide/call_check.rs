@@ -8,11 +8,11 @@ use ty_python_semantic::ProgramEnvironment;
 use ty_python_semantic::embed::{Arg, check_call, check_partial_call, literal_type, module_member};
 use ty_python_semantic::types::Type;
 
-use super::definition::{TargetString, resolved_definition};
+use crate::python::definition::{TargetString, resolved_definition};
 
-use super::environment::{PythonConfig, program};
-use super::model::DefinitionInfo;
 use super::value_type::{ContainerTypes, argument_value};
+use crate::python::environment::{PythonConfig, program};
+use crate::python::model::DefinitionInfo;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{ConfigValue, ConvertMode, HydraObject, InstantiateDefaults};
 

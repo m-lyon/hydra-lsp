@@ -5,8 +5,8 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::Range;
 
 use super::search_path::{ConfigFile, ResolvedSearchPath};
-use super::source::OpenDocuments;
-use crate::context::config_store::{Stored, StoredConfig};
+use crate::config::OpenDocuments;
+use crate::launch::{Stored, StoredConfig};
 use crate::yaml::{DefaultKind, DefaultsEntry, MISSING, RangedText, normalize_config_path};
 
 /// The group of Hydra's own configs. It comes from `pkg://hydra.conf`, plugins and
@@ -118,11 +118,10 @@ pub(super) fn is_dynamic(text: &str) -> bool {
 pub(super) fn in_hydra_group(group_path: &str) -> bool {
     group_path.split('/').next() == Some(HYDRA_GROUP)
 }
-
 #[cfg(test)]
 mod tests {
     use crate::compose::test_support::{app_fixture, pairs, resolutions};
-    use crate::compose::{ConfigSearchPath, SearchPathRoot};
+    use crate::config::{ConfigSearchPath, SearchPathRoot};
     use crate::python::environment::PythonConfig;
     use crate::python::test_support::test_db;
     use crate::yaml::parse;

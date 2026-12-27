@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use ruff_db::files::{File, directory_listing, system_path_to_file};
 use ruff_db::system::{FileType, SystemPath, SystemPathBuf};
 
-use super::config_store::{Action, Import, file_steps};
-use super::inferred::mentions;
+use super::python_files::mentions;
+use super::steps::{Action, Import, file_steps};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::{ImportedModule, imported_module};
 

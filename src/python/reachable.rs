@@ -46,7 +46,7 @@ pub(crate) fn parsed_file_for_config(
 }
 
 /// A parsed file, with ty's semantic index of it.
-pub(super) struct FileDefinitions<'db> {
+pub(crate) struct FileDefinitions<'db> {
     db: &'db dyn ty_python_semantic::Db,
     program_file: ProgramFile<'db>,
     index: &'db SemanticIndex<'db>,
@@ -54,7 +54,7 @@ pub(super) struct FileDefinitions<'db> {
 }
 
 impl<'db> FileDefinitions<'db> {
-    pub(super) fn new(
+    pub(crate) fn new(
         db: &'db dyn ty_python_semantic::Db,
         file: File,
         environment: ResolverEnvironment<'db>,
@@ -72,11 +72,11 @@ impl<'db> FileDefinitions<'db> {
         self.program_file
     }
 
-    pub(super) fn parsed(&self) -> &ParsedModuleRef {
+    pub(crate) fn parsed(&self) -> &ParsedModuleRef {
         &self.parsed
     }
 
-    pub(super) fn module_scope(&self) -> ScopeId<'db> {
+    pub(crate) fn module_scope(&self) -> ScopeId<'db> {
         global_scope(self.db, self.program_file)
     }
 
@@ -89,7 +89,7 @@ impl<'db> FileDefinitions<'db> {
 
     /// The definitions of `name` in `scope` that may be reachable, in source
     /// order. Imports are not followed.
-    pub(super) fn definitions(&self, scope: ScopeId<'db>, name: &str) -> Vec<Definition<'db>> {
+    pub(crate) fn definitions(&self, scope: ScopeId<'db>, name: &str) -> Vec<Definition<'db>> {
         reachable_definitions(self.db, scope, name)
     }
 
@@ -115,7 +115,7 @@ impl<'db> FileDefinitions<'db> {
     }
 
     /// The reachable `class` statements of `name` in `scope`, in source order.
-    pub(super) fn classes(&self, scope: ScopeId<'db>, name: &str) -> Vec<&ast::StmtClassDef> {
+    pub(crate) fn classes(&self, scope: ScopeId<'db>, name: &str) -> Vec<&ast::StmtClassDef> {
         self.nodes(self.definitions(scope, name), |kind, parsed| match kind {
             DefinitionKind::Class(class) => Some(class.node(parsed)),
             _ => None,
@@ -183,7 +183,7 @@ impl<'db> FileDefinitions<'db> {
     /// so a method or nested class of the same name does not stand in for
     /// it. Otherwise the search goes on into nested bodies, as
     /// [`Self::find_in_scopes`] does.
-    pub(super) fn find_for_name<T>(
+    pub(crate) fn find_for_name<T>(
         &self,
         name: &str,
         mut find: impl FnMut(ScopeId<'db>) -> Option<T>,

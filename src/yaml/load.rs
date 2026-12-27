@@ -6,7 +6,8 @@ use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
 use saphyr_parser::{Event, Marker, Parser, Span, SpannedEventReceiver};
 use std::collections::HashMap;
 
-use super::scalar::{ConfigScalar, Scalar, is_interpolation};
+use super::interpolation::is_interpolation;
+use super::scalar::{ConfigScalar, Scalar};
 
 /// Load the documents in `content`, as `MarkedYamlOwned::load_from_str` does, along with
 /// each untagged scalar as it is written, by the codepoint index it starts at.

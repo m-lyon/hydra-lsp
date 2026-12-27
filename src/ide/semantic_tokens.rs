@@ -6,11 +6,13 @@ use std::collections::BTreeSet;
 use tower_lsp::lsp_types::{Position, Range};
 use tracing::debug;
 
+use crate::config::OpenSet;
+use crate::database::HydraDatabase;
+use crate::ide::composed_calls::DocumentCompositions;
 use crate::python::definition::{TargetString, target_shape};
-
 use crate::python::environment::PythonConfig;
 use crate::python::model::{TargetShape, TargetSymbolKind};
-use crate::yaml::document::{Document, parsed_yaml};
+use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigEntry, ConfigNode, ConfigScalar, DEFAULTS_KEY,
     HYDRA_KEYWORDS, HydraObject, HydraParameter, InterpolationKind, ParsedContent, Scalar,
@@ -121,6 +123,26 @@ impl HydraSemanticToken {
     }
 }
 
+/// The tokens of `doc`, with those of the launches that load it. `None` when it is not a Hydra
+/// file and no launch loads it.
+pub(crate) fn lsp_tokens(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    open: &OpenSet,
+    doc: Document,
+) -> Option<Vec<tower_lsp::lsp_types::SemanticToken>> {
+    let launches = DocumentCompositions::find(db, python_config, open, doc);
+    let own = semantic_tokens(db, doc, python_config);
+    let parsed = parsed_yaml(db, doc);
+    match (launches, parsed.result()) {
+        (Some(launches), Ok(content)) => {
+            let tokens = with_composed_calls(own, content, &launches.call_mappings());
+            Some(HydraSemanticToken::to_lsp_tokens(&tokens))
+        }
+        _ => is_hydra_file(db, doc).then(|| HydraSemanticToken::to_lsp_tokens(own)),
+    }
+}
+
 /// Cached semantic-token list for a document.
 #[salsa::tracked(lru = 256)]
 pub fn semantic_tokens(
@@ -143,7 +165,7 @@ pub fn semantic_tokens(
 ///
 /// `shape_of` gives the resolved shape of a `_target_` value, or `None`
 /// to fall back to guessing it from the spelling.
-pub(crate) fn tokenize(
+fn tokenize(
     content: &ParsedContent,
     shape_of: impl Fn(&str) -> Option<TargetShape>,
 ) -> Vec<HydraSemanticToken> {
@@ -157,7 +179,7 @@ pub(crate) fn tokenize(
 
 /// The tokens of a document that a launch loads: `own`, those of the document alone, and
 /// those of the mappings in `calls`, whose `_target_` is in another config.
-pub(crate) fn with_composed_calls(
+fn with_composed_calls(
     own: &[HydraSemanticToken],
     content: &ParsedContent,
     calls: &BTreeSet<(Position, Position)>,
@@ -486,14 +508,14 @@ impl From<TargetSymbolKind> for SemanticTokenType {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
+    use salsa::Setter;
+
     use super::*;
     use crate::database::tests::TestDb;
     use crate::python::test_support::filesystem_root;
     use crate::yaml::parse;
-    use salsa::Setter;
 
     fn tokens_of(content: &str) -> Vec<HydraSemanticToken> {
         tokenize(&parse(content).unwrap(), |_| None)
@@ -922,10 +944,8 @@ model:
 class partial:
     pass
 
-
 def MakeModel():
     pass
-
 
 class Factory:
     @classmethod
@@ -935,10 +955,8 @@ class Factory:
     class Inner:
         pass
 
-
 class Outer:
     factory = Factory
-
 
 class Twice:
     outer = Outer

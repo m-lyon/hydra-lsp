@@ -8,10 +8,11 @@ use ty_python_semantic::embed::{
 };
 use ty_python_semantic::types::{Type, UnionType};
 
-use super::environment::{PythonConfig, resolver_environment};
-use super::modules::module_name;
-use crate::compose::{ClassRef, ResolverType, resolver_type};
-use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, is_interpolation};
+use crate::config::{ResolverType, resolver_type};
+use crate::python::environment::{PythonConfig, resolver_environment};
+use crate::python::location::ClassRef;
+use crate::python::modules::module_name;
+use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, whole_interpolation};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
 pub(super) struct ContainerTypes<'db> {
@@ -164,12 +165,13 @@ fn scalar_type<'db>(
             .and_then(|int| instance_of(db, env, int))
             .unwrap_or_else(Type::unknown),
         ConfigScalar::Float => float_instance(db, env),
-        ConfigScalar::Str(text) if text == MISSING || is_interpolation(text) => Type::unknown(),
+        ConfigScalar::Str(text) if text == MISSING || whole_interpolation(text).is_some() => {
+            Type::unknown()
+        }
         ConfigScalar::Str(text) if text.contains("${") => str_instance(db, env),
         ConfigScalar::Str(text) => str_literal(db, text),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use saphyr::ScalarStyle;

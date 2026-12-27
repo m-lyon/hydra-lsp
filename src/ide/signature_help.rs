@@ -1,14 +1,59 @@
 //! Signature help for the call that a Hydra object describes.
 
-use tower_lsp::lsp_types::*;
-
-use crate::ide::composed_calls::by_result;
-use crate::ide::diagnostics::matching_overloads;
+use crate::database::HydraDatabase;
+use crate::ide::composed_calls::{DocumentCompositions, by_result};
+use crate::ide::overloads::matching_overloads;
+use crate::ide::target_definition::{call_definitions, definition};
+use crate::python::environment::PythonConfig;
 use crate::python::format::render_params;
 use crate::python::model::{
-    DefaultStyle, DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind,
+    DefaultStyle, DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind, ResolveError,
 };
-use crate::yaml::{HydraObject, ResolvedParameterContext};
+use crate::yaml::{EntryArgument, HydraObject, ParsedContent, ResolvedParameterContext};
+use tower_lsp::lsp_types::*;
+
+/// The signature help at `position`: for the calls of the launches, else for the call that the
+/// document describes on its own.
+pub(crate) fn signature_help_at(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    content: &ParsedContent,
+    position: Position,
+    launches: Option<&DocumentCompositions>,
+) -> Result<Option<SignatureHelp>, ResolveError> {
+    if let Some(launches) = launches {
+        for entry in content.mapping_entries_at(position) {
+            if entry.argument == EntryArgument::HydraKeyword {
+                return Ok(None);
+            }
+            let calls = launches.calls(db, entry.mapping);
+            if calls.is_empty() {
+                continue;
+            }
+            let helps = call_definitions(db, python_config, &calls, |def, call| {
+                let param_context = match &entry.argument {
+                    EntryArgument::Positional(index) => {
+                        ResolvedParameterContext::positional(*index, &call.object.parameters)
+                    }
+                    EntryArgument::Keyword(key) => ResolvedParameterContext::Keyword(key.clone()),
+                    EntryArgument::HydraKeyword => unreachable!("returned above"),
+                };
+                signature_help(&def.definition_info, &call.object, &param_context)
+            })?;
+            return Ok(launches_signature_help(helps));
+        }
+    }
+    let Some((hydra_object, param_context)) = content
+        .parameter_at(position)
+        .filter(|(object, _)| !object.has_missing_target())
+    else {
+        return Ok(None);
+    };
+    definition(db, python_config, &hydra_object.target.value, |def| {
+        signature_help(&def.definition_info, hydra_object, &param_context)
+    })
+    .map(Some)
+}
 
 /// The signature help for `hydra_object`, whose `_target_` resolved to
 /// `definition_info`, with the cursor at `param_context`.
@@ -16,7 +61,7 @@ use crate::yaml::{HydraObject, ResolvedParameterContext};
 /// An overloaded target lists every overload, and the first one that the
 /// object's arguments match is active. A class with no constructor shows a
 /// bare `Name()`.
-pub(crate) fn signature_help(
+fn signature_help(
     definition_info: &DefinitionInfo,
     hydra_object: &HydraObject,
     param_context: &ResolvedParameterContext,
@@ -55,9 +100,7 @@ pub(crate) fn signature_help(
 
 /// The signature help that each launch gives, as one. The signatures name their launches if
 /// the launches disagree, and those of the first launch are active.
-pub(crate) fn launches_signature_help(
-    helps: Vec<(String, SignatureHelp)>,
-) -> Option<SignatureHelp> {
+fn launches_signature_help(helps: Vec<(String, SignatureHelp)>) -> Option<SignatureHelp> {
     let mut groups = by_result(helps).into_iter().map(|(launches, mut help)| {
         if let Some(launches) = launches {
             for signature in &mut help.signatures {
@@ -171,7 +214,6 @@ fn signature_information(
         active_parameter: Some(active_parameter),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

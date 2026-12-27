@@ -9,16 +9,17 @@ use ruff_db::source::source_text;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde::Deserialize;
 
-use super::entry::{EntryError, EntryPoint, NamedCode};
 use super::expand::expand_wildcards;
-use super::glob::{
-    has_wildcard, matches_absolute, matches_path, matching_ancestors, normalize, relative_from,
-};
 use super::inferred::{can_find_primary_of, is_loaded_by_stored, leaves_out};
-use super::launch::{root_directory, search_path_root, strip_extension};
-use super::overrides::{Override, expand_sweeps, is_group_key};
-use super::{CONFIG_EXTENSION, Context, ContextOrigin, FileContexts, FileStatus, WildcardOptions};
-use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, YML_EXTENSION};
+use super::launch::root_directory;
+use super::{ContextOrigin, FileContexts, FileStatus, WildcardOptions};
+use crate::config::{
+    CONFIG_EXTENSION, ConfigSearchPath, Context, EntryPoint, OpenDocuments, Override,
+    SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, is_group_key,
+    matches_absolute, matches_path, matching_ancestors, normalize, relative_from, search_path_root,
+    strip_extension,
+};
+use crate::launch::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
 
 const HYDRUST_TOML: &str = "hydrust.toml";
@@ -624,14 +625,14 @@ impl BlockLaunch<'_> {
         contexts
     }
 }
-
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;
 
     use super::*;
+    use crate::compose::compose;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{NoOpenDocuments, compose};
+    use crate::config::NoOpenDocuments;
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
 

@@ -9,6 +9,7 @@ use ruff_db::source::source_text;
 use ruff_db::system::SystemPath;
 use salsa::Setter;
 
+use super::path::path_key;
 use crate::yaml::document::{Document, ParsedYaml, parsed_yaml, parsed_yaml_file};
 
 /// The text of a config: an open editor buffer, or a file on disk.
@@ -169,23 +170,6 @@ impl OpenDocuments for EditorOpen<'_> {
         editor_document(self.db, EditorPath::new(self.db, key))
     }
 }
-
-/// Whether `a` and `b` name one file.
-pub(crate) fn same_path(a: &SystemPath, b: &SystemPath) -> bool {
-    path_key(a.as_str(), cfg!(windows)) == path_key(b.as_str(), cfg!(windows))
-}
-
-pub(crate) fn path_key(path: &str, windows: bool) -> String {
-    if !windows {
-        return path.to_string();
-    }
-    let mut key = path.replace('/', "\\");
-    if key.as_bytes().get(1) == Some(&b':') {
-        key[..1].make_ascii_uppercase();
-    }
-    key
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

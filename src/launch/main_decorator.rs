@@ -6,9 +6,8 @@ use std::fmt;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{Decorator, Expr, Stmt};
 
-use super::launch::search_path_root;
 use super::python_names::{PythonNames, argument, has_unpacking};
-use crate::compose::{SearchPathRoot, VersionBase};
+use crate::config::{SearchPathRoot, VersionBase, search_path_root};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 use crate::python::reachable::parsed_file_for_config;
@@ -184,7 +183,6 @@ pub(super) fn read_decorator<'a>(
     main.version_base = names.version_base(call, 2);
     main
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

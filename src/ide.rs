@@ -2,11 +2,17 @@
 //! YAML. Nothing here reads server state; `backend` gates, schedules and
 //! reports each request.
 
+pub(crate) mod call_check;
 pub(crate) mod completion;
 pub(crate) mod composed_calls;
+pub(crate) mod composed_objects;
 pub(crate) mod diagnostics;
 pub(crate) mod goto_definition;
 pub(crate) mod hover;
 pub(crate) mod interpolations;
+pub(crate) mod launches;
+pub(crate) mod overloads;
 pub(crate) mod semantic_tokens;
 pub(crate) mod signature_help;
+pub(crate) mod target_definition;
+mod value_type;

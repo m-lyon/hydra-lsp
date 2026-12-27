@@ -3,11 +3,12 @@
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
-use super::composition::Cause;
-use super::order::MAX_CONFIGS;
-use super::same_path;
-use crate::context::Override;
+use super::error::Cause;
+use crate::config::{Override, same_path};
 use crate::rules::DiagnosticRule;
+
+/// A launch that loads more configs than this is not composed to the end.
+pub(super) const MAX_CONFIGS: usize = 2000;
 
 /// A part of a launch that hydrust does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,5 +186,94 @@ impl Unknown {
         Some(format!(
             "The composed config is not fully checked: {reason}"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compose::test_support::{app, composed, range, unknown};
+
+    #[test]
+    fn each_part_that_is_not_read_has_a_reason() {
+        let fixture = app();
+        fixture.write("conf/list.yaml", "[1, 2]\n");
+        fixture.write("conf/cycle.yaml", "defaults: [cycle]\n");
+        let entry = Cause::Entry {
+            path: fixture.path("conf/partial.yaml"),
+            range: Range::default(),
+        };
+        for (default, overrides, cause, reason) in [
+            (
+                "db: mysql",
+                &["db=*"][..],
+                Cause::Override(0),
+                "the override 'db=*' is not expanded",
+            ),
+            (
+                "db: mysql",
+                &["+model/encoder=vit"],
+                Cause::Override(0),
+                "hydrust does not find the config group of the override '+model/encoder=vit'",
+            ),
+            (
+                "db: ${name}",
+                &[],
+                entry.clone(),
+                "hydrust does not resolve '${name}' in a defaults list",
+            ),
+            (
+                "${name}/x",
+                &[],
+                entry.clone(),
+                "hydrust does not resolve '${name}/x' in a defaults list",
+            ),
+            (
+                "{db: mysql, a: b}",
+                &[],
+                entry.clone(),
+                "hydrust cannot read this defaults-list entry",
+            ),
+            (
+                "list",
+                &[],
+                entry.clone(),
+                "the config 'list' is not a mapping",
+            ),
+        ] {
+            fixture.write(
+                "conf/partial.yaml",
+                &format!("defaults:\n  - {default}\nname: app\n"),
+            );
+            let composition = composed(&fixture, "partial", overrides);
+
+            assert_eq!(
+                unknown(&composition, overrides),
+                [format!(
+                    "The composed config is not fully checked: {reason}"
+                )]
+            );
+            let expected = match cause {
+                Cause::Entry { path, .. } => Cause::Entry {
+                    path,
+                    range: range(1, 4, 4 + default.len() as u32),
+                },
+                cause => cause,
+            };
+            assert_eq!(composition.unknown[0].cause, expected, "{default}");
+            assert!(!composition.is_mostly_known());
+        }
+
+        let composition = composed(&fixture, "cycle", &[]);
+        assert_eq!(
+            unknown(&composition, &[]),
+            ["The composed config is not fully checked: the config 'cycle' includes itself"]
+        );
+        // These have a diagnostic of their own.
+        for overrides in [["db=oracle"], ["db=null"]] {
+            let composition = composed(&fixture, "config", &overrides);
+            assert!(!composition.is_complete());
+            assert_eq!(unknown(&composition, &overrides), [""; 0]);
+        }
     }
 }

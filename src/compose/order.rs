@@ -9,68 +9,19 @@ use std::sync::Arc;
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::Range;
 
-use super::composition::{
-    Cause, ComposeError, ComposeErrorKind, ComposedConfig, Inclusion, OverrideFix,
-};
 use super::defaults::{in_hydra_group, is_dynamic};
+use super::error::{Cause, ComposeError, ComposeErrorKind, OverrideFix};
+use super::listed_default::{ListedDefault, Options, Target};
+use super::loaded_config::{ComposedConfig, Inclusion};
 use super::search_path::ResolvedSearchPath;
-use super::source::{ConfigDocument, OpenDocuments};
-use super::tree::ConfigId;
-use super::unknown::{Unknown, UnknownKind};
-use super::value::split_top_level;
-use crate::context::config_store::{Stored, StoredConfig};
-use crate::context::{Override, OverrideKind, has_wildcard, is_group_key};
-use crate::yaml::document::ParsedYaml;
-use crate::yaml::{
-    DefaultKind, DefaultOptions, DefaultsEntry, MISSING, PackageHeader, normalize_config_path,
+use super::unknown::{MAX_CONFIGS, Unknown, UnknownKind};
+use crate::config::{
+    ConfigDocument, ConfigId, OpenDocuments, Override, OverrideKind, has_wildcard, is_group_key,
+    is_hydra_key, unquote,
 };
-
-/// A launch that loads more configs than this is not composed to the end.
-pub(super) const MAX_CONFIGS: usize = 2000;
-
-const GLOBAL: &str = "_global_";
-
-/// The option, or options, that a group default selects.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Options {
-    Null,
-    One(String),
-    Many(Vec<String>),
-}
-
-impl Options {
-    /// Read the value of a `group=option` override.
-    fn from_override(value: &str) -> Self {
-        match option_list(value) {
-            Some(options) => Self::Many(options),
-            None => Self::One(unquote(value.trim()).to_string()),
-        }
-    }
-}
-
-/// The options of a `group=[option, ...]` override. `None` when `value` is not a list.
-pub(crate) fn option_list(value: &str) -> Option<Vec<String>> {
-    let items = value.trim().strip_prefix('[')?.strip_suffix(']')?;
-    Some(
-        split_top_level(items, ',')
-            .into_iter()
-            .map(|item| unquote(item.trim()).to_string())
-            .filter(|item| !item.is_empty())
-            .collect(),
-    )
-}
-
-fn unquote(text: &str) -> &str {
-    for quote in ['\'', '"'] {
-        if let Some(inner) = text
-            .strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-        {
-            return inner;
-        }
-    }
-    text
-}
+use crate::launch::{Stored, StoredConfig};
+use crate::yaml::document::ParsedYaml;
+use crate::yaml::{DefaultKind, DefaultOptions, DefaultsEntry, MISSING};
 
 /// A choice that replaces the option of a group default: `group=option` on the command
 /// line, or an `override group: option` entry.
@@ -90,203 +41,6 @@ struct Deletion {
     index: usize,
 }
 
-/// What a default names.
-#[derive(Debug, Clone)]
-enum Target {
-    /// `group: option`, with the group as it is written.
-    Group {
-        group: String,
-        option: Option<String>,
-    },
-    /// A config by its path, as it is written.
-    Config { path: String },
-}
-
-/// One default of a defaults list, with what Hydra needs from the config that holds it.
-#[derive(Debug, Clone)]
-struct Default {
-    target: Target,
-    /// The package after `@`, as it is written.
-    package: Option<String>,
-    optional: bool,
-    /// The group of the config that holds the list.
-    parent_group: String,
-    /// The package of the config that holds the list.
-    parent_package: String,
-    included_by: Inclusion,
-    /// Where to report a problem with this default.
-    cause: Cause,
-    /// What changed the option, when it is not the one the entry writes.
-    choice: Option<Cause>,
-}
-
-impl Default {
-    fn written_path(&self) -> &str {
-        match &self.target {
-            Target::Group { group, .. } => group,
-            Target::Config { path } => path,
-        }
-    }
-
-    fn group_path(&self) -> String {
-        match &self.target {
-            Target::Group { group, .. } => absolute(&self.parent_group, group),
-            Target::Config { .. } => {
-                let config_path = self.config_path();
-                crate::context::parent_group(&config_path).to_string()
-            }
-        }
-    }
-
-    fn name(&self) -> Option<&str> {
-        match &self.target {
-            Target::Group { option, .. } => option.as_deref(),
-            Target::Config { path } => path.rsplit('/').next(),
-        }
-    }
-
-    fn config_path(&self) -> String {
-        match &self.target {
-            Target::Group { option, .. } => normalize_config_path(&format!(
-                "{}/{}",
-                self.group_path(),
-                option.as_deref().unwrap_or_default()
-            )),
-            Target::Config { path } => absolute(&self.parent_group, path),
-        }
-    }
-
-    /// The package Hydra gives a config with no `@package` and no header: its group as
-    /// it is written in the entry.
-    fn relative_package(&self) -> String {
-        let written = self.written_path().trim_start_matches('/');
-        let group = match &self.target {
-            Target::Group { .. } => written,
-            Target::Config { .. } => crate::context::parent_group(written),
-        };
-        dotted(group)
-    }
-
-    fn default_package(&self) -> String {
-        dotted(&self.group_path())
-    }
-
-    /// The package after `@`, with `_here_` and `_group_` resolved.
-    fn entry_package(&self) -> Option<String> {
-        let package = self.package.as_deref()?;
-        Some(if package == "_here_" {
-            String::new()
-        } else if package.contains("_group_") {
-            format!(
-                "{GLOBAL}.{}",
-                package.replace("_group_", &self.default_package())
-            )
-        } else {
-            package.to_string()
-        })
-    }
-
-    /// The package of the header `header`, which Hydra reads from the root. Below
-    /// `version_base="1.2"` (`legacy`), `_group_` is the group of the config.
-    fn header_package(&self, header: &PackageHeader, legacy: bool) -> Option<String> {
-        let header = header.package.as_str();
-        if legacy && header == "_group_" {
-            return None;
-        }
-        let absolute = if header == GLOBAL || header.starts_with("_global_.") {
-            header.to_string()
-        } else {
-            format!("{GLOBAL}.{header}")
-        };
-        Some(if legacy {
-            absolute.replace("_group_", &self.default_package())
-        } else {
-            absolute
-        })
-    }
-
-    /// The package the config is placed at. `header` is the package of its header.
-    fn final_package(&self, header: Option<String>, legacy: bool) -> String {
-        let mut package = self
-            .entry_package()
-            .or(header)
-            .unwrap_or_else(|| self.relative_package());
-        if legacy && let Some(name) = self.name() {
-            package = package.replace("_name_", name);
-        }
-        let joined = match (self.parent_package.as_str(), package.as_str()) {
-            ("", _) => package,
-            (parent, "") => parent.to_string(),
-            (parent, package) => format!("{parent}.{package}"),
-        };
-        match joined.rfind(GLOBAL) {
-            Some(index) => joined[index + GLOBAL.len()..]
-                .trim_start_matches('.')
-                .to_string(),
-            None => joined,
-        }
-    }
-
-    /// The key that an override names this default by: its group, and `@package` when
-    /// the package is not the group.
-    fn override_key(&self, legacy: bool) -> String {
-        let key = self.group_path();
-        let final_package = self.final_package(None, legacy);
-        if final_package == self.default_package() {
-            key
-        } else if final_package.is_empty() {
-            format!("{key}@{GLOBAL}")
-        } else {
-            format!("{key}@{final_package}")
-        }
-    }
-
-    fn override_fixes(&self, header_applies: bool, legacy: bool) -> Vec<OverrideFix> {
-        let written = self.written_path();
-        let can_slash = !written.starts_with('/') && !self.parent_group.is_empty();
-        let can_header = header_applies && !self.parent_package.is_empty();
-        [(false, true), (true, false), (true, true)]
-            .into_iter()
-            .filter(|&(slash, header)| (!slash || can_slash) && (!header || can_header))
-            .map(|(slash, header)| {
-                let mut fixed = self.clone();
-                let absolute_group = slash.then(|| format!("/{written}"));
-                if let Some(group) = &absolute_group {
-                    fixed.target = Target::Group {
-                        group: group.clone(),
-                        option: None,
-                    };
-                }
-                if header {
-                    fixed.parent_package = String::new();
-                }
-                OverrideFix {
-                    key: fixed.override_key(legacy),
-                    absolute_group,
-                    global_header: header,
-                }
-            })
-            .collect()
-    }
-}
-
-/// `path` from the root of the search path: relative to `parent_group` unless it starts
-/// with `/`.
-fn absolute(parent_group: &str, path: &str) -> String {
-    match path.strip_prefix('/') {
-        Some(absolute) => normalize_config_path(absolute),
-        None => normalize_config_path(&format!("{parent_group}/{path}")),
-    }
-}
-
-/// A group path as a package: `db/engine` gives `db.engine`.
-///
-/// As in Hydra, each `/` becomes a `.` and nothing else changes. So `../shared` gives
-/// `...shared`, which places the config under three empty keys.
-fn dotted(group: &str) -> String {
-    group.trim_matches('/').replace('/', ".")
-}
-
 /// The defaults tree of one config: its children in merge order. A config with no
 /// children is merged at its own place.
 struct Tree {
@@ -304,8 +58,8 @@ enum Child {
 enum Item {
     SelfConfig,
     /// An `override group: option` entry.
-    Override(Default, Options),
-    Default(Default, Vec<(String, Range)>, Options),
+    Override(ListedDefault, Options),
+    Default(ListedDefault, Vec<(String, Range)>, Options),
 }
 
 /// The configs that a launch loads, in the order Hydra merges them.
@@ -474,7 +228,7 @@ pub(super) fn merge_order(
         }
     }
 
-    let root = Default {
+    let root = ListedDefault {
         target: Target::Config {
             path: primary.to_string(),
         },
@@ -489,7 +243,7 @@ pub(super) fn merge_order(
     let appended: Vec<Item> = appended
         .into_iter()
         .map(|(index, group, options)| {
-            let default = Default {
+            let default = ListedDefault {
                 target: Target::Group {
                     group: group.to_string(),
                     option: None,
@@ -549,12 +303,6 @@ pub(super) fn merge_order(
         unknown: builder.unknown,
         config_overrides,
     }
-}
-
-/// Whether `key` is in the `hydra` group or the `hydra` package, which hydrust does not
-/// read.
-pub(super) fn is_hydra_key(key: &str) -> bool {
-    key.split(['/', '.', '@']).next() == Some("hydra")
 }
 
 fn stored_document(stored: &StoredConfig) -> (SystemPathBuf, ConfigDocument) {
@@ -617,7 +365,7 @@ impl Builder<'_> {
     ///
     /// `None` when the default adds no config: it is deleted, it selects `null`, or its
     /// config is not read.
-    fn expand(&mut self, default: Default, appended: Option<Vec<Item>>) -> Option<Tree> {
+    fn expand(&mut self, default: ListedDefault, appended: Option<Vec<Item>>) -> Option<Tree> {
         let is_group = matches!(default.target, Target::Group { .. });
         let group_path = default.group_path();
         if in_hydra_group(&group_path) {
@@ -818,7 +566,7 @@ impl Builder<'_> {
         items.extend(appended.into_iter().flatten());
         // A package after `@` in the entry that includes this config replaces its header.
         let header_applies = default.entry_package().is_none();
-        let mut last_override: Option<&Default> = None;
+        let mut last_override: Option<&ListedDefault> = None;
         for item in &items {
             let (entry, options) = match item {
                 Item::Override(entry, options) => (entry, options),
@@ -892,7 +640,7 @@ impl Builder<'_> {
     /// Expand `default` for the options it selects, and add each config to `children`.
     fn expand_options(
         &mut self,
-        mut default: Default,
+        mut default: ListedDefault,
         options: Options,
         ranges: &[(String, Range)],
         children: &mut Vec<Child>,
@@ -937,7 +685,7 @@ impl Builder<'_> {
 
     /// Record that a group default with the override key `key` was visited. Hydra
     /// rejects a launch that selects one group at one package twice.
-    fn set_known_choice(&mut self, key: Option<String>, default: &Default) {
+    fn set_known_choice(&mut self, key: Option<String>, default: &ListedDefault) {
         let Some(key) = key else {
             return;
         };
@@ -978,7 +726,7 @@ impl Builder<'_> {
         package: &str,
     ) -> Option<Item> {
         let default =
-            |target: Target, written: Option<String>, optional: bool, named: Range| Default {
+            |target: Target, written: Option<String>, optional: bool, named: Range| ListedDefault {
                 target,
                 package: written,
                 optional,
@@ -1051,5 +799,692 @@ impl Builder<'_> {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The expected configs were checked against Hydra 1.3.2 (`hydra.compose`), with the key
+    //! order that OmegaConf gives.
+
+    use super::*;
+    use crate::compose::composition::compose;
+    use crate::compose::test_support::{
+        Fixture, app, composed, config, context, env, errors, json, loaded_paths, range, unknown,
+    };
+    use crate::config::VersionBase;
+
+    #[test]
+    fn composes_depth_first_with_an_implicit_self_at_the_end() {
+        let fixture = app();
+
+        let composition = composed(&fixture, "config", &[]);
+
+        assert_eq!(
+            loaded_paths(&composition),
+            ["db/engine/innodb", "db/mysql", "server/apache", "config"]
+        );
+        assert_eq!(
+            json(&composition.root),
+            r#"{"db":{"engine":{"kind":"innodb"},"port":1,"host":"localhost","pool":{"max":9,"min":1}},"server":{"name":"apache","tags":["x"]},"name":"app","tags":["a","b"]}"#
+        );
+        assert!(composition.is_complete());
+        assert_eq!(composition.errors, []);
+    }
+
+    #[test]
+    fn self_sets_where_the_content_of_a_config_goes() {
+        let fixture = app();
+        fixture.write(
+            "conf/first.yaml",
+            "defaults:\n  - _self_\n  - db: postgres\ndb:\n  port: 1\n  extra: 2\n",
+        );
+        fixture.write(
+            "conf/middle.yaml",
+            "defaults:\n  - db: postgres\n  - _self_\n  - server: nginx\ndb:\n  port: 1\nserver:\n  name: mine\n",
+        );
+
+        assert_eq!(
+            config(&fixture, "first", &[]),
+            r#"{"db":{"port":5432,"extra":2}}"#
+        );
+        assert_eq!(
+            config(&fixture, "middle", &[]),
+            r#"{"db":{"port":1},"server":{"name":"nginx"}}"#
+        );
+    }
+
+    #[test]
+    fn an_override_entry_changes_the_choice_of_a_group() {
+        let fixture = app();
+        fixture.write(
+            "conf/train.yaml",
+            "defaults:\n  - db: mysql\n  - experiment: baseline\nname: train\n",
+        );
+        fixture.write(
+            "conf/same_list.yaml",
+            "defaults:\n  - db: mysql\n  - override db: postgres\n",
+        );
+
+        let composition = composed(&fixture, "train", &[]);
+
+        assert_eq!(composition.errors, []);
+        assert_eq!(
+            json(&composition.root),
+            r#"{"db":{"port":5432},"name":"train"}"#
+        );
+        let postgres = &composition.configs[composition.merge_order[0].index()];
+        assert_eq!(postgres.config_path, "db/postgres");
+        assert_eq!(
+            postgres.choice,
+            Some(Cause::Entry {
+                path: fixture.path("conf/experiment/baseline.yaml"),
+                range: range(2, 4, 26),
+            })
+        );
+        assert_eq!(
+            config(&fixture, "same_list", &[]),
+            r#"{"db":{"port":5432}}"#
+        );
+    }
+
+    #[test]
+    fn an_optional_entry_with_no_file_and_a_null_option_add_nothing() {
+        let fixture = app();
+        fixture.write(
+            "conf/optional.yaml",
+            "defaults:\n  - optional db: oracle\n  - optional cache: redis\n  - server: null\n  - db: postgres\n  - override db: null\na: 1\n",
+        );
+
+        let composition = composed(&fixture, "optional", &[]);
+
+        assert_eq!(json(&composition.root), r#"{"a":1}"#);
+        assert_eq!(composition.errors, []);
+        assert!(composition.is_complete());
+    }
+
+    #[test]
+    fn a_list_of_options_loads_each_option() {
+        let fixture = app();
+        fixture.write("conf/list.yaml", "defaults:\n  - db: [mysql, postgres]\n");
+
+        let composition = composed(&fixture, "list", &[]);
+
+        assert_eq!(
+            loaded_paths(&composition),
+            ["db/engine/innodb", "db/mysql", "db/postgres", "list"]
+        );
+        assert_eq!(
+            json(&composition.root),
+            r#"{"db":{"engine":{"kind":"innodb"},"port":5432,"host":"localhost","pool":{"max":9}}}"#
+        );
+        let postgres = composition
+            .configs
+            .iter()
+            .find(|config| config.config_path == "db/postgres")
+            .unwrap();
+        assert_eq!(
+            postgres.included_by,
+            Inclusion::Entry {
+                config: composition.merge_order[3],
+                range: range(1, 16, 24),
+                entry: range(1, 4, 25),
+            }
+        );
+    }
+
+    #[test]
+    fn a_config_is_placed_at_its_package() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "defaults:\n  - db: mysql\n  - db@backup.db: postgres\n  - server: apache\n  - shared/common\n  - shared/common@top\n  - experiment: local\n",
+        );
+        fixture.write(
+            "conf/db/mysql.yaml",
+            "defaults:\n  - base\n  - /shared/common\n  - /server@_here_: nginx\n  - /server@_global_.web: nginx\n  - engine@_group_.custom: innodb\nport: 3306\n",
+        );
+        fixture.write("conf/db/base.yaml", "user: root\n");
+        fixture.write("conf/db/postgres.yaml", "defaults:\n  - base\nport: 5432\n");
+        fixture.write("conf/db/engine/innodb.yaml", "kind: innodb\n");
+        fixture.write("conf/shared/common.yaml", "common: true\n");
+        fixture.write(
+            "conf/server/apache.yaml",
+            "# @package web.main\nname: apache\n",
+        );
+        fixture.write("conf/server/nginx.yaml", "name: nginx\n");
+        fixture.write(
+            "conf/experiment/local.yaml",
+            "# @package _global_\nlocal: true\n",
+        );
+
+        assert_eq!(
+            config(&fixture, "config", &[]),
+            concat!(
+                r#"{"db":{"user":"root","shared":{"common":true},"name":"nginx","engine":{"custom":{"kind":"innodb"}},"port":3306},"#,
+                r#""web":{"name":"nginx","main":{"name":"apache"}},"#,
+                r#""backup":{"db":{"user":"root","port":5432}},"#,
+                r#""shared":{"common":true},"top":{"common":true},"local":true}"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_primary_config_in_a_group_is_placed_at_its_group() {
+        let fixture = app();
+        fixture.write(
+            "conf/job/train.yaml",
+            "defaults:\n  - /db: postgres\nsteps: 3\n",
+        );
+        fixture.write(
+            "conf/job/global.yaml",
+            "# @package _global_\ndefaults:\n  - /db: postgres\nsteps: 3\n",
+        );
+
+        assert_eq!(
+            config(&fixture, "job/train", &[]),
+            r#"{"job":{"db":{"port":5432},"steps":3}}"#
+        );
+        assert_eq!(
+            config(&fixture, "job/global", &[]),
+            r#"{"db":{"port":5432},"steps":3}"#
+        );
+    }
+
+    /// Hydra makes a package from a group by turning each `/` into a `.`, so a config that is
+    /// reached through `..` lands under empty keys unless it has a package of its own.
+    #[test]
+    fn a_config_above_the_root_lands_under_empty_keys() {
+        let fixture = app();
+        fixture.write("full/bench/x.yaml", "b: 2\n");
+        fixture.write("full/bench/g.yaml", "# @package _global_\nb: 2\n");
+        fixture.write("shared/base.yaml", "c: 3\n");
+        fixture.write("shared/db/mysql.yaml", "port: 3306\n");
+        fixture.write(
+            "conf/one.yaml",
+            "defaults:\n  - /../shared/base\n  - _self_\na: 1\n",
+        );
+        fixture.write(
+            "conf/two.yaml",
+            "defaults:\n  - /../shared/db: mysql\n  - _self_\na: 1\n",
+        );
+        fixture.write(
+            "conf/three.yaml",
+            "defaults:\n  - ../shared/db: mysql\n  - _self_\na: 1\n",
+        );
+
+        for (primary, expected) in [
+            (
+                "../full/bench/x",
+                r#"{"":{"":{"":{"full":{"bench":{"b":2}}}}}}"#,
+            ),
+            ("../full/bench/g", r#"{"b":2}"#),
+            ("one", r#"{"":{"":{"":{"shared":{"c":3}}}},"a":1}"#),
+            (
+                "two",
+                r#"{"":{"":{"":{"shared":{"db":{"port":3306}}}}},"a":1}"#,
+            ),
+            (
+                "three",
+                r#"{"":{"":{"":{"shared":{"db":{"port":3306}}}}},"a":1}"#,
+            ),
+        ] {
+            assert_eq!(config(&fixture, primary, &[]), expected, "{primary}");
+        }
+    }
+
+    /// Hydra reads `_group_` and `_name_` in a header only below `version_base="1.2"`.
+    #[test]
+    fn group_and_name_in_a_header_follow_the_version_base() {
+        let fixture = Fixture::new();
+        fixture.write("conf/group.yaml", "defaults:\n  - model: resnet\n");
+        fixture.write("conf/name.yaml", "defaults:\n  - model: vit\n");
+        fixture.write("conf/model/resnet.yaml", "# @package _group_\ndepth: 50\n");
+        fixture.write(
+            "conf/model/vit.yaml",
+            "# @package _group_._name_\ndepth: 12\n",
+        );
+        let (db, python) = env(&fixture);
+        let of = |primary: &str, version_base| {
+            let mut launch = context(&fixture, primary, &[]);
+            launch.version_base = version_base;
+            json(&compose(&db, python, &launch).root)
+        };
+
+        for legacy in [VersionBase::Compat, VersionBase::Unknown] {
+            assert_eq!(of("group", legacy), r#"{"model":{"depth":50}}"#);
+            assert_eq!(of("name", legacy), r#"{"model":{"vit":{"depth":12}}}"#);
+        }
+        assert_eq!(
+            of("group", VersionBase::Current),
+            r#"{"_group_":{"depth":50}}"#
+        );
+        assert_eq!(
+            of("name", VersionBase::Current),
+            r#"{"_group_":{"_name_":{"depth":12}}}"#
+        );
+    }
+
+    #[test]
+    fn group_overrides_change_add_and_remove_a_choice() {
+        let fixture = app();
+        fixture.write(
+            "conf/two.yaml",
+            "defaults:\n  - db: mysql\n  - db@backup.db: mysql\n",
+        );
+
+        // `group=option`
+        assert_eq!(
+            config(&fixture, "config", &["db=postgres"]),
+            r#"{"db":{"port":1,"pool":{"min":1}},"server":{"name":"apache","tags":["x"]},"name":"app","tags":["a","b"]}"#
+        );
+        // `+group=option` goes after the content of the primary config.
+        assert_eq!(
+            config(&fixture, "config", &["+experiment=baseline"]),
+            r#"{"db":{"port":1,"pool":{"min":1}},"server":{"name":"apache","tags":["x"]},"name":"baseline","tags":["a","b"]}"#
+        );
+        // `~group` and `~group=option`
+        assert_eq!(
+            config(&fixture, "config", &["~db", "~server=apache"]),
+            r#"{"name":"app","db":{"port":1,"pool":{"min":1}},"tags":["a","b"]}"#
+        );
+        // `group@package=option`
+        assert_eq!(
+            config(&fixture, "two", &["db@backup.db=postgres"]),
+            r#"{"db":{"engine":{"kind":"innodb"},"port":3306,"host":"localhost","pool":{"max":9}},"backup":{"db":{"port":5432}}}"#
+        );
+        assert_eq!(
+            config(&fixture, "two", &["~db@backup.db"]),
+            r#"{"db":{"engine":{"kind":"innodb"},"port":3306,"host":"localhost","pool":{"max":9}}}"#
+        );
+        // `+group@package=option` and a list of options
+        assert_eq!(
+            config(&fixture, "two", &["+server@web=nginx", "db=[postgres]"]),
+            r#"{"db":{"port":5432},"backup":{"db":{"engine":{"kind":"innodb"},"port":3306,"host":"localhost","pool":{"max":9}}},"web":{"name":"nginx"}}"#
+        );
+    }
+
+    #[test]
+    fn a_group_override_is_recorded_on_the_config_it_selects() {
+        let fixture = app();
+
+        let composition = composed(&fixture, "config", &["db=postgres", "+experiment=baseline"]);
+
+        let by_path = |config_path: &str| -> &ComposedConfig {
+            composition
+                .configs
+                .iter()
+                .find(|config| config.config_path == config_path)
+                .unwrap()
+        };
+        let postgres = by_path("db/postgres");
+        assert_eq!(postgres.choice, Some(Cause::Override(0)));
+        assert!(matches!(postgres.included_by, Inclusion::Entry { .. }));
+        let baseline = by_path("experiment/baseline");
+        assert_eq!(baseline.included_by, Inclusion::Override(1));
+        assert_eq!(baseline.package, "");
+    }
+
+    #[test]
+    fn a_config_that_config_store_can_supply_is_opaque() {
+        let fixture = app();
+        fixture.write(
+            "conf/store.yaml",
+            "defaults:\n  - base_schema\n  - model: resnet\n  - db: mysql\nname: store\n",
+        );
+
+        // An override that the unread config can make valid is not an error.
+        let launches: [&[&str]; 4] = [
+            &[],
+            &["optimizer=adam"],
+            &["~experiment"],
+            &["missing.key=1"],
+        ];
+        for overrides in launches {
+            let composition = composed(&fixture, "store", overrides);
+            assert_eq!(composition.errors, [], "{overrides:?}");
+            assert!(!composition.is_complete(), "{overrides:?}");
+            assert_eq!(
+                composition.get_path(&["name"]).map(json),
+                Some(r#""store""#.to_string())
+            );
+        }
+        // A group with a package that no root has is a `ConfigStore` group to Hydra.
+        let composition = composed(&fixture, "config", &["scheduler@sched=cosine"]);
+        assert_eq!(composition.errors, []);
+        assert!(!composition.is_complete());
+    }
+
+    #[test]
+    fn an_override_that_can_add_a_config_store_group_is_opaque() {
+        let fixture = Fixture::new();
+        fixture.write("conf/config.yaml", "name: app\nmodel: {hidden: 8}\n");
+
+        let opaque: [&[&str]; 2] = [
+            &["+model/encoder=vit", "model.encoder.depth=3"],
+            &["+db=mysql", "db.port=1"],
+        ];
+        for overrides in opaque {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors, [], "{overrides:?}");
+            assert!(!composition.is_complete(), "{overrides:?}");
+        }
+
+        let rejected: [&[&str]; 4] = [
+            &["model.hiden=3"],
+            &["+name=other"],
+            &["+db=mysql", "model.hiden=3"],
+            &["+db={host: a}", "db.port=1"],
+        ];
+        for overrides in rejected {
+            let composition = composed(&fixture, "config", overrides);
+            assert_eq!(composition.errors.len(), 1, "{overrides:?}");
+            assert!(composition.is_complete(), "{overrides:?}");
+        }
+    }
+
+    #[test]
+    fn a_defaults_entry_that_is_not_read_is_opaque() {
+        let fixture = app();
+        fixture.write(
+            "conf/old.yaml",
+            "defaults:\n  - {db: mysql, optional: true}\n  - server: apache\n",
+        );
+
+        let composition = composed(&fixture, "old", &["db=postgres", "db.port=1"]);
+
+        assert_eq!(composition.errors, []);
+        assert!(!composition.is_complete());
+    }
+
+    #[test]
+    fn reports_an_override_of_a_group_that_no_defaults_list_selects() {
+        let fixture = app();
+        fixture.write(
+            "conf/train.yaml",
+            "defaults:\n  - db: mysql\n  - experiment: nested\n",
+        );
+        // With no `# @package _global_`, the entry overrides `db` at the package `experiment.db`.
+        fixture.write(
+            "conf/experiment/nested.yaml",
+            "defaults:\n  - override /db: postgres\n",
+        );
+        fixture.write(
+            "conf/early.yaml",
+            "defaults:\n  - experiment: baseline\n  - db: mysql\n",
+        );
+
+        let composition = composed(&fixture, "config", &["experiment=baseline"]);
+        assert_eq!(
+            composition.errors[0].kind,
+            ComposeErrorKind::OverrideWithoutDefault {
+                key: "experiment".to_string(),
+                selected_later: false,
+                fix: None,
+            }
+        );
+        assert_eq!(composition.errors[0].cause, Cause::Override(0));
+        assert_eq!(
+            errors(&fixture, "config", &["experiment=baseline"]),
+            [
+                "Hydra rejects the override `experiment=baseline`: Could not override `experiment`: no defaults list selects this config group. To add the group, use `+experiment=baseline`"
+            ]
+        );
+        assert_eq!(
+            errors(&fixture, "config", &["db@backup=postgres"]),
+            [
+                "Hydra rejects the override `db@backup=postgres`: Could not override `db@backup`: no defaults list selects this config group. To add the group, use `+db@backup=postgres`"
+            ]
+        );
+
+        // An `override` entry of a defaults list.
+        let composition = composed(&fixture, "train", &[]);
+        assert_eq!(
+            composition.errors[0].cause,
+            Cause::Entry {
+                path: fixture.path("conf/experiment/nested.yaml"),
+                range: range(1, 4, 26),
+            }
+        );
+        assert_eq!(
+            errors(&fixture, "train", &[]),
+            [
+                "Hydra rejects this runtime context: Could not override `db@experiment.db`: no defaults list selects this config group at the package `experiment.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+            ]
+        );
+        // Hydra reads a list from its last entry: the `db` entry is read after the experiment.
+        assert_eq!(
+            errors(&fixture, "early", &[]),
+            [
+                "Hydra rejects this runtime context: Could not override `db`: the entry that selects this config group is below the config that holds the `override` entry. Hydra reads a defaults list from its last entry, so the config with the `override` entry must be below"
+            ]
+        );
+    }
+
+    /// The message names only a change that makes the entry match a selected group.
+    #[test]
+    fn suggests_the_change_that_makes_an_override_entry_match() {
+        const HEADER: &str = "# @package _global_\n";
+        const PREFIX: &str = "Hydra rejects this runtime context: Could not override ";
+        const SELECTS: &str = "no defaults list selects this config group";
+        const RELATIVE: &str =
+            "A group with no leading `/` is read from the group of its own config; write `/db`";
+        let cases = [
+            // The header is there, and the `/` is missing.
+            (
+                HEADER,
+                "db",
+                "+experiment=nested",
+                format!(
+                    "`experiment/db@db`: {SELECTS} at the package `db`. {RELATIVE} to override `db`"
+                ),
+            ),
+            // Both are missing.
+            (
+                "",
+                "db",
+                "+experiment=nested",
+                format!(
+                    "`experiment/db`: {SELECTS}. {RELATIVE} and put `# @package _global_` in this config to override `db`"
+                ),
+            ),
+            // Another header does not help, and `_global_` does.
+            (
+                "# @package foo\n",
+                "/db",
+                "+experiment=nested",
+                format!(
+                    "`db@foo.db`: {SELECTS} at the package `foo.db`. An `override` entry names the package from the package of its own config; put `# @package _global_` in this config to override `db`"
+                ),
+            ),
+            // The package of the launch replaces the header.
+            (
+                HEADER,
+                "/db",
+                "+experiment@foo=nested",
+                format!("`db@foo.db`: {SELECTS} at the package `foo.db`"),
+            ),
+            // No change makes these entries match.
+            (
+                HEADER,
+                "/db@backup",
+                "+experiment=nested",
+                format!("`db@backup`: {SELECTS} at the package `backup`"),
+            ),
+            (
+                "",
+                "/cache",
+                "+experiment=nested",
+                format!("`cache@experiment.cache`: {SELECTS} at the package `experiment.cache`"),
+            ),
+        ];
+        for (header, group, launch, expected) in cases {
+            let fixture = app();
+            fixture.write(
+                "conf/experiment/nested.yaml",
+                &format!("{header}defaults:\n  - override {group}: postgres\n"),
+            );
+            assert_eq!(
+                errors(&fixture, "config", &[launch]),
+                [format!("{PREFIX}{expected}")],
+                "{header:?} {group} {launch}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_a_group_that_is_selected_twice() {
+        let fixture = app();
+        fixture.write(
+            "conf/twice.yaml",
+            "defaults:\n  - db: mysql\n  - db: postgres\n",
+        );
+        fixture.write(
+            "conf/across.yaml",
+            "defaults:\n  - db: mysql\n  - experiment: plain\n",
+        );
+        fixture.write(
+            "conf/experiment/plain.yaml",
+            "# @package _global_\ndefaults:\n  - /db: postgres\n",
+        );
+
+        // `+group=option` for a group that is there already: the override is the cause.
+        let composition = composed(&fixture, "config", &["+db=postgres"]);
+        assert_eq!(composition.errors.len(), 1);
+        assert_eq!(composition.errors[0].cause, Cause::Override(0));
+        assert_eq!(
+            errors(&fixture, "config", &["+db=postgres"]),
+            [
+                "Hydra rejects the override `+db=postgres`: The defaults list selects the config group `db` more than once. To change its option, use `db=postgres`"
+            ]
+        );
+
+        // Two entries of one list: the later entry is the cause.
+        let composition = composed(&fixture, "twice", &[]);
+        assert_eq!(
+            composition.errors[0].cause,
+            Cause::Entry {
+                path: fixture.path("conf/twice.yaml"),
+                range: range(2, 4, 16),
+            }
+        );
+        assert_eq!(
+            errors(&fixture, "twice", &[]),
+            [
+                "Hydra rejects this runtime context: The defaults list selects the config group `db` more than once. To change its option, use an `override` entry, or give the second one another package"
+            ]
+        );
+
+        // Entries of two files: the entry that Hydra reads second is the cause.
+        let composition = composed(&fixture, "across", &[]);
+        assert_eq!(
+            composition.errors[0].cause,
+            Cause::Entry {
+                path: fixture.path("conf/across.yaml"),
+                range: range(1, 4, 13),
+            }
+        );
+        // The same group at another package is not a duplicate.
+        assert_eq!(
+            errors(&fixture, "config", &["+db@backup=postgres"]),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn reports_an_override_that_selects_a_config_that_does_not_exist() {
+        let fixture = app();
+        fixture.write("conf/db/sqlite.yml", "port: 0\n");
+
+        for (text, config_path) in [
+            ("db=oracle", "db/oracle"),
+            ("+experiment=none", "experiment/none"),
+        ] {
+            let composition = composed(&fixture, "config", &[text]);
+            assert_eq!(composition.errors.len(), 1, "{text}");
+            assert_eq!(composition.errors[0].cause, Cause::Override(0));
+            assert!(
+                matches!(&composition.errors[0].kind, ComposeErrorKind::ConfigNotFound { config_path: found, .. } if found == config_path),
+                "{text}"
+            );
+            assert!(!composition.is_complete());
+        }
+        assert_eq!(
+            errors(&fixture, "config", &["db=oracle"]),
+            [
+                "Hydra rejects the override `db=oracle`: Could not find the config `db/oracle`: the config group `db` has no such option"
+            ]
+        );
+        // From `version_base="1.2"`, Hydra adds `.yaml` to a `.yml` name.
+        assert_eq!(
+            errors(&fixture, "config", &["db=sqlite.yml"]),
+            [
+                "Hydra rejects the override `db=sqlite.yml`: Could not find the config `db/sqlite.yml`: the config group `db` has no such option. Hydra adds `.yaml` to a `.yml` name from `version_base=\"1.2\"`: rename the file to `.yaml`"
+            ]
+        );
+    }
+
+    #[test]
+    fn names_an_override_whose_option_is_in_a_group_that_does_not_exist() {
+        let fixture = app();
+
+        let overrides = ["+experiment=[sub/missing]"];
+        let composition = composed(&fixture, "config", &overrides);
+        assert!(composition.errors.is_empty());
+        assert_eq!(
+            unknown(&composition, &overrides),
+            [
+                "The composed config is not fully checked: hydrust does not find the config group of the override '+experiment=[sub/missing]'"
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_a_second_self_entry() {
+        let fixture = Fixture::new();
+        fixture.write("conf/db/mysql.yaml", "port: 1\n");
+        fixture.write(
+            "conf/twice.yaml",
+            "defaults:\n  - _self_\n  - db: mysql\n  - _self_\nname: app\n",
+        );
+        fixture.write(
+            "conf/three_times.yaml",
+            "defaults: [_self_, _self_, _self_]\n",
+        );
+        fixture.write(
+            "conf/nested.yaml",
+            "defaults:\n  - cache: twice\n  - _self_\n",
+        );
+        fixture.write(
+            "conf/cache/twice.yaml",
+            "defaults:\n  - _self_\n  - _self_\nttl: 1\n",
+        );
+        fixture.write(
+            "conf/once_each.yaml",
+            "defaults:\n  - _self_\n  - cache: once\n",
+        );
+        fixture.write("conf/cache/once.yaml", "defaults:\n  - _self_\nttl: 1\n");
+
+        for (primary, path, second_self) in [
+            ("twice", "conf/twice.yaml", range(3, 4, 10)),
+            ("three_times", "conf/three_times.yaml", range(0, 19, 25)),
+            ("nested", "conf/cache/twice.yaml", range(2, 4, 10)),
+        ] {
+            assert_eq!(
+                errors(&fixture, primary, &[]),
+                [
+                    "Hydra rejects this runtime context: The defaults list has more than one `_self_` entry. Keep only one"
+                ],
+                "{primary}"
+            );
+            assert_eq!(
+                composed(&fixture, primary, &[]).errors[0].cause,
+                Cause::Entry {
+                    path: fixture.path(path),
+                    range: second_self,
+                }
+            );
+        }
+        assert_eq!(errors(&fixture, "once_each", &[]), [""; 0]);
     }
 }

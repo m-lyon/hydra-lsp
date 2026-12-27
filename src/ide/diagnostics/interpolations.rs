@@ -4,14 +4,10 @@
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
-use super::composed::Place;
-use super::diagnostic_in;
-use super::launch::{LaunchDiagnostic, rule_of};
-use crate::compose::{
-    ComposedKind, ComposedNode, Composition, HYDRA_KEY, NamedKey, Source, UnknownKind,
-    resolver_type,
-};
-use crate::context::Override;
+use super::diagnostic::diagnostic_in;
+use super::launch_diagnostic::{LaunchDiagnostic, Place, rule_of};
+use crate::compose::{Composition, NamedKey, UnknownKind};
+use crate::config::{ComposedKind, ComposedNode, HYDRA_KEY, Override, Source, resolver_type};
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{InterpolationKind, inline_suppressions, interpolations};

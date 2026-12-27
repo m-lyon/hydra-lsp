@@ -1,84 +1,48 @@
 //! The diagnostics for a parsed Hydra YAML document.
 
 mod argument_types;
-mod composed;
+mod arguments;
+pub(super) mod composed;
 mod context;
+pub(crate) mod diagnostic;
+mod document_launches;
 mod hydra_keywords;
 mod interpolations;
 mod launch;
+pub(super) mod launch_diagnostic;
 mod missing_values;
-mod parameters;
+pub(crate) mod parameters;
 pub(crate) mod report;
 mod target;
 mod unresolved_default;
 
+pub use context::DocumentContexts;
+pub use diagnostic::sort_and_deduplicate;
+pub use document_launches::DocumentLaunches;
+pub use launch::{LaunchCheck, check_launch, label_disagreements};
+pub use launch_diagnostic::{LaunchDiagnostic, Place};
+pub use unresolved_default::UnresolvedDefault;
+
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
+use tower_lsp::lsp_types::Diagnostic;
 
 use crate::context::FileStatus;
-use crate::python::model::DefinitionInfo;
-
-use crate::python::call_check::{DocumentCallChecks, call_checks};
+use crate::ide::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
     ContextDirectives, HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions,
 };
-use argument_types::argument_type_diagnostics;
-pub use composed::Place;
-pub(crate) use composed::composed_object;
+use arguments::argument_diagnostics;
 use context::context_diagnostics;
-pub use context::{DocumentContexts, DocumentLaunches, document_file_contexts};
-pub(crate) use context::{EditorLaunches, OpenLaunches, document_key, shown_path};
+use diagnostic::{diagnostic_in, sort_by_position};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
 use interpolations::unsupported_resolvers;
-pub(crate) use launch::launch_label;
-use launch::rule_of;
-pub use launch::{LaunchCheck, LaunchDiagnostic, check_launch, label_disagreements};
+use launch_diagnostic::rule_of;
 use missing_values::missing_value_diagnostics;
-use parameters::validate_parameters;
-pub use parameters::{matching_overloads, narrow_overloads};
 use target::validate_target;
-pub use unresolved_default::UnresolvedDefault;
-
-pub(crate) const DIAGNOSTIC_SOURCE: &str = "hydrust";
-
-pub(crate) fn create_diagnostic(
-    line: u32,
-    start_char: u32,
-    end_char: u32,
-    severity: DiagnosticSeverity,
-    code: Option<DiagnosticRule>,
-    message: String,
-) -> Diagnostic {
-    diagnostic_in(
-        Range::new(
-            Position::new(line, start_char),
-            Position::new(line, end_char),
-        ),
-        severity,
-        code,
-        message,
-    )
-}
-
-fn diagnostic_in(
-    range: Range,
-    severity: DiagnosticSeverity,
-    code: Option<DiagnosticRule>,
-    message: String,
-) -> Diagnostic {
-    Diagnostic {
-        range,
-        severity: Some(severity),
-        code: code.map(|c| tower_lsp::lsp_types::NumberOrString::String(c.to_string())),
-        source: Some(DIAGNOSTIC_SOURCE.to_string()),
-        message,
-        ..Default::default()
-    }
-}
 
 /// Parse the document in `doc` and return its diagnostics, each at the
 /// severity `rule_levels` sets for its rule.
@@ -211,58 +175,8 @@ fn suppressed_rules(
         .collect()
 }
 
-/// The sort is stable, so diagnostics at the same position keep their emission order.
-fn sort_by_position(diagnostics: &mut [Diagnostic]) {
-    diagnostics.sort_by_key(|d| (d.range.start.line, d.range.start.character));
-}
-
-/// Sort by position, and keep one of the diagnostics with the same range and message.
-pub fn sort_and_deduplicate(diagnostics: &mut Vec<Diagnostic>) {
-    sort_by_position(diagnostics);
-    let mut seen = HashSet::new();
-    diagnostics.retain(|d| seen.insert((format!("{:?}", d.range), d.message.clone())));
-}
-
 fn target_position(object: &HydraObject) -> (u32, u32) {
     (object.target.line, object.target.key_start)
-}
-
-/// The argument type, key and positional diagnostics of the node at `index` of `objects`.
-fn argument_diagnostics(
-    objects: &[HydraObject],
-    index: usize,
-    definition_info: Option<&DefinitionInfo>,
-    call_checks: Option<&DocumentCallChecks>,
-    suppressions: &HashSet<DiagnosticRule>,
-) -> Vec<Diagnostic> {
-    let target = &objects[index];
-    let mut diagnostics = Vec::new();
-    if let Some(check) = call_checks.and_then(|checks| checks.get(index)) {
-        let keys_match_an_overload = definition_info.is_some_and(|info| {
-            info.call_signature().is_some_and(|signature| {
-                !matching_overloads(target, signature, info.implicit_param()).is_empty()
-            })
-        });
-        diagnostics.extend(argument_type_diagnostics(
-            target,
-            objects,
-            check,
-            keys_match_an_overload,
-            suppressions,
-        ));
-    }
-    if let Some(info) = definition_info
-        && let Some((signature, display_name)) = info.checked_call()
-    {
-        diagnostics.extend(validate_parameters(
-            target,
-            signature,
-            &display_name,
-            info.implicit_param(),
-            suppressions,
-        ));
-    }
-    diagnostics
 }
 
 /// Validate all targets in a document.
@@ -272,7 +186,7 @@ fn argument_diagnostics(
 /// user settings) without mutating the cached `ParsedContent`. Diagnostics keep
 /// their built-in severity: [`validate_document`] applies the configured ones.
 ///
-/// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
+/// `call_checks`, from [`call_checks`](crate::ide::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics. The argument rules skip the nodes
 /// that the `launches` cover, and every node when a launch that covers it can still be found.
 pub(crate) fn validate_parsed_content(
@@ -317,7 +231,6 @@ pub(crate) fn validate_parsed_content(
 
     diagnostics
 }
-
 /// Builders shared by the diagnostics tests.
 #[cfg(test)]
 mod test_support {
@@ -408,9 +321,10 @@ mod test_support {
             .collect()
     }
 }
-
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::DiagnosticSeverity;
+
     use super::*;
     use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
     use crate::python::test_support::get_simple_test_dir;

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 
-use super::create_diagnostic;
+use super::diagnostic::create_diagnostic;
 use crate::rules::DiagnosticRule;
 use crate::yaml::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, HydraObject, HydraParameter, InstantiateDirectives,
@@ -93,7 +93,6 @@ pub(super) fn validate_instantiate_directives(
     })
     .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

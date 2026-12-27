@@ -1,19 +1,17 @@
 //! The diagnostics for a document, as the server sends them: with a YAML syntax
 //! error for a document that does not parse, and as a pull report.
 
-use tower_lsp::lsp_types::*;
-
-use super::{
-    DocumentContexts, EditorLaunches, OpenLaunches, create_diagnostic, document_file_contexts,
-    validate_document_in_contexts,
-};
-use crate::compose::OpenSet;
-use crate::context::{WildcardOptions, load_project_file};
+use super::diagnostic::create_diagnostic;
+use super::document_launches::EditorLaunches;
+use super::{DocumentContexts, validate_document_in_contexts};
+use crate::config::OpenSet;
 use crate::database::HydraDatabase;
+use crate::ide::launches::OpenLaunches;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::InstantiateDefaults;
 use crate::yaml::document::{Document, is_hydra_file};
+use tower_lsp::lsp_types::*;
 
 /// The diagnostics for a `Document`
 pub(crate) fn document_diagnostics(
@@ -25,23 +23,10 @@ pub(crate) fn document_diagnostics(
     open: &OpenSet,
     related_information: bool,
 ) -> Vec<Diagnostic> {
-    // A project file that cannot be read is logged where it is parsed.
-    let project = doc
-        .path(db)
-        .and_then(|_| load_project_file(db, python_config.workspace_root(db)).unwrap_or(None));
-    let contexts = document_file_contexts(
-        db,
-        python_config,
-        open,
-        project.as_ref(),
-        WildcardOptions::Skip,
-        doc,
-    );
+    let known = OpenLaunches::new(db, python_config, open);
+    let contexts = known.contexts(db, python_config, doc);
     let editor = EditorLaunches {
-        known: OpenLaunches {
-            open,
-            project: project.as_ref(),
-        },
+        known,
         defaults,
         rule_levels,
         related_information,
@@ -138,14 +123,13 @@ pub(crate) fn build_diagnostic_report(
     };
     DocumentDiagnosticReportResult::Report(report)
 }
-
 #[cfg(test)]
 mod tests {
     use salsa::Setter;
 
     use super::*;
-    use crate::compose::add_editor_document;
     use crate::compose::test_support::Fixture;
+    use crate::config::add_editor_document;
     use crate::python::test_support::{write_file, write_venv};
 
     // --- Pull-diagnostic report helpers ---
@@ -254,11 +238,7 @@ mod tests {
         let early = found(true);
         let last = found(false);
         python.set_is_searching_packages(&mut db).to(true);
-        let project = load_project_file(&db, python.workspace_root(&db)).unwrap();
-        let known = OpenLaunches {
-            open: &open,
-            project: project.as_ref(),
-        };
+        let known = OpenLaunches::new(&db, python, &open);
         assert!(known.can_change(&db, python) || early == last);
         let paths = documents.iter().map(|(path, _)| path.clone());
         paths

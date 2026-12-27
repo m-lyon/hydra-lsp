@@ -68,6 +68,19 @@ pub fn interpolations(text: &str) -> Vec<Interpolation> {
     reader.found
 }
 
+/// The interpolation that is all of `text`. An unclosed one is `Invalid`.
+pub(crate) fn whole_interpolation(text: &str) -> Option<Interpolation> {
+    let first = interpolations(text).into_iter().next()?;
+    (first.span == (0..text.len())).then_some(first)
+}
+
+/// Whether `text` is one valid interpolation, such as `${model.width}` or
+/// `${oc.env:HOME,${x}}`.
+pub(crate) fn is_interpolation(text: &str) -> bool {
+    text.starts_with("${")
+        && whole_interpolation(text).is_some_and(|found| found.kind != InterpolationKind::Invalid)
+}
+
 /// Whether `character` can be in a key of an interpolation.
 pub(crate) fn is_key_character(character: char) -> bool {
     !character.is_whitespace() && !r#"\${}()[]:.'""#.contains(character)
@@ -361,6 +374,16 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn tells_a_single_interpolation_from_other_text() {
+        for text in ["${a}", "${oc.env:A,${b}}", "${r:'}'}"] {
+            assert!(is_interpolation(text), "{text}");
+        }
+        for text in ["${a}${b}", "x${a}", "${a", "${a${b}", "${a b}", "$a"] {
+            assert!(!is_interpolation(text), "{text}");
+        }
     }
 
     /// Each row was checked against OmegaConf 2.3.

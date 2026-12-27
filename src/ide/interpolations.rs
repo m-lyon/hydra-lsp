@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, Hover, Position,
-    Range, TextEdit,
+    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, Position, Range,
+    TextEdit,
 };
 
-use crate::compose::{ComposedKind, ComposedNode, Composition, ConfigId, NamedKey, Source, select};
+use crate::compose::{Composition, NamedKey};
+use crate::config::{ComposedKind, ComposedNode, ConfigId, Source, select};
 use crate::ide::composed_calls::{ConfigPlace, DocumentCompositions, without_repeats};
-use crate::ide::diagnostics::shown_path;
-use crate::ide::hover::launches_hover;
+use crate::ide::launches::shown_path;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
@@ -156,15 +156,16 @@ fn place(composition: &Composition, source: Source) -> Option<ConfigPlace> {
     Some((path.to_path_buf(), range))
 }
 
-/// The value of the key under the cursor, in each launch.
-pub(crate) fn interpolation_hover(
+/// The value of the key under the cursor as Markdown, with the label of each launch, and the
+/// range of the key.
+pub(crate) fn interpolation_values(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     doc: Document,
     content: &ParsedContent,
     position: Position,
     launches: Option<&DocumentCompositions>,
-) -> Option<Hover> {
+) -> Option<(Vec<(String, String)>, Range)> {
     let key = key_at(content, position)?;
     let scopes = Scopes::new(db, doc, launches)?;
     let mut texts = Vec::new();
@@ -189,7 +190,7 @@ pub(crate) fn interpolation_hover(
         }
         texts.push((format!("`{label}`"), text));
     }
-    (!texts.is_empty()).then(|| launches_hover(texts, key.range))
+    (!texts.is_empty()).then_some((texts, key.range))
 }
 
 fn write_entry(key: &str, value: &ComposedNode, indent: usize, lines: &mut Vec<String>) {
@@ -336,7 +337,6 @@ pub(crate) fn key_completions(
     }
     Some(CompletionResponse::Array(items))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

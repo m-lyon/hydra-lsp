@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use ruff_db::files::{File, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{self as ast, Expr, Stmt};
+use ruff_python_ast as ast;
+use ruff_python_ast::visitor::Visitor;
+use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::inferred::Scope;
+use super::scope::Scope;
 use crate::python::environment::PythonConfig;
 use crate::python::modules::{ImportedModule, imported_module};
 use crate::python::reachable::parsed_file_for_config;

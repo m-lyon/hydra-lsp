@@ -2,15 +2,14 @@ use std::sync::LazyLock;
 
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{File, Files};
-use ruff_db::system::System;
-use ruff_db::system::{OsSystem, SystemPath};
+use ruff_db::system::{OsSystem, System, SystemPath};
 use ruff_db::vendored::VendoredFileSystem;
 use ty_python_core::ProgramFile;
 use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::{AnalysisSettings, PythonVersionWithSource, default_lint_registry};
 
-use crate::compose::create_editor_documents;
+use crate::config::create_editor_documents;
 use crate::python::environment::{PythonConfig, program, python_version_with_source};
 
 /// The core Salsa database for hydrust.
@@ -189,7 +188,6 @@ impl HydraDatabase {
         }
     }
 }
-
 #[cfg(test)]
 pub mod tests {
     use super::*;

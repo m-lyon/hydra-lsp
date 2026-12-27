@@ -10,7 +10,7 @@ use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::Url;
 
 use super::HydraLspBackend;
-use crate::compose::{OpenSet, add_editor_document};
+use crate::config::{OpenSet, add_editor_document};
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::yaml::document::Document;
@@ -258,12 +258,12 @@ impl HydraLspBackend {
         })
     }
 }
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::compose::OpenDocuments;
     use ruff_db::system::SystemPath;
+
+    use super::*;
+    use crate::config::OpenDocuments;
 
     /// Build a minimal on-disk venv so `discover_python_environment` returns a
     /// real site-packages directory. Discovery uses a real `OsSystem`, not the

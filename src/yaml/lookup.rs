@@ -66,7 +66,7 @@ impl ParsedContent {
                 let cursor_utf16 =
                     (position.character as usize).saturating_sub(*bracket_col as usize + 1);
                 let end = utf16_col_to_byte_offset(text_after_bracket, cursor_utf16);
-                positional(count_flow_commas(text_after_bracket, 0, end))
+                positional(count_flow_commas(&text_after_bracket[..end]))
             }
         };
         Some((hydra_object, resolved))
@@ -204,33 +204,35 @@ fn count_param_kinds(parameters: &[Parameter]) -> (u32, Vec<String>) {
     (num_args, kw_keys)
 }
 
-/// Count top-level commas in a slice of a YAML flow sequence.
-///
-/// Tracks `[]` / `{}` nesting depth and quoted strings so commas inside
-/// nested structures or string literals are not counted.
-fn count_flow_commas(line: &str, start: usize, end: usize) -> u32 {
+/// Count the commas of a YAML flow sequence in `text`, the start of its content. A comma in a
+/// nested collection or in a quoted string does not count.
+fn count_flow_commas(text: &str) -> u32 {
     let mut depth = 0u32;
     let mut count = 0u32;
-    let mut in_quote: Option<char> = None;
-    let mut escaped = false;
-    for ch in line[start..end].chars() {
-        if let Some(q) = in_quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                in_quote = None;
-            }
-            continue;
-        }
+    // A quote in the middle of a plain scalar, such as `don't`, is a character.
+    let mut at_start = true;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
-            '"' | '\'' => in_quote = Some(ch),
+            '"' | '\'' if at_start => {
+                while let Some(quoted) = chars.next() {
+                    let is_escape = match ch {
+                        '"' => quoted == '\\',
+                        _ => quoted == ch && chars.peek() == Some(&ch),
+                    };
+                    if is_escape {
+                        chars.next();
+                    } else if quoted == ch {
+                        break;
+                    }
+                }
+            }
             '[' | '{' => depth += 1,
             ']' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => count += 1,
             _ => {}
         }
+        at_start = matches!(ch, '[' | '{' | ',' | ':') || (at_start && ch.is_whitespace());
     }
     count
 }
@@ -494,6 +496,35 @@ model:
         );
     }
 
+    #[test]
+    fn a_quote_is_read_as_yaml_reads_it() {
+        for items in [
+            r"['C:\', x]",
+            "[don't, x]",
+            "['it''s, y', x]",
+            r#"["a\", b", x]"#,
+        ] {
+            let content = format!("_target_: pkg.M\n_args_: {items}\n");
+            let character = "_args_: ".len() + items.len() - 1;
+            let parsed = parse(&content).unwrap();
+            let (_, resolved) =
+                target_and_parameter(&parsed, Position::new(1, character as u32)).unwrap();
+            assert_eq!(resolved, positional(1, 2, &[]), "{items}");
+        }
+    }
+
+    #[test]
+    fn each_args_list_on_a_line_has_its_own_items() {
+        let content =
+            "{a: {_target_: pkg.A, _args_: [1, 2]}, b: {_target_: pkg.B, _args_: [3, 4]}}\n";
+        let parsed = parse(content).unwrap();
+        let character = content.rfind('4').unwrap() as u32;
+        let (object, resolved) =
+            target_and_parameter(&parsed, Position::new(0, character)).unwrap();
+        assert_eq!(object, "pkg.B");
+        assert_eq!(resolved, positional(1, 2, &[]));
+    }
+
     /// The start of the mapping and the argument of each entry at `position`.
     fn entries_at(content: &str, line: u32, character: u32) -> Vec<(Position, EntryArgument)> {
         parse(content)
@@ -607,25 +638,25 @@ model:
     fn test_count_flow_commas_ignores_commas_in_quotes() {
         // "a,b" contains a comma but it should not be counted
         let line = r#""a,b", "c", d"#;
-        assert_eq!(count_flow_commas(line, 0, line.len()), 2);
+        assert_eq!(count_flow_commas(line), 2);
     }
 
     #[test]
     fn test_count_flow_commas_single_quotes() {
         let line = "'a,b', c";
-        assert_eq!(count_flow_commas(line, 0, line.len()), 1);
+        assert_eq!(count_flow_commas(line), 1);
     }
 
     #[test]
     fn test_count_flow_commas_nested_brackets_with_quotes() {
         let line = r#"["a,b", [1,2]], c"#;
-        assert_eq!(count_flow_commas(line, 0, line.len()), 1);
+        assert_eq!(count_flow_commas(line), 1);
     }
 
     #[test]
     fn test_count_flow_commas_escaped_quotes() {
         // Escaped quote should not end the quoted state
         let line = r#""a\"b,c", d"#;
-        assert_eq!(count_flow_commas(line, 0, line.len()), 1);
+        assert_eq!(count_flow_commas(line), 1);
     }
 }
