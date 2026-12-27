@@ -34,6 +34,7 @@ Anything the server always does and can advertise through a standard LSP capabil
 
 - Bump `HYDRUST_PROTOCOL_VERSION` only when something already in the block changes meaning: a key that starts doing something different, a repurposed feature name, a field that changes type. Additions never need a bump.
 - Never remove or repurpose a name quietly — a client may still send it.
+- Before v1, a breaking change bumps the minor version, and any other change bumps the patch version. An extension does not download a minor version that is newer than the ones it supports, so raise `UNSUPPORTED_SERVER_VERSION` in the extension for each minor release.
 - Unknown settings keys stay ignored, never rejected.
 - `features` is always an array, even when empty; clients test membership on it.
 - Add a CHANGELOG entry under `## [Unreleased]`. Do not bump the crate version in a feature PR. The version is bumped when a release is cut. The client's fallback table is keyed on release versions, so only released versions matter to it.
