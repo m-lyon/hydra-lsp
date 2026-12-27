@@ -10,7 +10,7 @@ use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::inferred::Scope;
+use super::scope::Scope;
 use crate::python::environment::PythonConfig;
 use crate::python::modules::{ImportedModule, imported_module};
 use crate::python::reachable::parsed_file_for_config;

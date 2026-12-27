@@ -170,7 +170,6 @@ impl OpenDocuments for EditorOpen<'_> {
         editor_document(self.db, EditorPath::new(self.db, key))
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

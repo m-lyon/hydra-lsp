@@ -17,7 +17,7 @@ use crate::config::{
     HYDRA_KEY, OpenDocuments, Override, Source, is_group_key, path_key, same_path, select_mut,
     sweep_function,
 };
-use crate::context::StoredConfig;
+use crate::launch_code::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::{ConfigNode, DEFAULTS_KEY, DefaultsList, HYDRA_KEYWORDS, TARGET_KEY};

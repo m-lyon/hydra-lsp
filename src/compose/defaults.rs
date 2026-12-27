@@ -6,7 +6,7 @@ use tower_lsp::lsp_types::Range;
 
 use super::search_path::{ConfigFile, ResolvedSearchPath};
 use crate::config::OpenDocuments;
-use crate::context::{Stored, StoredConfig};
+use crate::launch_code::{Stored, StoredConfig};
 use crate::yaml::{DefaultKind, DefaultsEntry, MISSING, RangedText, normalize_config_path};
 
 /// The group of Hydra's own configs. It comes from `pkg://hydra.conf`, plugins and

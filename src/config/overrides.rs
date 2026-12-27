@@ -200,7 +200,6 @@ pub(crate) fn unquote(text: &str) -> &str {
     }
     text
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

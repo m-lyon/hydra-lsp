@@ -469,7 +469,6 @@ fn parse_python_float(text: &str) -> Option<f64> {
         .flatten()
 }
 // The results were checked against Hydra 1.3.2.
-
 #[cfg(test)]
 mod tests {
     use crate::compose::composition::test_support::{composed, context, json};

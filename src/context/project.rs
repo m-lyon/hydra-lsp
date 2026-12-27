@@ -9,7 +9,6 @@ use ruff_db::source::source_text;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde::Deserialize;
 
-use super::entry::{EntryError, NamedCode};
 use super::expand::expand_wildcards;
 use super::inferred::{can_find_primary_of, is_loaded_by_stored, leaves_out};
 use super::launch::root_directory;
@@ -20,6 +19,7 @@ use crate::config::{
     matches_absolute, matches_path, matching_ancestors, normalize, relative_from, search_path_root,
     strip_extension,
 };
+use crate::launch_code::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
 
 const HYDRUST_TOML: &str = "hydrust.toml";

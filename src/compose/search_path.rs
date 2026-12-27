@@ -11,7 +11,7 @@ use super::unknown::UnknownKind;
 use crate::config::{
     CONFIG_EXTENSION, ConfigDocument, ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase,
 };
-use crate::context::{ConfigStore, Stored};
+use crate::launch_code::{ConfigStore, Stored};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 
@@ -259,7 +259,6 @@ impl ResolvedSearchPath {
         })
     }
 }
-
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;

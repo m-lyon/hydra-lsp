@@ -118,7 +118,6 @@ pub(crate) fn search_path_root(text: &str, base: &SystemPath) -> SearchPathRoot 
         other => other,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

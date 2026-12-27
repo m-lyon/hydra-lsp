@@ -4,7 +4,7 @@ use std::fmt;
 
 use ruff_db::files::File;
 
-use super::inferred::{ComposeCall, compose_calls};
+use super::calls::{ComposeCall, compose_calls};
 use super::main_decorator::{CONFIG_NAME, CONFIG_PATH, HydraMainError, hydra_main};
 use crate::config::{EntryCode, EntryPoint, SearchPathRoot, VersionBase};
 use crate::python::environment::PythonConfig;
@@ -12,11 +12,11 @@ use crate::python::modules::module_file_for_config;
 
 /// The code that a declaration names, and what it gives to the launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct NamedCode {
-    pub(super) entry: EntryPoint,
-    pub(super) config_root: Option<SearchPathRoot>,
-    pub(super) config_name: Option<String>,
-    pub(super) version_base: VersionBase,
+pub(crate) struct NamedCode {
+    pub(crate) entry: EntryPoint,
+    pub(crate) config_root: Option<SearchPathRoot>,
+    pub(crate) config_name: Option<String>,
+    pub(crate) version_base: VersionBase,
     /// The arguments that hydrust cannot read, with the error for a launch that needs them.
     unread: Vec<(&'static str, EntryError)>,
 }
@@ -66,7 +66,7 @@ impl fmt::Display for EntryError {
 
 impl NamedCode {
     /// Read the code that `main` or `compose` names. A declaration has exactly one of them.
-    pub(super) fn read(
+    pub(crate) fn read(
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         main: Option<&str>,
@@ -155,7 +155,7 @@ impl NamedCode {
     }
 
     /// Fail if the launch needs an argument that hydrust cannot read.
-    pub(super) fn check(&self, has_path: bool, has_name: bool) -> Result<(), EntryError> {
+    pub(crate) fn check(&self, has_path: bool, has_name: bool) -> Result<(), EntryError> {
         let needed = self.unread.iter().find(|(argument, _)| match *argument {
             CONFIG_PATH => !has_path,
             _ => !has_name,

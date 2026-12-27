@@ -19,7 +19,6 @@ pub use defaults::{Resolution, ResolvedDefault};
 pub use search_path::{ConfigFile, ConfigLocation, ResolvedSearchPath};
 pub use unknown::{Unknown, UnknownKind};
 pub(crate) use view::NamedKey;
-
 /// Fixtures for the tests of config composition and of the checks that use it.
 #[cfg(test)]
 pub(crate) mod test_support {

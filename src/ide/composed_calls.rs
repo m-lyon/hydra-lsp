@@ -11,8 +11,9 @@ use crate::config::{
     ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, OpenSet, Source,
     parent_group, same_path,
 };
-use crate::context::{StoredConfig, load_project_file};
+use crate::context::load_project_file;
 use crate::ide::diagnostics::{OpenLaunches, composed_object, launch_label};
+use crate::launch_code::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::{DefaultsList, HydraObject};

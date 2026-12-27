@@ -19,7 +19,7 @@ use crate::config::{
     ConfigDocument, ConfigId, OpenDocuments, Override, OverrideKind, has_wildcard, is_group_key,
     option_list, parent_group, unquote,
 };
-use crate::context::{Stored, StoredConfig};
+use crate::launch_code::{Stored, StoredConfig};
 use crate::yaml::document::ParsedYaml;
 use crate::yaml::{
     DefaultKind, DefaultOptions, DefaultsEntry, MISSING, PackageHeader, normalize_config_path,

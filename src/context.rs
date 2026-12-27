@@ -2,23 +2,14 @@
 //! path and overrides. The project file, the `run` header directive and the flags of
 //! `hydrust check call` declare the contexts, and Hydra calls in Python files state them.
 
-mod config_store;
-mod entry;
 mod expand;
 mod inferred;
-mod installed;
 mod launch;
-mod main_decorator;
 mod project;
-mod python_names;
 mod reach;
-mod store_object;
 
-pub(crate) use config_store::{ConfigStore, Stored, StoredConfig, launch_store};
-pub use inferred::PythonCall;
-pub(crate) use inferred::{can_find_primary, search_python_files};
+pub(crate) use inferred::can_find_primary;
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
-pub use main_decorator::{HydraMain, HydraMainError};
 pub use project::{ContextBlock, ProjectFile, load_project_file};
 pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
 pub use reach::{Reach, reach};
@@ -27,10 +18,11 @@ use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
 use crate::config::{Context, EntryCode, OpenDocuments, Override, VersionBase};
+use crate::launch_code::{Problem, PythonCall, PythonLaunch, is_within, launch_store};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;
-use inferred::{Problem, PythonLaunch, is_within, python_launches};
+use inferred::python_launches;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WildcardOptions {
@@ -320,7 +312,6 @@ fn directive_contexts(
     }
     Ok(Some(contexts))
 }
-
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::Position;

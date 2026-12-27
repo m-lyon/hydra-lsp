@@ -6,6 +6,7 @@ mod config;
 mod context;
 mod database;
 mod ide;
+mod launch_code;
 mod python;
 mod python_location;
 mod rules;
@@ -22,10 +23,10 @@ pub use crate::config::{
     OverrideKind, SearchPathRoot, Source,
 };
 pub use crate::context::{
-    ContextBlock, ContextOrigin, DirectiveError, FileContexts, FileStatus, HydraMain,
-    HydraMainError, Launch, LaunchError, ProjectFile, PythonCall, Reach, WildcardOptions,
-    is_override_argument, load_project_file, long_flag, reach,
+    ContextBlock, ContextOrigin, DirectiveError, FileContexts, FileStatus, Launch, LaunchError,
+    ProjectFile, Reach, WildcardOptions, is_override_argument, load_project_file, long_flag, reach,
 };
+pub use crate::launch_code::{HydraMain, HydraMainError, PythonCall};
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
 pub use database::HydraDatabase;
 pub use ide::diagnostics::{

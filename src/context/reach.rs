@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 
-use super::config_store::{Stored, StoredConfig};
 use crate::compose::{ConfigFile, Resolution, resolve_default};
 use crate::config::{Context, OpenDocuments, Override, parent_group};
+use crate::launch_code::{Stored, StoredConfig};
 use crate::python::environment::PythonConfig;
 use crate::yaml::DefaultKind;
 

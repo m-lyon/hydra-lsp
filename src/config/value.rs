@@ -237,7 +237,6 @@ pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
     parts.push(&text[start..]);
     parts
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

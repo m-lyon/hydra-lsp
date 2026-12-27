@@ -6,11 +6,11 @@ use std::fmt;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::FileContexts;
-use super::entry::{EntryError, NamedCode};
 use crate::config::{
     ConfigSearchPath, Context, OpenDocuments, Override, OverrideError, SearchPathRoot,
     expand_sweeps, search_path_root, strip_extension,
 };
+use crate::launch_code::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
 
 const FLAGS: [(&str, &str, Flag); 5] = [
@@ -274,7 +274,6 @@ pub(super) fn root_directory(
         .cloned()
         .flatten()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
