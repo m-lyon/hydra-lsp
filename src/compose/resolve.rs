@@ -4,7 +4,7 @@ use ruff_db::system::SystemPath;
 
 use super::search_path::{ConfigFile, FoundConfig, ResolvedSearchPath};
 use crate::config::{Context, OpenDocuments, parent_group, searchpath_override};
-use crate::launch_code::{Stored, launch_store};
+use crate::launch::{Stored, launch_store};
 use crate::python::environment::PythonConfig;
 
 impl Context {

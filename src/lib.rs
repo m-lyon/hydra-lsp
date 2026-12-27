@@ -6,7 +6,7 @@ mod config;
 mod context;
 mod database;
 mod ide;
-mod launch_code;
+mod launch;
 mod python;
 mod python_location;
 mod rules;
