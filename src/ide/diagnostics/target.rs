@@ -184,10 +184,13 @@ mod tests {
         let write = |name: &str, source: &str| {
             crate::python::test_support::write_file(&workspace.path().join(name), source);
         };
-        write("pkg/__init__.py", "def make(): ...\n");
+        write(
+            "pkg/__init__.py",
+            "from pkg.models import relu\ndef make(): ...\nclass Base:\n    def train(self): ...\n",
+        );
         write(
             "pkg/models.py",
-            "class Model:\n    size = 3\n    def run(self): ...\n",
+            "def relu(x): ...\nclass Model:\n    size = 3\n    act = relu\n    def run(self): ...\n",
         );
         write("namespace/module.py", "");
         let (db, config) = test_env(Some(workspace.path()));
@@ -230,6 +233,11 @@ mod tests {
                 "Could not resolve 'size' in class 'pkg.models.Model'",
             ),
             (
+                "pkg.models.Model.[act]",
+                "unresolved-reference",
+                "Could not resolve 'act' in class 'pkg.models.Model'",
+            ),
+            (
                 "pkg.models.Model.run.[x]",
                 "unresolved-reference",
                 "'x' not found: 'pkg.models.Model.run' is a method",
@@ -238,6 +246,16 @@ mod tests {
                 "pkg.make.[build]",
                 "unresolved-reference",
                 "'build' not found: 'pkg.make' is a function",
+            ),
+            (
+                "pkg.relu.[build]",
+                "unresolved-reference",
+                "'build' not found: 'pkg.relu' is a function",
+            ),
+            (
+                "pkg.[train].Trainer",
+                "unresolved-import",
+                "No module or symbol 'train' in package 'pkg'",
             ),
             (
                 "pkg.[models]",
