@@ -112,7 +112,6 @@ mod tests {
         ConfigDocument, ConfigSearchPath, NoOpenDocuments, SearchPathRoot, VersionBase,
     };
     use crate::database::HydraDatabase;
-
     use crate::python::test_support::test_db;
     use crate::yaml::document::Document;
     use crate::yaml::test_support::range;

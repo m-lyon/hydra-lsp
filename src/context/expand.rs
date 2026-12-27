@@ -180,7 +180,6 @@ mod tests {
         ContextOrigin, FileContext, FileContexts, WildcardOptions, file_contexts,
     };
     use crate::database::HydraDatabase;
-
     use crate::yaml::ContextDirectives;
 
     const BLOCK: &str =

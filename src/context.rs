@@ -342,7 +342,6 @@ mod tests {
     use crate::compose::compose;
     use crate::compose::test_support::Fixture;
     use crate::config::NoOpenDocuments;
-
     use crate::yaml::parse;
 
     /// Read the file at `path` from disk and find its contexts, with no project file.
