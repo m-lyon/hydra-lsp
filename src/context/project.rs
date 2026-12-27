@@ -539,7 +539,7 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{NoOpenDocuments, OpenSet, compose};
+    use crate::compose::{NoOpenDocuments, compose};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
 
@@ -1090,7 +1090,7 @@ overrides = [[], ["predictor=baseline"]]
         let (db, python) = env(&fixture);
         let project = load(&fixture, &db).unwrap().unwrap();
         let primary = skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
-        let composition = compose(&db, python, &OpenSet::default(), &primary.contexts[0]);
+        let composition = compose(&db, python, &primary.contexts[0]);
         assert!(composition.is_composed());
         assert!(!composition.complete);
         assert_eq!(composition.errors, []);

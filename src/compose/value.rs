@@ -7,7 +7,7 @@ use regex::Regex;
 use saphyr::ScalarStyle;
 
 use super::tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
-use crate::yaml::Scalar;
+use crate::yaml::{ConfigScalar, Scalar};
 
 /// The functions of the override grammar that give several values for one key.
 const SWEEP_FUNCTIONS: &[&str] = &["choice", "range", "interval", "glob"];
@@ -134,6 +134,46 @@ fn primitive(text: &str) -> Scalar {
     }
 }
 
+/// Whether the values of `left` and `right` are equal in Python, where `1`, `1.0` and
+/// `True` are. `None` when a number is not read.
+pub(super) fn equal_in_python(left: &Scalar, right: &Scalar) -> Option<bool> {
+    use ConfigScalar::*;
+    match (left.config_value(), right.config_value()) {
+        (Str(left), Str(right)) => Some(left == right),
+        (Null, Null) => Some(true),
+        (Str(_) | Null, _) | (_, Str(_) | Null) => Some(false),
+        _ => Some(number(left)? == number(right)?),
+    }
+}
+
+fn number(scalar: &Scalar) -> Option<f64> {
+    match scalar.config_value() {
+        ConfigScalar::Bool(value) => Some(f64::from(u8::from(value))),
+        ConfigScalar::Int(value) => value.map(|value| value as f64),
+        ConfigScalar::Float => scalar.text.replace('_', "").parse().ok(),
+        ConfigScalar::Null | ConfigScalar::Str(_) => None,
+    }
+}
+
+/// The value of `scalar` as an override writes it: a string that reads as another type
+/// has quotes.
+pub(super) fn as_override_value(scalar: &Scalar) -> String {
+    match scalar.config_value() {
+        ConfigScalar::Null => "null".to_string(),
+        ConfigScalar::Bool(value) => value.to_string(),
+        ConfigScalar::Int(Some(value)) => value.to_string(),
+        ConfigScalar::Int(None) | ConfigScalar::Float => scalar.text.clone(),
+        ConfigScalar::Str(text) => {
+            let is_bare = matches!(primitive(text).config_value(), ConfigScalar::Str(_));
+            if is_bare && !text.is_empty() {
+                text.replace('\n', "\\n")
+            } else {
+                format!("'{text}'")
+            }
+        }
+    }
+}
+
 fn enclosed(text: &str, open: char, close: char) -> Option<&str> {
     text.strip_prefix(open)?.strip_suffix(close)
 }
@@ -167,8 +207,8 @@ fn unquoted(text: &str) -> Option<String> {
     Some(result)
 }
 
-/// Split `text` at each `separator` that is not inside brackets or quotes.
-pub(super) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
+/// Split `text` at each `separator` that is not escaped or inside brackets or quotes.
+pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut quote = None;
@@ -180,7 +220,7 @@ pub(super) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
             continue;
         }
         match (quote, char) {
-            (Some(_), '\\') => escaped = true,
+            (_, '\\') => escaped = true,
             (Some(open), _) if char == open => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(char),
@@ -200,7 +240,6 @@ pub(super) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::yaml::ConfigScalar;
 
     fn value(text: &str) -> ComposedNode {
         parse_value(text, Source::Override(0))

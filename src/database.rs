@@ -10,6 +10,7 @@ use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::{AnalysisSettings, PythonVersionWithSource, default_lint_registry};
 
+use crate::compose::create_editor_documents;
 use crate::python::environment::{PythonConfig, program, python_version_with_source};
 
 /// The core Salsa database for hydrust.
@@ -35,13 +36,16 @@ pub struct HydraDatabase {
 impl HydraDatabase {
     /// Create a new database rooted at the given working directory.
     pub fn new(cwd: &SystemPath) -> Self {
-        Self {
+        let db = Self {
             storage: salsa::Storage::default(),
             files: Files::default(),
             system: OsSystem::new(cwd),
             vendored: vendored_typeshed(),
             python_config: None,
-        }
+        };
+        // Before any query, so a query that finds no open document depends on it.
+        create_editor_documents(&db);
+        db
     }
 
     /// Set the config ty's semantic queries run under. Salsa does not track

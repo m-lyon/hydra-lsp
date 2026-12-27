@@ -87,18 +87,18 @@ pub(crate) struct CallCommand {
     pub(crate) overrides: Vec<String>,
 
     /// Overrides the `config_path` of `@hydra.main`: the directory or `pkg://`
-    /// package of the primary config, as Hydra's `-cp` (also written `-cp`). A
-    /// relative directory is resolved from the current directory.
+    /// package of the primary config. Also written `-cp`, as in Hydra. A relative
+    /// directory is resolved from the current directory.
     #[arg(long, value_name = "PATH", help_heading = "Hydra launch")]
     pub(crate) config_path: Option<String>,
 
-    /// Overrides the `config_name` of `@hydra.main`: the primary config, as Hydra's
-    /// `-cn` (also written `-cn`)
+    /// Overrides the `config_name` of `@hydra.main`: the primary config. Also
+    /// written `-cn`, as in Hydra
     #[arg(long, value_name = "NAME", help_heading = "Hydra launch")]
     pub(crate) config_name: Option<String>,
 
-    /// Adds an additional config directory to the config search path, as Hydra's
-    /// `-cd` (also written `-cd`). A relative directory is resolved from the current
+    /// Adds an additional config directory to the config search path. Also
+    /// written `-cd`, as in Hydra. A relative directory is resolved from the current
     /// directory.
     #[arg(long, value_name = "DIR", help_heading = "Hydra launch")]
     pub(crate) config_dir: Option<String>,

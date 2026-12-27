@@ -1,5 +1,6 @@
 use dashmap::DashMap;
 use parking_lot::RwLock;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use tower_lsp::Client;
@@ -18,6 +19,8 @@ pub use server::serve;
 use capabilities::{ClientFeatures, Settings};
 use outbox::ClientOutbox;
 use session::{Documents, Session};
+
+use crate::yaml::document::Document;
 
 pub struct HydraLspBackend {
     /// Everything the server sends to the client goes through here.
@@ -60,6 +63,12 @@ pub struct HydraLspBackend {
     /// The latest push-diagnostics round started for each document; only that
     /// round may publish. See `docs/threading-model.md`.
     push_rounds: DashMap<Url, u64>,
+    /// The files that the latest diagnostics of each document depend on through a launch,
+    /// so that a document is refreshed when a launch stops loading it.
+    ///
+    /// A diagnostics job writes its entry while it holds its snapshot. An edit waits for
+    /// that snapshot, so the search after the edit sees the entry.
+    launch_files: Arc<DashMap<Document, HashSet<String>>>,
     /// Rayon pool for requests on the interactive path: hover,
     /// signature_help, goto_definition and semantic_tokens.
     ///
@@ -105,6 +114,7 @@ impl HydraLspBackend {
             session: Arc::new(parking_lot::RwLock::new(None)),
             documents: RwLock::new(Arc::default()),
             push_rounds: DashMap::new(),
+            launch_files: Arc::default(),
             latency_pool: OnceLock::new(),
             worker_pool: OnceLock::new(),
             client_features: OnceLock::new(),

@@ -4,7 +4,8 @@
 use tower_lsp::lsp_types::*;
 
 use super::{
-    DocumentContexts, create_diagnostic, document_file_contexts, validate_document_in_contexts,
+    DocumentContexts, EditorLaunches, create_diagnostic, document_file_contexts,
+    validate_document_in_contexts,
 };
 use crate::compose::OpenSet;
 use crate::context::{FileContexts, WildcardOptions, load_project_file};
@@ -22,21 +23,30 @@ pub(crate) fn document_diagnostics(
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
     open: &OpenSet,
+    related_information: bool,
 ) -> Vec<Diagnostic> {
-    let contexts = doc.path(db).and_then(|_| {
-        // A project file that cannot be read is logged where it is parsed.
-        let project = load_project_file(db, python_config.workspace_root(db)).unwrap_or(None);
-        document_file_contexts(
-            db,
-            python_config,
-            open,
-            project.as_ref(),
-            WildcardOptions::Skip,
-            doc,
-        )
-    });
+    // A project file that cannot be read is logged where it is parsed.
+    let project = doc
+        .path(db)
+        .and_then(|_| load_project_file(db, python_config.workspace_root(db)).unwrap_or(None));
+    let contexts = document_file_contexts(
+        db,
+        python_config,
+        open,
+        project.as_ref(),
+        WildcardOptions::Skip,
+        doc,
+    );
+    let editor = EditorLaunches {
+        open,
+        project: project.as_ref(),
+        defaults,
+        rule_levels,
+        related_information,
+    };
+    let launches = editor.document_launches(db, python_config, doc, contexts.as_ref());
     let runnable = contexts.as_ref().is_some_and(FileContexts::is_runnable);
-    if !runnable && !is_hydra_file(db, doc) {
+    if !runnable && !launches.loaded && !is_hydra_file(db, doc) {
         return Vec::new();
     }
     let document = contexts
@@ -49,6 +59,7 @@ pub(crate) fn document_diagnostics(
         defaults,
         python_config,
         document.as_ref(),
+        &launches,
     );
     match validated {
         Ok(diagnostics) => diagnostics,

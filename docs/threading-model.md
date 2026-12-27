@@ -80,12 +80,13 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `diagnostic` (pull) | snapshot → **worker pool** |
-| `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. A `did_open` of a config pushes for every open document |
-| `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then push diagnostics for every open document, if the client uses push |
+| `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
+| `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
+| `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic` and push `publish_diagnostics_for_document` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document` and `refresh_dependents` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
@@ -204,7 +205,7 @@ So the diagnostics job makes the decision. `document_diagnostics` in `src/ide/di
 
 When the project file or a config file changes on disk, the runtime thread only calls `File::sync_path` for it. Nothing is parsed there; the next job reads the file again.
 
-The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context and the set of open documents that the job was given. It reads only the configs that the launch loads, so an edit to another file leaves the cached result in place. Nothing of it runs on the runtime thread.
+The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context. It reads an open document through a salsa input, one path at a time; the runtime thread sets that input when it first creates a document. So an edit, or the opening or closing of a file that the launch does not read, leaves the cached result in place. Nothing of it runs on the runtime thread.
 
 The cursor requests still gate on `is_hydra_file` on the runtime thread. A file that only a project-file context makes a Hydra file gets diagnostics, and no hover or completion.
 
@@ -212,7 +213,7 @@ The cursor requests still gate on `is_hydra_file` on the runtime thread. A file 
 
 An open document wins over its file on disk, so a diagnostics job must find the inputs of the other open documents. It must not wait for a lock that an edit can hold during its salsa write: that write waits for every snapshot to drop, and the job holds one, so the job and the edit would wait for each other.
 
-So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `OpenBuffers` in `src/backend/session.rs` reads it in the job. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document releases the lock before the salsa write. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
+So a job reads the documents with no lock. `documents` on the backend is an `RwLock<Arc<HashMap>>` that only the runtime thread uses. `diagnostics_job` clones the `Arc` on the runtime thread, and `open_set` in `src/backend/session.rs` reads it in the job. It builds an `OpenSet` (`src/compose/source.rs`), which lists the open documents and is used to find contexts. A composition does not use this map: it reads open documents through the salsa input `EditorDocuments`. `get_or_create_document` changes the map only when it adds a document, because an input is never removed and never changes for its URI. An edit to a known document releases the lock before the salsa write. The cost on the runtime thread is one `Arc` clone for each job, and one copy of the map the first time a URI is opened while a job still holds the old one.
 
 The lookup and the insert in `get_or_create_document` are separate steps. They are safe because the function runs only on the runtime thread and has no `.await`. With a multi-threaded runtime, two calls for one URI could create two inputs.
 
@@ -259,7 +260,7 @@ The outbox helps a little: logging is a plain call, so the only `.await` in `did
 
 **Cold pushes can fill every handler slot.** For a push client, `did_open` and `did_change` hold their slot until their diagnostics are published. Enough cold pushes at once, such as many Hydra documents restored at startup, can fill all eight slots, and a hover then waits for one to finish. That is still far better than the runtime thread blocking; detaching the push from its handler would remove it.
 
-**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, opening or closing a config pushes for every open document, and so does a change on disk. An *edit* to an open buffer pushes only for that buffer: fanning out would recompute every open document on each keystroke. So when a push client adds `hydra.searchpath` to an open primary config, the other open documents update only at their next edit, or when the buffer is opened, closed or saved to disk. The open and close fan-out also holds the handler slot until every push is done, which adds to the cold-push gap above when many configs are restored at startup.
+**Push clients see some cross-file changes late.** The diagnostics of a document read other open documents, since an open buffer wins over its file on disk. A pull client re-pulls them on its own (`inter_file_dependencies`). For a push client, a change on disk pushes for every open document. Opening, closing or editing a config pushes for the open documents that show a runtime context which reads it. A runtime context can stop loading a document, so each diagnostics job stores the files that its result depends on (`launch_files` on the backend), and the search also uses them. The job stores them before it drops its snapshot: an edit waits for that, so the search after the edit sees them. A document with an invalid `run` directive is pushed each time, because the files that its error depends on are not known. A worker-pool job finds the documents.
 
 ## Where this lives in the code
 
@@ -267,7 +268,7 @@ In `hydra-lsp`:
 
 - `src/backend/server.rs` — `serve()`: the `current_thread` runtime and `concurrency_level`.
 - `src/backend/pools.rs` — the pool-sizing constants and the `const` invariant block; `pool_sizes`, `split_pool_total`, `default_pool_total`, `available_cpus`, `clamp_num_threads`, `oversubscription_note`, `cpu_limited_default_note`; `build_pools`, called only from `initialize`, which is the only place the pools are built; `spawn_on_pool` and `PoolOutcome`. Unit tests for all of the sizing logic are in the same file.
-- `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_document`, `OpenBuffers`; the `documents` lock rule is documented on the field in `src/backend.rs`.
+- `src/backend/session.rs` — `Session`, `snapshot`, `with_session`, `get_or_create_document`, `open_set`; the `documents` lock rule is documented on the field in `src/backend.rs`.
 - `src/backend/handlers/` — the `LanguageServer` impl in `mod.rs`, one file per handler (`initialize` is in `lifecycle.rs`), and `cursor_job` and `cursor_lookup` in `lookup.rs`.
 - `src/backend/handlers/diagnostic.rs` — the pull handler, and the push path: `publish_diagnostics_for_document` and its rounds. The report building is in `src/ide/diagnostics/report.rs`.
 - `src/backend/outbox.rs` — the outbound queue and its drain task.

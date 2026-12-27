@@ -25,6 +25,7 @@ pub use reach::{Reach, reach};
 
 use crate::compose::{
     ConfigFile, ConfigSearchPath, OpenDocuments, ResolvedSearchPath, VersionBase,
+    searchpath_override,
 };
 use crate::python::environment::PythonConfig;
 use crate::yaml::RunDirective;
@@ -59,12 +60,16 @@ impl Context {
         let Some(file) = self.primary_file(db, open, &declared) else {
             return declared;
         };
-        let parsed = file.document.parsed(db);
-        let Some(tree) = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()) else {
-            return declared;
-        };
         let mut search_path = self.search_path.clone();
-        search_path.extend_from_config(tree);
+        if let Some(roots) = searchpath_override(&self.overrides) {
+            search_path.extend(roots);
+        } else {
+            let parsed = file.document.parsed(db);
+            let Some(tree) = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()) else {
+                return declared;
+            };
+            search_path.extend_from_config(tree);
+        }
         search_path
             .resolve(db, python, &self.base_directory)
             .with_version_base(self.version_base)
@@ -234,8 +239,11 @@ fn directive_contexts(
 ) -> Result<Vec<Context>, String> {
     let invalid = |error: LaunchError| format!("Invalid 'run' directive: {error}");
     let launch = Launch::parse_line(text).map_err(invalid)?;
-    let contexts = launch.contexts(db, python, directory).map_err(invalid)?;
-    for context in &contexts {
+    let mut contexts = launch.contexts(db, python, directory).map_err(invalid)?;
+    for context in &mut contexts {
+        // Hydra resolves `hydra.searchpath` from the current directory of the process, which
+        // a directive does not give.
+        context.base_directory = python.workspace_root(db).clone();
         match reach(db, python, open, context, path) {
             Reach::Reached | Reach::Uncertain => {}
             Reach::PrimaryNotFound(primary) => {
@@ -269,7 +277,7 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{NoOpenDocuments, OpenSet, compose};
+    use crate::compose::{NoOpenDocuments, compose};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::parse;
@@ -633,7 +641,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write(
             "conf/config.yaml",
-            "# hydrust: run[-cp . -cn config]\nhydra:\n  searchpath:\n    - file://../shared\n",
+            "# hydrust: run[-cp . -cn config]\nhydra:\n  searchpath:\n    - file://shared\n",
         );
         fixture.write("shared/db/mysql.yaml", "");
         let (db, python) = env(&fixture);
@@ -704,7 +712,7 @@ mod tests {
             assert_eq!(found.contexts.len(), 1);
             assert_eq!(found.contexts[0].overrides[0].to_string(), "+experiment=*");
             assert!(!found.contexts[0].unexpanded_wildcards);
-            let composition = compose(&db, python, &OpenSet::default(), &found.contexts[0]);
+            let composition = compose(&db, python, &found.contexts[0]);
             assert_eq!(composition.errors, []);
             assert!(!composition.complete);
         }

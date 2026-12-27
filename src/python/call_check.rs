@@ -80,6 +80,16 @@ pub fn call_checks(
         Ok(content) => content.hydra_objects.as_slice(),
         Err(_) => &[],
     };
+    check_calls(db, config, defaults, objects)
+}
+
+/// [`call_checks`] for the nodes `objects`, with each node's children after it.
+pub(crate) fn check_calls(
+    db: &dyn ty_python_semantic::Db,
+    config: PythonConfig,
+    defaults: InstantiateDefaults,
+    objects: &[HydraObject],
+) -> DocumentCallChecks {
     let env = ProgramEnvironment::from_program(program(db, config));
     let containers = ContainerTypes::new(db, &env);
 

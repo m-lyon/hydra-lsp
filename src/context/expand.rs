@@ -161,7 +161,7 @@ pub(super) fn expand_wildcards(
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{NoOpenDocuments, OpenSet, compose};
+    use crate::compose::{NoOpenDocuments, compose};
     use crate::context::{
         ContextOrigin, FileContexts, WildcardOptions, file_contexts, load_project_file,
     };
@@ -411,7 +411,7 @@ mod tests {
             assert_eq!(primary.origins, [ContextOrigin::default()], "{expected}");
             assert!(primary.contexts[0].unexpanded_wildcards, "{expected}");
 
-            let composition = compose(&db, python, &OpenSet::default(), &primary.contexts[0]);
+            let composition = compose(&db, python, &primary.contexts[0]);
             assert_eq!(composition.errors, [], "{expected}");
             assert!(!composition.complete, "{expected}");
             assert!(composition.is_composed(), "{expected}");
@@ -435,7 +435,7 @@ mod tests {
         );
         for context in &primary.contexts {
             assert!(!context.unexpanded_wildcards);
-            let composition = compose(&db, python, &OpenSet::default(), context);
+            let composition = compose(&db, python, context);
             assert_ne!(composition.errors, []);
         }
 
@@ -472,7 +472,7 @@ mod tests {
             ["+experiment=baseline", "+experiment=large"]
         );
         for context in &primary.contexts {
-            assert!(!compose(&db, python, &OpenSet::default(), context).complete);
+            assert!(!compose(&db, python, context).complete);
         }
     }
 }

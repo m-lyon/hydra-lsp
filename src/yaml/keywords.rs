@@ -107,7 +107,7 @@ impl InstantiateOptions {
     }
 
     /// Each option that is unset here, taken from `fallback`.
-    pub(super) fn or(self, fallback: InstantiateOptions) -> Self {
+    pub(crate) fn or(self, fallback: InstantiateOptions) -> Self {
         InstantiateOptions {
             convert: self.convert.or(fallback.convert),
             recursive: self.recursive.or(fallback.recursive),

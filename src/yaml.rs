@@ -27,10 +27,12 @@ pub use keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, RECURSIVE_KEY,
     TARGET_KEY,
 };
+pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
 pub use lookup::ResolvedParameterContext;
+pub(crate) use model::MissingValue;
 pub use model::{
     ArgKind, ConfigValue, HydraObject, HydraParameter, InstantiateDirectives, Parameter,
-    ParsedContent, RunDirective, YamlParseError, YamlValue,
+    ParsedContent, PositionedValue, RunDirective, YamlParseError, YamlValue,
 };
 pub use package::{PackageHeader, PackageSegment};
 pub use parse::parse;

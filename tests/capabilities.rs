@@ -68,7 +68,8 @@ fn test_capability_block_shape_with_all_features() {
                 "kwargs-argument",
                 "unresolved-default",
                 "invalid-runtime-context",
-                "unsupported-override"
+                "unsupported-override",
+                "no-runtime-context"
             ],
             "features": [
                 "pullDiagnostics",

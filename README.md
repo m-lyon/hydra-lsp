@@ -135,7 +135,9 @@ hydrust check call --main my_app.cli:main
 # hydrust: run[-cp ../../benchmark -cn ../full/benchmark/sbc predictor=baseline]
 ```
 
-Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context.
+Multiple `run` directives can be specified, and each `run` directive corresponds to one runtime context. A relative `-cp` or `-cd` is resolved from the directory of the `yaml` file.
+
+Hydra resolves a relative `hydra.searchpath` root, such as `file://extra`, from the current directory of the process. For a `run` directive, `hydrust` resolves it from the workspace root: `--workspace`, else the current directory, for `hydrust check`, and the workspace folder in the editor.
 
 **A project file**: `hydrust.toml`, or the `[tool.hydrust]` table of `pyproject.toml`, with `hydrust.toml` taking precedence if both are present.
 
@@ -167,6 +169,8 @@ overrides = [[], ["predictor=baseline"]]
 | `exclude` | Files and directories the block does not apply to. One glob or a list, resolved from the directory of the project file; `**` matches any number of directories. A glob that matches a directory excludes every file under it. |
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
+
+In a runtime context, the `_target_` and argument rules check the composed config.
 
 #### Continuous integration
 

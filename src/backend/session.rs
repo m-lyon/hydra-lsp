@@ -10,7 +10,7 @@ use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::Url;
 
 use super::HydraLspBackend;
-use crate::compose::OpenSet;
+use crate::compose::{OpenSet, add_editor_document};
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::yaml::document::{self, Document};
@@ -249,7 +249,10 @@ impl HydraLspBackend {
                     .to_file_path()
                     .ok()
                     .and_then(|path| SystemPathBuf::from_path_buf(path).ok());
-                let doc = Document::new(&*s.db.lock(), text.to_string(), version, path);
+                let mut db = s.db.lock();
+                let doc = Document::new(&*db, text.to_string(), version, path);
+                add_editor_document(&mut *db, doc);
+                drop(db);
                 Arc::make_mut(&mut *self.documents.write()).insert(uri.clone(), doc);
                 doc
             }
