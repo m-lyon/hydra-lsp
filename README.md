@@ -7,10 +7,11 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
 ### Currently Implemented
 
 - ✅ **YAML Parsing**: Extracts `_target_` references and their parameters
-- ✅ **Hover Support**: Shows rich information when hovering over `_target_` values and interpolations:
+- ✅ **Hover Support**: Shows rich information when hovering over `_target_` values, their arguments and interpolations:
   - Function signatures with parameter details
   - Class information and docstrings
   - Type annotations
+  - The type, default and description of an argument
   - Values of interpolations
 - ✅ **Go to Definition**: Jump from `yaml`:
   - `_target_` to Python source file

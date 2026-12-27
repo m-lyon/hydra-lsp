@@ -1,6 +1,6 @@
 //! A YAML file as a tree: every mapping key, list item and scalar, with its source range.
 
-use saphyr::{MarkedYamlOwned, YamlDataOwned};
+use saphyr::{MarkedYamlOwned, ScalarStyle, YamlDataOwned};
 use std::collections::HashMap;
 use tower_lsp::lsp_types::{Position, Range};
 
@@ -37,6 +37,13 @@ impl ConfigEntry {
     /// The key as it is written, if it is an untagged scalar.
     pub fn key_text(&self) -> Option<&str> {
         self.key.scalar().map(|scalar| scalar.text.as_str())
+    }
+
+    /// Whether this is a YAML merge key, `<<: *anchor`. A quoted `"<<"` is an ordinary key.
+    pub(crate) fn is_merge_key(&self) -> bool {
+        self.key
+            .scalar()
+            .is_some_and(|key| key.style == ScalarStyle::Plain && key.text == "<<")
     }
 }
 
@@ -172,7 +179,6 @@ mod tests {
     use crate::yaml::parse;
     use crate::yaml::scalar::ConfigScalar;
     use crate::yaml::test_support::range;
-    use saphyr::ScalarStyle;
 
     fn tree(content: &str) -> ConfigNode {
         parse(content).unwrap().tree.expect("a tree")

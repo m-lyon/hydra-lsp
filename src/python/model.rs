@@ -333,6 +333,17 @@ impl DefinitionInfo {
         }
     }
 
+    /// The name of the target as a call shows it, such as `Model` or `Model.from_config`.
+    pub(crate) fn call_name(&self) -> String {
+        match self {
+            DefinitionInfo::Function(sig) => sig.name.clone(),
+            DefinitionInfo::Class(class_info) => class_info.name.clone(),
+            DefinitionInfo::Method(method_info) => {
+                format!("{}.{}", method_info.class_name, method_info.signature.name)
+            }
+        }
+    }
+
     /// The signature to check a call's arguments against, and the name diagnostics give
     /// it, such as `Model.__init__`. `None` when no signature is ok to check against.
     pub fn checked_call(&self) -> Option<(&FunctionSignature, String)> {

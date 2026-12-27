@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use ruff_db::files::File;
-use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::Range;
 
 use super::interpolation::Interpolation;
@@ -134,7 +133,8 @@ impl ComposedNode {
             NodeKind::Mapping(entries) => {
                 let mut mapping = ComposedMapping::new(source);
                 // As in PyYAML, merged entries come first, so a key written here replaces them.
-                let (merges, own): (Vec<_>, Vec<_>) = entries.iter().partition(|e| is_merge_key(e));
+                let (merges, own): (Vec<_>, Vec<_>) =
+                    entries.iter().partition(|e| e.is_merge_key());
                 for merge in merges {
                     mapping.add_merged(&merge.value, config);
                 }
@@ -305,14 +305,6 @@ pub(crate) fn config_node(node: &ComposedNode) -> ConfigNode {
         range: node.source.range().unwrap_or_default(),
         kind,
     }
-}
-
-/// Whether `entry` is a YAML merge key, `<<: *anchor`. A quoted `"<<"` is an ordinary key.
-fn is_merge_key(entry: &ConfigEntry) -> bool {
-    entry
-        .key
-        .scalar()
-        .is_some_and(|key| key.style == ScalarStyle::Plain && key.text == "<<")
 }
 
 impl ComposedMapping {
