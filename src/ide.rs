@@ -13,3 +13,4 @@ pub(crate) mod launches;
 pub(crate) mod overloads;
 pub(crate) mod semantic_tokens;
 pub(crate) mod signature_help;
+pub(crate) mod target_definition;
