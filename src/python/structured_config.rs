@@ -551,9 +551,7 @@ impl<'db> PythonModule<'db> {
         };
         // Such as `CONFIG["a"] = 1` or `CONFIG.update(...)`.
         let can_change = matches!(value, Expr::Dict(_) | Expr::List(_) | Expr::Call(_))
-            && ['.', '[']
-                .iter()
-                .any(|next| self.text.as_str().contains(&format!("{name}{next}")));
+            && has_use_of_member(self.text.as_str(), name);
         (!can_change).then_some(value)
     }
 
@@ -773,4 +771,30 @@ fn is_ignored(metadata: &Expr) -> bool {
         item.key.as_ref().is_some_and(is_key)
             && matches!(&item.value, Expr::BooleanLiteral(value) if value.value)
     })
+}
+
+/// Whether `text` has `name` with a `.` or a `[` after it.
+fn has_use_of_member(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(start, _)| {
+        let is_inside_name = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_alphanumeric() || before == '_');
+        !is_inside_name && text[start + name.len()..].starts_with(['.', '['])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_use_of_a_member_needs_the_whole_name() {
+        for text in ["CFG.update(b=2)", "x = 1\nCFG[\"b\"] = 2"] {
+            assert!(has_use_of_member(text, "CFG"), "{text}");
+        }
+        for text in ["MY_CFG.update(b=2)", "store(node=CFG)", "CFG_2[\"b\"] = 2"] {
+            assert!(!has_use_of_member(text, "CFG"), "{text}");
+        }
+    }
 }
