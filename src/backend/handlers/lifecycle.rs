@@ -6,6 +6,10 @@ use super::watched_files::{
 };
 use crate::backend::HydraLspBackend;
 use crate::backend::capabilities::{ClientFeatures, server_capabilities};
+use crate::backend::pools::{PoolOutcome, spawn_on_pool};
+use crate::backend::session::SessionSnapshot;
+use crate::context::search_python_files;
+use crate::database::HydraDatabase;
 
 impl HydraLspBackend {
     pub(super) async fn initialize_response(
@@ -133,6 +137,32 @@ impl HydraLspBackend {
 
         self.outbox
             .log(MessageType::INFO, "Hydrust Server initialized");
+
+        if self.settings.read().features.diagnostics {
+            self.start_python_search().await;
+        }
+    }
+
+    /// Search the Python files of the workspace for Hydra calls before a config is opened.
+    /// Diagnostics that need the result earlier wait for this search in salsa. Retries a
+    /// cancelled search, because opening any document cancels it. The files that it has
+    /// read stay in the cache.
+    async fn start_python_search(&self) {
+        if self.worker_pool.get().is_none() {
+            return;
+        }
+        while let Some(SessionSnapshot { db, python_config }) = self.snapshot() {
+            let job = move |db: &HydraDatabase| search_python_files(db, python_config);
+            let outcome = spawn_on_pool(&self.worker_pool, db, job).await;
+            match PoolOutcome::from_received(outcome) {
+                PoolOutcome::Completed(()) => return,
+                PoolOutcome::Cancelled => continue,
+                PoolOutcome::Panicked(msg) => {
+                    tracing::error!(%msg, "the search of the Python files panicked");
+                    return;
+                }
+            }
+        }
     }
 
     pub(super) async fn shutdown_response(&self) -> Result<()> {
@@ -141,5 +171,60 @@ impl HydraLspBackend {
         // client that has stopped reading cannot hold up the exit.
         self.outbox.flush().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use tower_lsp::{LanguageServer, LspService};
+
+    use super::*;
+
+    const CONFIG: &str = "db:\n  host: x\n";
+
+    /// The number of diagnostics of a config whose `compose` call was fixed on disk after
+    /// `initialized` was handled. The server gets no event for the file, so it reports the
+    /// old call only if it had read the file by then.
+    async fn diagnostics_after_a_silent_fix() -> usize {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let call = |text: &str| {
+            format!(
+                "from hydra import compose, initialize\n\nwith initialize(\"conf\"):\n    compose(\"config\", overrides=[\"{text}\"])\n"
+            )
+        };
+        fs::create_dir(root.join("conf")).unwrap();
+        fs::write(root.join("conf/config.yaml"), CONFIG).unwrap();
+        fs::write(root.join("run.py"), call("db.host")).unwrap();
+
+        let (service, _socket) = LspService::new(HydraLspBackend::new);
+        let server = service.inner();
+        let params = serde_json::from_value(json!({
+            "rootUri": Url::from_file_path(&root).unwrap(),
+            "capabilities": { "textDocument": { "diagnostic": {} } },
+        }));
+        server.initialize(params.unwrap()).await.unwrap();
+        server.initialized(InitializedParams {}).await;
+        fs::write(root.join("run.py"), call("db.host=y")).unwrap();
+
+        let uri = Url::from_file_path(root.join("conf/config.yaml")).unwrap();
+        let opened = json!({
+            "textDocument": { "uri": uri, "languageId": "yaml", "version": 0, "text": CONFIG },
+        });
+        server
+            .did_open(serde_json::from_value(opened).unwrap())
+            .await;
+        let request = json!({ "textDocument": { "uri": uri } });
+        let report = server.diagnostic(serde_json::from_value(request).unwrap());
+        let report = serde_json::to_value(report.await.unwrap()).unwrap();
+        report["items"].as_array().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn the_python_files_are_searched_before_a_config_is_opened() {
+        assert_eq!(diagnostics_after_a_silent_fix().await, 1);
     }
 }

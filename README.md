@@ -100,13 +100,14 @@ When `--workspace` is omitted, `hydrust` resolves Python modules against the cur
 
 Hydra constructs the parameters passed to a Python function from a primary config, a config search path, and overrides. We call this the **runtime context** of a Hydra launch. This runtime context can be made available to `hydrust`, so that it can check a config file as if it were run in that context, not just in isolation.
 
-There are three ways to provide runtime contexts to `hydrust`:
+There are four ways to provide runtime contexts to `hydrust`:
 
 - **`hydrust check call`**, with Hydra's command line arguments.
 - **`run` directives** in the header comments of a `yaml` file.
 - **A project file**: `hydrust.toml` or `[tool.hydrust]` in `pyproject.toml`.
+- **Python code** that launches Hydra, with no declaration.
 
-**The three ways are independent.** `hydrust check call` is used in isolation, whilst the run directives and project files are collected when checking a file or directory. If multiple runtime contexts are provided, e.g. through providing both project files and run directives, `hydrust` checks the config in each context.
+**The four ways are independent.** `hydrust check call` is used in isolation, whilst the run directives, project files and Python code are collected when checking a file or directory. If multiple runtime contexts are provided, e.g. through providing both project files and run directives, `hydrust` checks the config in each context. The exception is `@hydra.main` in Python code, which a run directive or project file replaces.
 
 **`hydrust check call`**, with Hydra's command line arguments. It checks the primary config of one launch.
 
@@ -161,7 +162,7 @@ overrides = [[], ["predictor=baseline"]]
 
 | Key | Meaning |
 | --- | ------- |
-| `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra. |
+| `main` | `module:function`. The `@hydra.main` decorator of that function gives `config-path` and `config-name`. Its arguments must be string literals, or module-level constants that hold one. A decorator with no `config_path` gives the directory of the Python file below `version_base="1.2"`, and no directory from 1.2, as in Hydra. |
 | `config-path` | Overrides the `config_path` of `main` (`-cp`): the directory or `pkg://` package of the primary config. A relative directory is resolved from the directory of the project file. |
 | `config-name` | Overrides the `config_name` of `main` (`-cn`): the primary config. Can be one name or a list. A name can be a glob and can contain `..`. |
 | `config-dir` | Adds an additional config directory to the config search path (`-cd`). A relative directory is resolved from the directory of the project file. It can be a glob; `**` matches any number of directories. |
@@ -170,11 +171,20 @@ overrides = [[], ["predictor=baseline"]]
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.
 
+**Python code** that launches Hydra. `hydrust` finds the `@hydra.main`, `initialize`, `initialize_config_module`, `initialize_config_dir` and `compose` calls in the Python files of the workspace, so no declaration is needed.
+
+```python
+with initialize(config_path="conf", version_base=None):
+    cfg = compose(config_name="config", overrides=["db=mysql"])
+```
+
+`hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
+
 In a runtime context, the `_target_` and argument rules check the composed config.
 
 #### Fragments
 
-A **fragment** is a config that other configs source and that never runs alone, so another file can supply its missing arguments. Mark one in the header comments:
+A **fragment** is a config that other configs source and that never runs alone, so another file can supply its missing arguments and `???` values. Mark one in the header comments:
 
 ```yaml
 # hydrust: fragment

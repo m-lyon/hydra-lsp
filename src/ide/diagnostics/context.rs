@@ -89,7 +89,12 @@ pub(super) fn context_diagnostics(
             .is_some_and(|line| inline_suppressions(line).contains(&rule))
     };
     let mut reported: HashSet<(u32, u32, String)> = HashSet::new();
-    for context in &document.contexts.contexts {
+    let contexts = document.contexts.contexts.iter();
+    for (context, origin) in contexts.zip(&document.contexts.origins) {
+        let call = origin.python_call.as_ref();
+        if call.is_some_and(|call| call.ignored.contains(&rule)) {
+            continue;
+        }
         let search_path = context.resolve(db, python, document.open);
         let Some(group) = context.group_of(db, document.open, &search_path, path) else {
             continue;
@@ -125,6 +130,8 @@ pub struct DocumentLaunches {
     pub composed: HashSet<(u32, u32)>,
     /// Whether a known launch loads the document.
     pub loaded: bool,
+    /// Whether Hydra rejects a known launch that loads the document.
+    pub rejected: bool,
 }
 
 /// How the editor shows the diagnostics of launches in a document.
@@ -171,6 +178,9 @@ impl EditorLaunches<'_> {
             })
             .unzip();
         found.loaded = own.is_some() || !checks.is_empty();
+        found.rejected = checks
+            .iter()
+            .any(|check| !check.composition.errors.is_empty());
         label_disagreements(&mut checks);
 
         let header = parsed_yaml(db, doc)
@@ -219,12 +229,19 @@ impl EditorLaunches<'_> {
         let mut launches: Vec<(Context, Option<ContextOrigin>)> = Vec::new();
         for other in self.open.documents().filter(|other| *other != doc) {
             let contexts = self.runnable_contexts(db, python, other);
-            for context in contexts
-                .map(|contexts| contexts.contexts)
-                .unwrap_or_default()
-            {
-                if !launches.iter().any(|(known, _)| *known == context) {
-                    launches.push((context, None));
+            let Some(contexts) = contexts else {
+                continue;
+            };
+            for (context, origin) in contexts.contexts.into_iter().zip(contexts.origins) {
+                let launch = (
+                    context,
+                    origin.python_call.is_some().then(|| ContextOrigin {
+                        python_call: origin.python_call,
+                        ..ContextOrigin::default()
+                    }),
+                );
+                if !launches.contains(&launch) {
+                    launches.push(launch);
                 }
             }
         }

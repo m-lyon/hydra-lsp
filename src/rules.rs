@@ -12,7 +12,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 macro_rules! diagnostic_rules {
     ($($variant:ident => $code:literal, $severity:ident),+ $(,)?) => {
         /// Diagnostic rule codes for Hydrust diagnostics.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum DiagnosticRule {
             $($variant,)+
         }
@@ -65,13 +65,14 @@ diagnostic_rules! {
     PositionalOnlyParameter => "positional-only-parameter", ERROR,
     YamlSyntaxError => "yaml-syntax-error", ERROR,
     InvalidArgumentType => "invalid-argument-type", ERROR,
-    MissingValue => "missing-value", INFORMATION,
+    MissingValue => "missing-value", WARNING,
     KwargsArgument => "kwargs-argument", HINT,
     UnresolvedDefault => "unresolved-default", WARNING,
     InvalidRuntimeContext => "invalid-runtime-context", ERROR,
     UnsupportedOverride => "unsupported-override", INFORMATION,
     NoRuntimeContext => "no-runtime-context", HINT,
     ConflictingFragment => "conflicting-fragment", WARNING,
+    MissingDefault => "missing-default", WARNING,
 }
 
 impl fmt::Display for DiagnosticRule {
@@ -245,7 +246,7 @@ mod tests {
             severities,
             [
                 DiagnosticSeverity::WARNING,
-                DiagnosticSeverity::INFORMATION,
+                DiagnosticSeverity::WARNING,
                 DiagnosticSeverity::HINT,
             ]
         );

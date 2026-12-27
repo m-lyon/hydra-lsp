@@ -3,20 +3,19 @@
 
 use std::fmt;
 
-use ruff_db::system::SystemPathBuf;
-use ruff_python_ast::{self as ast, Expr, Stmt};
+use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_python_ast::{Decorator, Expr, Stmt};
 
 use super::launch::search_path_root;
+use super::python_names::{PythonNames, argument, has_unpacking};
 use crate::compose::{SearchPathRoot, VersionBase};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 use crate::python::reachable::parsed_file_for_config;
 
-const HYDRA_MODULE: &str = "hydra";
 const MAIN: &str = "main";
 const CONFIG_PATH: &str = "config_path";
 const CONFIG_NAME: &str = "config_name";
-const VERSION_BASE: &str = "version_base";
 
 /// What the `@hydra.main` decorator of a function declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +65,7 @@ pub enum HydraMainError {
         module: String,
         function: String,
     },
-    /// `argument` of the decorator is not a string literal or `None`.
+    /// `argument` of the decorator is not a string literal, a constant or `None`.
     NotLiteral {
         function: String,
         argument: &'static str,
@@ -156,142 +155,63 @@ pub fn hydra_main(
             module: module.to_string(),
             function: function.to_string(),
         })?;
-    let names = HydraNames::of(suite);
+    let names = PythonNames::of(suite);
     let decorator = definition
         .decorator_list
         .iter()
-        .find(|decorator| names.is_hydra_main(callee(&decorator.expression)))
+        .find(|decorator| is_hydra_main(&names, decorator))
         .ok_or_else(|| HydraMainError::NoDecorator {
             module: module.to_string(),
             function: function.to_string(),
         })?;
-
-    let written = |name: &'static str, position: usize| -> Option<&Expr> {
-        let Expr::Call(call) = &decorator.expression else {
-            return None;
-        };
-        call.arguments
-            .find_keyword(name)
-            .map(|keyword| &keyword.value)
-            .or_else(|| call.arguments.find_positional(position))
-    };
-    let argument =
-        |name: &'static str, position: usize| -> Result<Option<String>, HydraMainError> {
-            match written(name, position) {
-                None | Some(Expr::NoneLiteral(_)) => Ok(None),
-                Some(Expr::StringLiteral(literal)) => Ok(Some(literal.value.to_str().to_string())),
-                Some(_) => Err(HydraMainError::NotLiteral {
-                    function: function.to_string(),
-                    argument: name,
-                }),
-            }
-        };
-    // `**kwargs` or `*args` can set either argument.
-    if let Expr::Call(call) = &decorator.expression
-        && (call
-            .arguments
-            .keywords
-            .iter()
-            .any(|keyword| keyword.arg.is_none())
-            || call.arguments.args.iter().any(Expr::is_starred_expr))
-    {
-        return Err(HydraMainError::NotLiteral {
-            function: function.to_string(),
-            argument: CONFIG_PATH,
-        });
-    }
-    Ok(HydraMain {
-        file: path,
-        config_path: argument(CONFIG_PATH, 0)?,
-        config_path_given: written(CONFIG_PATH, 0).is_some(),
-        config_name: argument(CONFIG_NAME, 1)?,
-        version_base: version_base(&decorator.expression),
+    read_decorator(&names, &path, decorator).map_err(|argument| HydraMainError::NotLiteral {
+        function: function.to_string(),
+        argument,
     })
 }
 
-/// The `version_base` argument of the decorator. It is the third positional argument.
-/// A value that is not a literal gives [`VersionBase::Unknown`]: it does not make the
-/// decorator unreadable, because only the `.yml` rule depends on it.
-fn version_base(decorator: &Expr) -> VersionBase {
-    let Expr::Call(call) = decorator else {
-        // `@hydra.main` with no call is not valid Hydra, and gives no argument.
-        return VersionBase::from_argument(None);
-    };
-    let value = call
-        .arguments
-        .find_keyword(VERSION_BASE)
-        .map(|keyword| &keyword.value)
-        .or_else(|| call.arguments.find_positional(2));
-    match value {
-        None => VersionBase::from_argument(None),
-        Some(Expr::NoneLiteral(_)) => VersionBase::from_argument(Some(None)),
-        Some(Expr::StringLiteral(literal)) => {
-            VersionBase::from_argument(Some(Some(literal.value.to_str())))
-        }
-        Some(_) => VersionBase::Unknown,
-    }
-}
-
-fn callee(decorator: &Expr) -> &Expr {
-    match decorator {
-        Expr::Call(call) => &call.func,
+pub(super) fn is_hydra_main<'a>(names: &PythonNames<'a>, decorator: &'a Decorator) -> bool {
+    let callee = match &decorator.expression {
+        Expr::Call(call) => &*call.func,
         other => other,
-    }
+    };
+    names.hydra_attribute(callee) == Some(MAIN)
 }
 
-/// The names a module binds to the `hydra` module and to `hydra.main`.
-#[derive(Default)]
-struct HydraNames<'a> {
-    modules: Vec<&'a str>,
-    mains: Vec<&'a str>,
-}
-
-impl<'a> HydraNames<'a> {
-    fn of(suite: &'a [Stmt]) -> Self {
-        let mut names = Self::default();
-        for statement in suite {
-            match statement {
-                Stmt::Import(import) => {
-                    for alias in &import.names {
-                        if alias.name.as_str() == HYDRA_MODULE {
-                            names.modules.push(bound_name(alias));
-                        }
-                    }
-                }
-                Stmt::ImportFrom(import)
-                    if import.level == 0
-                        && import.module.as_ref().map(ast::Identifier::as_str)
-                            == Some(HYDRA_MODULE) =>
-                {
-                    for alias in &import.names {
-                        if alias.name.as_str() == MAIN {
-                            names.mains.push(bound_name(alias));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        names
+/// Read `decorator`, a `@hydra.main` in the Python file `path`. `Err` is the name of an
+/// argument that is not a literal.
+pub(super) fn read_decorator<'a>(
+    names: &PythonNames<'a>,
+    path: &SystemPath,
+    decorator: &'a Decorator,
+) -> Result<HydraMain, &'static str> {
+    let Expr::Call(call) = &decorator.expression else {
+        // `@hydra.main` with no call is not valid Hydra, and gives no argument.
+        return Ok(HydraMain {
+            file: path.to_path_buf(),
+            config_path: None,
+            config_path_given: false,
+            config_name: None,
+            version_base: VersionBase::from_argument(None),
+        });
+    };
+    if has_unpacking(call) {
+        return Err(CONFIG_PATH);
     }
-
-    fn is_hydra_main(&self, callee: &Expr) -> bool {
-        match callee {
-            Expr::Name(name) => self.mains.contains(&name.id.as_str()),
-            Expr::Attribute(attribute) => {
-                attribute.attr.as_str() == MAIN
-                    && matches!(&*attribute.value, Expr::Name(name) if self.modules.contains(&name.id.as_str()))
-            }
-            _ => false,
-        }
-    }
-}
-
-fn bound_name(alias: &ast::Alias) -> &str {
-    alias
-        .asname
-        .as_ref()
-        .map_or(alias.name.as_str(), ast::Identifier::as_str)
+    let text = |name: &'static str, position: usize| match argument(call, name, position) {
+        None => Ok(None),
+        Some(value) => names
+            .literal(value)
+            .map(|literal| literal.text().map(str::to_string))
+            .ok_or(name),
+    };
+    Ok(HydraMain {
+        file: path.to_path_buf(),
+        config_path: text(CONFIG_PATH, 0)?,
+        config_path_given: argument(call, CONFIG_PATH, 0).is_some(),
+        config_name: text(CONFIG_NAME, 1)?,
+        version_base: names.version_base(call, 2),
+    })
 }
 
 #[cfg(test)]
@@ -383,6 +303,31 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_module_constant_that_is_bound_once() {
+        let main = "@hydra.main(config_path=CONF, config_name='a')\ndef main(cfg): ...\n";
+        assert_eq!(
+            arguments(&format!("import hydra\n\nCONF: str = 'conf'\n\n{main}")),
+            (text("conf"), text("a"))
+        );
+        for other in [
+            "CONF = 'other'",
+            "def f(CONF): ...",
+            "def f():\n    CONF = 'x'",
+            "if DEBUG:\n    CONF = 'debug'",
+            "from settings import CONF",
+        ] {
+            let source = format!("import hydra\n\nCONF = 'conf'\n{other}\n\n{main}");
+            assert!(
+                matches!(
+                    read(&source, "app.cli:main"),
+                    Err(HydraMainError::NotLiteral { .. })
+                ),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
     fn the_config_path_starts_at_the_python_file() {
         let main = read(
             "import hydra\n\n@hydra.main(config_path='../conf', config_name='config')\ndef main(cfg): ...\n",
@@ -435,7 +380,7 @@ mod tests {
 
     #[test]
     fn reports_each_failure() {
-        let source = "import hydra\n\nNAME = 'config'\n\n@hydra.main(config_path='conf', config_name=NAME)\ndef main(cfg): ...\n\ndef plain(cfg): ...\n\n@hydra.main(**OPTIONS)\ndef splat(cfg): ...\n";
+        let source = "import hydra\n\n@hydra.main(config_path='conf', config_name=name())\ndef main(cfg): ...\n\ndef plain(cfg): ...\n\n@hydra.main(**OPTIONS)\ndef splat(cfg): ...\n";
         let error = |main: &str| read(source, main).unwrap_err().to_string();
 
         assert_eq!(error("app.cli"), "`app.cli` is not `module:function`");

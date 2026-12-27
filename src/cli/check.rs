@@ -54,7 +54,7 @@ enum ContextSource<'a> {
         launch: &'a Launch,
         base: &'a SystemPath,
     },
-    /// The `run` directives of the file, else the project file.
+    /// The `run` directives of the file, the project file and the Python calls.
     Declared {
         project: Option<&'a ProjectFile>,
         wildcards: WildcardOptions,
@@ -382,10 +382,9 @@ fn launch_diagnostics(
         };
         for (context, origin) in contexts.contexts.iter().zip(&contexts.origins) {
             let declaration = (file.doc, origin.directive.unwrap_or_default());
-            if let Some(index) = checks
-                .iter()
-                .position(|check: &LaunchCheck| check.context == *context)
-            {
+            if let Some(index) = checks.iter().position(|check: &LaunchCheck| {
+                check.context == *context && check.python_call == origin.python_call
+            }) {
                 declared[index].push(declaration);
                 continue;
             }
@@ -407,6 +406,7 @@ fn launch_diagnostics(
         for config in &check.composition.configs {
             let launches = by_path.entry(config.path.as_str().to_string()).or_default();
             launches.loaded = true;
+            launches.rejected |= !check.composition.errors.is_empty();
             launches
                 .composed
                 .extend(check.composed_targets(&config.path));
@@ -457,7 +457,10 @@ fn check_file(
         is_hydra,
     } = file;
     let doc = *doc;
-    let reached = contexts.as_ref().is_some_and(FileContexts::is_runnable) || launches.loaded;
+    let reached = launches.loaded
+        || contexts
+            .as_ref()
+            .is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call);
     if !is_hydra && !reached {
         if !target.explicit {
             debug!("Skipping non-Hydra file: {}", target.display);

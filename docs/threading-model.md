@@ -79,14 +79,15 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `goto_definition` | `cursor_lookup` → snapshot → **latency pool** |
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
-| `diagnostic` (pull) | snapshot → **worker pool** |
+| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **worker pool** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches` in `src/context/inferred.rs`). A cancelled search retries, and keeps the files that it has read |
+| `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the Python search. If the search still runs, salsa blocks the job until it ends |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
 | `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document` and `refresh_dependents` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`cursor_job` (which `cursor_lookup` wraps) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents` and `start_python_search` are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 

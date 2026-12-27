@@ -258,8 +258,8 @@ mod tests {
             primary.origins,
             vec![
                 ContextOrigin {
-                    directive: None,
-                    pattern: Some(pattern)
+                    pattern: Some(pattern),
+                    ..ContextOrigin::default()
                 };
                 2
             ]

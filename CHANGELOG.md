@@ -5,17 +5,20 @@
 - A config can now be checked in the context it runs in.
 - Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main` and Hydra overrides.
 - `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
+- `hydrust check` and the editor also take contexts from the `@hydra.main`, `initialize*` and `compose` calls in the Python files of the workspace. A declared context wins over `@hydra.main`, but not over a `compose` call. A `# hydrust: ignore[...]` comment on the call turns off rules for its context. The server starts the search of the Python files when it starts, before a config is opened.
+- The arguments of `@hydra.main` can now be module-level string constants, also for `--main` and the `main` key.
 - Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has.
 - A wildcard option in the `overrides` of the project file, such as `+experiment=*`, gives each config file of the group its own runtime context. `hydrust check` also checks the primary config, and any other file that the block launches, once for each match. The editor, and `hydrust check --no-expand`, check those files once, without the wildcard override.
 - Added the `invalid-runtime-context` diagnostic, an error for a runtime context that Hydra rejects, also when a config it loads is not valid YAML.
 - In a runtime context, the `_target_` and argument rules check the composed config, and report each problem in the file that causes it.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
-- Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument in a fragment is reported only in a runtime context that loads it.
+- Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument or a `???` value in a fragment is reported only in a runtime context that loads it.
 - Added the `conflicting-fragment` diagnostic, a warning on a `fragment` directive in a file that a `config-name` of the project file names without a wildcard.
+- Added the `missing-default` diagnostic, a warning for an option that the defaults list leaves as `???` in a config that `@hydra.main` runs, when no runtime context is declared.
 - Added the `unsupported-override` diagnostic, an information for an override with a sweep function such as `range()`, `choice()` or `glob()`. `hydrust` does not compose that runtime context.
 - The server now watches the `.yaml` and `.yml` files of the workspace, and updates the diagnostics of open documents when a config changes on disk.
 - Hover, signature help, go to definition and completion now run fully off the protocol thread.
-- Added the `missing-value` diagnostic.
+- Added the `missing-value` diagnostic, a warning for a value of an instantiated object that is still `???`.
 - A YAML file with a top-level `defaults` list now counts as a Hydra file, as one with a `_target_` key does.
 - Fix: a file that holds only comments, such as a lone `# @hydra` line, no longer makes the YAML parser panic.
 - Each rule's severity is now configurable: the `rules` setting maps a rule code to `error`, `warning`, `information`, `hint` or `off`, and takes precedence over `disabledRules` for the codes it names.

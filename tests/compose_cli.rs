@@ -616,6 +616,40 @@ fn test_a_marked_fragment_checked_alone_has_no_missing_argument() {
 }
 
 #[test]
+fn test_a_missing_value_in_a_fragment_is_reported_only_in_a_launch_that_loads_it() {
+    let dir = model_workspace();
+    let path = "conf/db/mysql.yaml";
+    let model =
+        "# @package _global_\nmodel:\n  _target_: my_app.models.Model\n  size: 1\n  name: ???\n";
+    let primary = "defaults:\n  - db: mysql\n  - _self_\n";
+    let missing = |line: u32| {
+        format!(
+            "{path}:{line}:9: warning: [missing-value] 'name' is MISSING ('???'); an override must supply it before 'instantiate'"
+        )
+    };
+    write(dir.path(), "conf/config.yaml", primary);
+    write(dir.path(), path, model);
+    assert_eq!(check_in(dir.path(), &[path]).lines(), [missing(5)]);
+
+    write(dir.path(), path, &format!("# hydrust: fragment\n{model}"));
+    assert_eq!(check_in(dir.path(), &[path]).lines(), Vec::<&str>::new());
+
+    // The project file makes the file a fragment, with no mark.
+    write(dir.path(), path, model);
+    write(
+        dir.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\n",
+    );
+    assert_eq!(check_in(dir.path(), &[path]).lines(), Vec::<&str>::new());
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), [missing(5)]);
+
+    let supplied = format!("{primary}model:\n  name: main\n");
+    write(dir.path(), "conf/config.yaml", &supplied);
+    assert_eq!(check_in(dir.path(), &["conf"]).lines(), Vec::<&str>::new());
+}
+
+#[test]
 fn test_a_file_that_no_block_makes_runnable_is_a_fragment() {
     let dir = model_workspace();
     write(
