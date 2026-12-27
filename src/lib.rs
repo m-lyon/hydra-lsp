@@ -8,8 +8,8 @@ mod database;
 mod ide;
 mod launch;
 mod python;
-mod python_location;
 mod rules;
+mod structured_config;
 mod yaml;
 
 pub use crate::compose::{
@@ -29,6 +29,7 @@ pub use crate::context::{
 pub use crate::launch::{HydraMain, HydraMainError, PythonCall};
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
 pub use database::HydraDatabase;
+pub use ide::call_check::DocumentCallChecks;
 pub use ide::diagnostics::{
     DocumentContexts, DocumentLaunches, LaunchCheck, LaunchDiagnostic, Place, UnresolvedDefault,
     check_launch, label_disagreements, sort_and_deduplicate, validate_document,
@@ -36,7 +37,6 @@ pub use ide::diagnostics::{
 };
 pub use ide::launches::document_file_contexts;
 pub use ide::semantic_tokens::SemanticTokenType;
-pub use python::call_check::DocumentCallChecks;
 pub use python::definition::{DefinitionResult, TargetString, resolved_definition};
 pub use python::environment::PythonConfig;
 pub use python::format::format_params_brief;

@@ -15,11 +15,11 @@ use ruff_text_size::{TextRange, TextSize};
 use tower_lsp::lsp_types::{Position, Range};
 use ty_module_resolver::ResolverEnvironment;
 
-use super::environment::{PythonConfig, resolver_environment};
-use super::mro::resolve_base_class;
-use super::reachable::FileDefinitions;
 use crate::config::{Assignment, ComposedNode, Source, TypeHint};
-use crate::python_location::ClassRef;
+use crate::python::environment::{PythonConfig, resolver_environment};
+use crate::python::location::ClassRef;
+use crate::python::mro::resolve_base_class;
+use crate::python::reachable::FileDefinitions;
 
 /// A value or an annotation that goes through more names or calls than this is not read.
 const MAX_DEPTH: usize = 20;

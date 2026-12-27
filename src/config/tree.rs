@@ -9,7 +9,7 @@ use tower_lsp::lsp_types::Range;
 
 use super::interpolation::Interpolation;
 use super::schema::TypeHint;
-use crate::python_location::ClassRef;
+use crate::python::location::ClassRef;
 use crate::yaml::{ConfigEntry, ConfigNode, ConfigScalar, NodeKind, Scalar, TARGET_KEY};
 
 /// One config that a composition loaded: an index into the `configs` of its `Composition`.

@@ -12,7 +12,7 @@ use crate::config::{
     ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, EnumClass, StructuredClass, schema,
 };
 use crate::python::environment::PythonConfig;
-use crate::python_location::{ClassRef, PythonLocation};
+use crate::python::location::{ClassRef, PythonLocation};
 use crate::yaml::MISSING;
 
 /// Base classes that add no field.

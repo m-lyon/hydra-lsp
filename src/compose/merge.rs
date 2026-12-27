@@ -12,8 +12,8 @@ use crate::config::{
     equal_in_python, is_hydra_key, parse_value, select, select_mut, split_top_level, string,
 };
 use crate::python::environment::PythonConfig;
-use crate::python::structured_config::{is_subclass, structured_class};
-use crate::python_location::ClassRef;
+use crate::python::location::ClassRef;
+use crate::structured_config::{is_subclass, structured_class};
 use crate::yaml::{ConfigScalar, MISSING};
 
 /// Reads the dataclasses that a merge needs.

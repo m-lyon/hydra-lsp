@@ -6,8 +6,8 @@ use tower_lsp::lsp_types::Diagnostic;
 
 use super::argument_types::argument_type_diagnostics;
 use super::parameters::validate_parameters;
+use crate::ide::call_check::DocumentCallChecks;
 use crate::ide::overloads::matching_overloads;
-use crate::python::call_check::DocumentCallChecks;
 use crate::python::model::DefinitionInfo;
 use crate::rules::DiagnosticRule;
 use crate::yaml::HydraObject;

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
 use super::diagnostic::diagnostic_in;
-use crate::python::call_check::{ConfigContainer, TargetCallCheck};
+use crate::ide::call_check::{ConfigContainer, TargetCallCheck};
 use crate::rules::DiagnosticRule;
 use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, ConvertMode, HydraObject};
 
@@ -113,8 +113,8 @@ mod tests {
         argument: usize,
         parameter: Option<&str>,
         config_container: Option<ConfigContainer>,
-    ) -> crate::python::call_check::ArgumentTypeMismatch {
-        crate::python::call_check::ArgumentTypeMismatch {
+    ) -> crate::ide::call_check::ArgumentTypeMismatch {
+        crate::ide::call_check::ArgumentTypeMismatch {
             argument,
             parameter: parameter.map(str::to_string),
             expected: "list[int]".to_string(),
