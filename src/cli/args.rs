@@ -62,6 +62,12 @@ pub(crate) struct CheckCommand {
     #[arg(required = true, value_name = "PATH")]
     pub(crate) paths: Vec<PathBuf>,
 
+    /// Do not check a file, such as the primary config, once for each config that a
+    /// wildcard override of the project file matches, such as `+experiment=*`. Check it
+    /// once, without that override.
+    #[arg(long)]
+    pub(crate) no_expand: bool,
+
     #[command(flatten)]
     pub(crate) options: CheckOptions,
 }

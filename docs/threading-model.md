@@ -204,6 +204,8 @@ So the diagnostics job makes the decision. `document_diagnostics` in `src/ide/di
 
 When the project file or a config file changes on disk, the runtime thread only calls `File::sync_path` for it. Nothing is parsed there; the next job reads the file again.
 
+The same job composes each context of the document (`compose` in `src/compose/composition.rs`). The composition is a salsa query, keyed by the context and the set of open documents that the job was given. It reads only the configs that the launch loads, so an edit to another file leaves the cached result in place. Nothing of it runs on the runtime thread.
+
 The cursor requests still gate on `is_hydra_file` on the runtime thread. A file that only a project-file context makes a Hydra file gets diagnostics, and no hover or completion.
 
 ### Diagnostics jobs read open documents without a lock

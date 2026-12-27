@@ -18,7 +18,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Positional-only parameters passed by name instead of through `_args_`
   - Basic `_target_` format validation
   - OmegaConf missing values (`???`)
-  - Missing defaults-list entries, when the [runtime context](#runtime-context) is provided
+- Selecting a missing or invalid [Defaults List](https://hydra.cc/docs/tutorials/structured_config/defaults/) entry or override, when [runtime context](#runtime-context) is provided
 - ✅ **Semantic Tokens**: Rich syntax highlighting for Hydra configurations:
   - Module path components (namespace tokens)
   - Class, function and method names
@@ -90,6 +90,7 @@ Directories are searched recursively for `.yaml` and `.yml` files. The walk hono
 | `--info <RULE>` | Report a rule as information; may be repeated or comma-separated |
 | `--hint <RULE>` | Report a rule as a hint; may be repeated or comma-separated |
 | `--ignore <RULE>` | Turn a rule off; may be repeated or comma-separated. `--disable-rule` is an alias |
+| `--no-expand` | Check a file such as the primary config once, without the wildcard overrides of the project file, instead of once for each config that they match. |
 | `--default-convert <MODE>` | `_convert_` for nodes that set none: none (default), partial, all, object |
 | `--default-recursive <BOOL>` | `_recursive_` for nodes that set none (default: true) |
 
@@ -162,7 +163,7 @@ overrides = [[], ["predictor=baseline"]]
 | `config-path` | Overrides the `config_path` of `main` (`-cp`): the directory or `pkg://` package of the primary config. A relative directory is resolved from the directory of the project file. |
 | `config-name` | Overrides the `config_name` of `main` (`-cn`): the primary config. Can be one name or a list. A name can be a glob and can contain `..`. |
 | `config-dir` | Adds an additional config directory to the config search path (`-cd`). A relative directory is resolved from the directory of the project file. It can be a glob; `**` matches any number of directories. |
-| `overrides` | The overrides of the launch. A comma separated list, such as `db=mysql,postgres`, provides one runtime context per element. |
+| `overrides` | The overrides of the launch. A comma separated list, such as `db=mysql,postgres`, provides one runtime context per element. A wildcard option, such as `+experiment=*`, gives each config file of the group its own runtime context. |
 | `exclude` | Files and directories the block does not apply to. One glob or a list, resolved from the directory of the project file; `**` matches any number of directories. A glob that matches a directory excludes every file under it. |
 
 Each block defines its own runtime contexts. A file that several blocks match is checked in the contexts of all of them.

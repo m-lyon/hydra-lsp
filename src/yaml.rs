@@ -19,8 +19,8 @@ mod tree;
 pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletionContext, completion_context_from_text};
 pub use defaults::{
-    ConfigDefault, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault,
-    RangedText, normalize_config_path,
+    ConfigDefault, DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList,
+    GroupDefault, RangedText, normalize_config_path,
 };
 pub use detect::{is_hydra_text, is_yaml_path};
 pub use keywords::{

@@ -12,7 +12,7 @@ use crate::python::modules::module_file_for_config;
 use crate::yaml::ConfigNode;
 
 /// One root of a config search path, as it is declared.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SearchPathRoot {
     /// A directory, from `file://` or a plain path. It can be relative.
     Directory(SystemPathBuf),
@@ -94,7 +94,7 @@ pub fn hydra_searchpath(tree: &ConfigNode) -> Vec<SearchPathRoot> {
 }
 
 /// A config search path as it is declared: an ordered list of roots.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ConfigSearchPath {
     roots: Vec<SearchPathRoot>,
 }

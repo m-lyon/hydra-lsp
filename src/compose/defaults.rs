@@ -100,11 +100,11 @@ pub fn resolve_default(
         .collect()
 }
 
-fn is_dynamic(text: &str) -> bool {
+pub(super) fn is_dynamic(text: &str) -> bool {
     text == MISSING || text.contains("${")
 }
 
-fn in_hydra_group(group_path: &str) -> bool {
+pub(super) fn in_hydra_group(group_path: &str) -> bool {
     group_path.split('/').next() == Some(HYDRA_GROUP)
 }
 

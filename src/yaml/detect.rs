@@ -23,7 +23,7 @@ pub fn is_hydra_text(content: &str) -> bool {
     let mut lines = content.lines();
     while let Some(line) = lines.next() {
         if has_marker_comment(line)
-            || line.contains(TARGET_KEY)
+            || has_target_key(line)
             || starts_defaults_list(line, lines.clone())
         {
             return true;
@@ -56,6 +56,17 @@ fn defaults_key_value(line: &str) -> Option<&str> {
     })?;
     let value = after_key.trim_start().strip_prefix(':')?;
     (value.is_empty() || value.starts_with(char::is_whitespace)).then_some(value)
+}
+
+/// Whether `line` has `_target_` as a key, in block or flow style, before any comment.
+fn has_target_key(line: &str) -> bool {
+    line.match_indices(TARGET_KEY).any(|(start, _)| {
+        let before = line[..start].trim_end_matches(['"', '\'']).trim_end();
+        let after = line[start + TARGET_KEY.len()..].trim_start_matches(['"', '\'']);
+        !before.contains('#')
+            && (before.is_empty() || before.ends_with(['-', '{', ',']))
+            && after.trim_start().starts_with(':')
+    })
 }
 
 fn has_marker_comment(line: &str) -> bool {
@@ -124,6 +135,22 @@ mod tests {
     fn test_is_hydra_file_with_whitespace_in_target() {
         let content = "model:\n  _target_  : my.Model\n  param: 123";
         assert!(is_hydra_text(content));
+    }
+
+    #[test]
+    fn test_target_that_is_not_a_key() {
+        for content in [
+            "key_target_: x\n",
+            "my_target_: x\n",
+            "  # _target_: x\n",
+            "name: a  # _target_: x\n",
+            "deploy_target_env: prod\n",
+            "note: _target_ is a key\n",
+        ] {
+            assert!(!is_hydra_text(content), "{content:?}");
+        }
+        assert!(is_hydra_text("- _target_: my.Model\n"));
+        assert!(is_hydra_text("model: {lr: 1, _target_: my.Model}\n"));
     }
 
     #[test]

@@ -68,6 +68,8 @@ diagnostic_rules! {
     MissingValue => "missing-value", INFORMATION,
     KwargsArgument => "kwargs-argument", HINT,
     UnresolvedDefault => "unresolved-default", WARNING,
+    InvalidRuntimeContext => "invalid-runtime-context", ERROR,
+    UnsupportedOverride => "unsupported-override", INFORMATION,
 }
 
 impl fmt::Display for DiagnosticRule {

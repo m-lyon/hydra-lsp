@@ -15,7 +15,7 @@ use tracing::{Level, debug, error, info};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
-use hydrust::long_flag;
+use hydrust::{WildcardOptions, long_flag};
 
 use crate::args::{CheckSubcommand, Cli, Command, Verbosity, launch, rule_levels};
 use crate::check::{Input, run};
@@ -103,7 +103,14 @@ fn main() {
             match &check.call {
                 None => (
                     &check.options,
-                    Ok(Input::Paths(check.paths.clone())),
+                    Ok(Input::Paths {
+                        paths: check.paths.clone(),
+                        wildcards: if check.no_expand {
+                            WildcardOptions::Skip
+                        } else {
+                            WildcardOptions::Expand
+                        },
+                    }),
                     check_matches,
                 ),
                 Some(CheckSubcommand::Call(call)) => (
