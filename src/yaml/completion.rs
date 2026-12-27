@@ -234,8 +234,8 @@ struct OpenTokens {
     quote: Option<char>,
     /// Where the entry or the item starts on the line, or `None` if it starts on a line above.
     start: Option<usize>,
-    /// The indentation of the line that has the outermost open token.
-    indent: usize,
+    /// The smallest indentation that a line in the outermost open token can have.
+    min_indent: usize,
 }
 
 impl OpenTokens {
@@ -276,15 +276,16 @@ impl OpenTokens {
     }
 
     fn start_line(&mut self, line: &str, is_blank: bool) {
-        // Text that is not indented more than the line with the open token is not a part of that
-        // token, so the token has no end yet.
+        // Text with less indentation is not a part of the open token, so the token has no end yet.
         let closes = line.trim_start().starts_with(['}', ']']);
         let is_comment = self.quote.is_none() && line.trim_start().starts_with('#');
-        if !is_blank && !is_comment && !closes && indent_of(line) <= self.indent {
+        if !is_blank && !is_comment && !closes && indent_of(line) < self.min_indent {
             *self = Self::default();
         }
         if !self.is_open() {
-            self.indent = indent_of(line);
+            // The content can align with a bracket that is the first text on its line.
+            let starts_with_bracket = line.trim_start().starts_with(['{', '[']);
+            self.min_indent = indent_of(line) + usize::from(!starts_with_bracket);
             self.start = Some(0);
         }
         self.start = self.start.map(|_| 0);
@@ -669,6 +670,7 @@ mod tests {
             ("m: {\n  a: re|lu,\n}", "a = `re` `relu`"),
             ("m: {\n\n  # {\n  a: 1, # {\n  b: re|lu}", "b = `re` `relu`"),
             ("m: {\n  a: 1,\n# x\n  b: re|lu}", "b = `re` `relu`"),
+            ("m:\n  {\n  a: 1,\n  b: re|lu}", "b = `re` `relu`"),
             ("m: {a: {b: 1,\n  c: 2}, d: re|}", "d = `re` `re`"),
             ("m: {a: 1, b: {\n  c: 2,\n}, d|}", "key `d` `d`"),
             ("m: {a: 'it''s {', b: \"\\\\\",\n  c: |}", "c = `` ``"),
