@@ -7,18 +7,22 @@
 
 use std::collections::HashSet;
 
+use tower_lsp::lsp_types::{Position, Range};
+
 use super::keywords::ConvertMode;
-use super::model::{HydraParameter, InstantiateDirectives};
+use super::model::{HydraParameter, InstantiateDirectives, RunDirective};
 use super::position::{EntrySpan, utf16_len};
 use crate::rules::DiagnosticRule;
 
 const IGNORE: &str = "ignore";
+const RUN: &str = "run";
 
 /// The directives in the header comments.
 #[derive(Debug, Default)]
 pub(super) struct HeaderDirectives {
     pub(super) suppressions: HashSet<DiagnosticRule>,
     pub(super) instantiate: InstantiateDirectives,
+    pub(super) runs: Vec<RunDirective>,
 }
 
 pub(super) fn header_directives(content: &str) -> HeaderDirectives {
@@ -38,6 +42,16 @@ pub(super) fn header_directives(content: &str) -> HeaderDirectives {
                     header.instantiate.recursive =
                         Some(directive.parameter(line_number, parse_bool, true));
                 }
+                RUN => header.runs.push(RunDirective {
+                    text: directive.value.to_string(),
+                    range: Range::new(
+                        Position::new(line_number, directive.name_start),
+                        Position::new(
+                            line_number,
+                            directive.value_start + utf16_len(directive.value) + 1,
+                        ),
+                    ),
+                }),
                 _ => {}
             }
         }
@@ -46,7 +60,7 @@ pub(super) fn header_directives(content: &str) -> HeaderDirectives {
 }
 
 /// The rules an `ignore` directive in the comment on `line` suppresses.
-pub(super) fn inline_suppressions(line: &str) -> HashSet<DiagnosticRule> {
+pub(crate) fn inline_suppressions(line: &str) -> HashSet<DiagnosticRule> {
     directives(line)
         .into_iter()
         .filter(|directive| directive.name == IGNORE)
@@ -251,6 +265,33 @@ mod tests {
         let recursive = header.instantiate.recursive.unwrap();
         assert_eq!((recursive.value, recursive.invalid), (false, false));
         assert_eq!((recursive.key_start, recursive.value_start), (25, 35));
+    }
+
+    #[test]
+    fn test_run_directives_keep_their_text_and_range() {
+        let header = header_directives(
+            "# hydrust: run[-cp ../conf -cn config]\n\
+             # hydrust: ignore[missing-argument], run[db=mysql,postgres dims=[1,2]]\n\
+             # hydrust: run[]\n\
+             a: 1\n",
+        );
+        let texts: Vec<&str> = header.runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["-cp ../conf -cn config", "db=mysql,postgres dims=[1,2]", ""]
+        );
+        assert_eq!(
+            header.runs[0].range,
+            Range::new(Position::new(0, 11), Position::new(0, 38))
+        );
+        assert_eq!(
+            header.runs[2].range,
+            Range::new(Position::new(2, 11), Position::new(2, 16))
+        );
+        assert_eq!(
+            header.suppressions,
+            HashSet::from([DiagnosticRule::MissingArgument])
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::python::definition::{TargetString, target_shape};
 
 use crate::python::environment::PythonConfig;
 use crate::python::model::{TargetShape, TargetSymbolKind};
-use crate::yaml::document::{DocumentInput, parsed_yaml};
+use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, HydraObject, HydraParameter, ParsedContent, TARGET_KEY,
     YamlValue, target_segments, utf16_len,
@@ -120,11 +120,11 @@ impl HydraSemanticToken {
 #[salsa::tracked(lru = 256)]
 pub fn semantic_tokens(
     db: &dyn ty_python_semantic::Db,
-    input: DocumentInput,
+    doc: Document,
     config: PythonConfig,
 ) -> Vec<HydraSemanticToken> {
     debug!("semantic_tokens: executing (cache miss)");
-    let parsed = parsed_yaml(db, input);
+    let parsed = parsed_yaml(db, doc);
     let Ok(content) = parsed.result() else {
         return Vec::new();
     };
@@ -224,7 +224,7 @@ fn tokenize_parameters(hydra_object: &HydraObject, tokens: &mut Vec<HydraSemanti
                     YamlValue::Integer(_) | YamlValue::Float(_) => SemanticTokenType::Number,
                     YamlValue::String(_) => SemanticTokenType::String,
                     YamlValue::Bool(_) | YamlValue::Null => SemanticTokenType::Property,
-                    YamlValue::Mapping(_) | YamlValue::Sequence(_) => continue,
+                    YamlValue::Mapping | YamlValue::Sequence(_) => continue,
                 };
                 tokens.push(HydraSemanticToken {
                     line: elem.line,
@@ -233,7 +233,7 @@ fn tokenize_parameters(hydra_object: &HydraObject, tokens: &mut Vec<HydraSemanti
                     token_type,
                 });
             }
-        } else if !matches!(param.value, YamlValue::Mapping(_)) {
+        } else if !matches!(param.value, YamlValue::Mapping) {
             let range = param.value_range;
             let length = range.end.character.saturating_sub(range.start.character);
             if range.start.line != range.end.line || length == 0 {
@@ -687,9 +687,9 @@ model:
     #[test]
     fn test_semantic_tokens_hydra_file() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
         let config = empty_config(&db);
-        let tokens = semantic_tokens(&db, input, config);
+        let tokens = semantic_tokens(&db, doc, config);
         // "my.Module" → at least a namespace token + a class token + a property token
         assert!(!tokens.is_empty(), "should produce tokens for a hydra file");
     }
@@ -697,9 +697,9 @@ model:
     #[test]
     fn test_semantic_tokens_non_hydra_file() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, non_hydra_yaml().to_string(), 1);
+        let doc = Document::new(&db, non_hydra_yaml().to_string(), 1, None);
         let config = empty_config(&db);
-        let tokens = semantic_tokens(&db, input, config);
+        let tokens = semantic_tokens(&db, doc, config);
         // Non-hydra YAML has no targets → no tokens
         assert!(
             tokens.is_empty(),
@@ -710,10 +710,10 @@ model:
     #[test]
     fn test_semantic_tokens_cache_returns_same_slice() {
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
         let config = empty_config(&db);
-        let t1 = semantic_tokens(&db, input, config) as *const _;
-        let t2 = semantic_tokens(&db, input, config) as *const _;
+        let t1 = semantic_tokens(&db, doc, config) as *const _;
+        let t2 = semantic_tokens(&db, doc, config) as *const _;
         // Both calls return a reference to the same cached allocation.
         assert!(std::ptr::eq(t1, t2), "should be the same cached Vec");
     }
@@ -721,18 +721,18 @@ model:
     #[test]
     fn test_semantic_tokens_invalidates_on_change() {
         let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, hydra_yaml().to_string(), 1);
+        let doc = Document::new(&db, hydra_yaml().to_string(), 1, None);
         let config = empty_config(&db);
-        let count_before = semantic_tokens(&db, input, config).len();
+        let count_before = semantic_tokens(&db, doc, config).len();
 
         // Change content to add a second target — token count should increase.
-        input.set_text(&mut db).to(
+        doc.set_text(&mut db).to(
             "# @hydra\nmodel:\n  _target_: my.Module\n  param: 42\nother:\n  _target_: other.Class\n"
                 .to_string(),
         );
-        input.set_version(&mut db).to(2);
+        doc.set_version(&mut db).to(2);
 
-        let count_after = semantic_tokens(&db, input, config).len();
+        let count_after = semantic_tokens(&db, doc, config).len();
         assert!(
             count_after > count_before,
             "token count should increase after adding a second target"
@@ -786,8 +786,8 @@ class Twice:
         target: &str,
     ) -> Vec<(String, SemanticTokenType)> {
         let line = format!("  _target_: {target}");
-        let input = DocumentInput::new(db, format!("# @hydra\nobj:\n{line}\n"), 1);
-        semantic_tokens(db, input, config)
+        let doc = Document::new(db, format!("# @hydra\nobj:\n{line}\n"), 1, None);
+        semantic_tokens(db, doc, config)
             .iter()
             .filter(|t| t.line == 2 && t.token_type != SemanticTokenType::Property)
             .map(|t| {
@@ -894,13 +894,14 @@ class Twice:
         let (mut db, log) = TestDb::with_execution_log();
         let config = models_workspace(&mut db, MODELS_PY);
         let models = filesystem_root().join("workspace/pkg/models.py");
-        let input = DocumentInput::new(
+        let doc = Document::new(
             &db,
             "# @hydra\nobj:\n  _target_: pkg.models.partial\n".to_string(),
             1,
+            None,
         );
         let ran_tokens = |db: &TestDb| {
-            semantic_tokens(db, input, config);
+            semantic_tokens(db, doc, config);
             db.take_executed(&log)
                 .iter()
                 .any(|name| name == "semantic_tokens")
@@ -923,7 +924,7 @@ class Twice:
             ran_tokens(&db),
             "an edit that turns the class into a function must re-run semantic_tokens"
         );
-        let tokens = semantic_tokens(&db, input, config);
+        let tokens = semantic_tokens(&db, doc, config);
         assert_eq!(
             tokens.last().map(|t| t.token_type),
             Some(SemanticTokenType::Function)

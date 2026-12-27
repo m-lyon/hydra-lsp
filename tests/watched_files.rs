@@ -128,14 +128,13 @@ async fn test_server_registers_watched_file_globs() {
         globs.contains(&"**/*.{py,pyi,pth}".to_string()),
         "Python globs must be registered, got {globs:?}"
     );
-    // YAML is intentionally NOT watched: config files are handled by
-    // text-document sync (open editor buffers), and the watched-files handler
-    // discards YAML events. See `WATCHED_PY_GLOB`.
     assert!(
-        !globs
-            .iter()
-            .any(|g| g.contains("yaml") || g.contains("yml")),
-        "YAML globs must not be registered (handled by document sync), got {globs:?}"
+        globs.contains(&"**/*.{yaml,yml}".to_string()),
+        "YAML globs must be registered, got {globs:?}"
+    );
+    assert!(
+        globs.contains(&"**/{hydrust.toml,pyproject.toml}".to_string()),
+        "the project file must be registered, got {globs:?}"
     );
 }
 

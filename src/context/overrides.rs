@@ -1,0 +1,289 @@
+//! Hydra command-line overrides, parsed into typed form.
+
+use std::fmt;
+
+/// What the prefix of an override asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverrideKind {
+    /// `key=value`: change a value, or select another option of a group.
+    Change,
+    /// `+key=value`: add a value, or add a group to the defaults list.
+    Add,
+    /// `++key=value`: add or change.
+    ForceAdd,
+    /// `~key` or `~key=value`: delete.
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Override {
+    pub kind: OverrideKind,
+    /// The config group or the dotted key, as written.
+    pub key: String,
+    /// The package of `group@package=option`.
+    pub package: Option<String>,
+    /// The text after `=`. `None` for `~key`.
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverrideError {
+    pub text: String,
+    pub reason: &'static str,
+}
+
+impl fmt::Display for OverrideError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid override `{}`: {}", self.text, self.reason)
+    }
+}
+
+impl Override {
+    pub fn parse(text: &str) -> Result<Self, OverrideError> {
+        let error = |reason| OverrideError {
+            text: text.to_string(),
+            reason,
+        };
+        let (kind, rest) = if let Some(rest) = text.strip_prefix("++") {
+            (OverrideKind::ForceAdd, rest)
+        } else if let Some(rest) = text.strip_prefix('+') {
+            (OverrideKind::Add, rest)
+        } else if let Some(rest) = text.strip_prefix('~') {
+            (OverrideKind::Delete, rest)
+        } else {
+            (OverrideKind::Change, text)
+        };
+        let (key, value) = match rest.split_once('=') {
+            Some((key, value)) => (key, Some(value.to_string())),
+            None => (rest, None),
+        };
+        if value.is_none() && kind != OverrideKind::Delete {
+            return Err(error("expected `key=value`"));
+        }
+        let (key, package) = match key.split_once('@') {
+            Some((key, package)) => (key, Some(package.to_string())),
+            None => (key, None),
+        };
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            return Err(error("expected a key before `=`"));
+        }
+        Ok(Self {
+            kind,
+            key: key.to_string(),
+            package,
+            value,
+        })
+    }
+
+    /// The choices of a comma list, such as `mysql,postgres`. One item when the value is
+    /// not a list. A comma inside brackets or quotes does not split the value.
+    pub fn choices(&self) -> Vec<&str> {
+        let Some(value) = &self.value else {
+            return Vec::new();
+        };
+        let mut choices = Vec::new();
+        let mut depth = 0usize;
+        let mut quote = None;
+        let mut start = 0;
+        for (index, char) in value.char_indices() {
+            match (quote, char) {
+                (Some(open), _) if char == open => quote = None,
+                (Some(_), _) => {}
+                (None, '\'' | '"') => quote = Some(char),
+                (None, '[' | '{' | '(') => depth += 1,
+                (None, ']' | '}' | ')') => depth = depth.saturating_sub(1),
+                (None, ',') if depth == 0 => {
+                    choices.push(&value[start..index]);
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        choices.push(&value[start..]);
+        choices
+    }
+
+    pub fn is_sweep(&self) -> bool {
+        self.choices().len() > 1
+    }
+
+    /// This override with `value` in place of its value.
+    pub fn with_value(&self, value: &str) -> Self {
+        Self {
+            value: Some(value.to_string()),
+            ..self.clone()
+        }
+    }
+
+    /// The config this override selects when its key is a config group: `group/option`,
+    /// from the root of the search path. `None` for a deletion, a comma list, and a value
+    /// that cannot be a config name.
+    pub fn config_path(&self) -> Option<String> {
+        if self.kind == OverrideKind::Delete || self.is_sweep() {
+            return None;
+        }
+        let value = self.value.as_deref()?;
+        let group = self.key.trim_matches('/');
+        let is_name = !value.is_empty()
+            && !value.contains(['[', '{', '(', '\'', '"', '$', ' '])
+            && value != "null";
+        (is_name && !group.is_empty()).then(|| format!("{group}/{value}"))
+    }
+}
+
+impl fmt::Display for Override {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.kind {
+            OverrideKind::Change => "",
+            OverrideKind::Add => "+",
+            OverrideKind::ForceAdd => "++",
+            OverrideKind::Delete => "~",
+        })?;
+        f.write_str(&self.key)?;
+        if let Some(package) = &self.package {
+            write!(f, "@{package}")?;
+        }
+        if let Some(value) = &self.value {
+            write!(f, "={value}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The launches of `overrides`: one list per combination of the choices of its comma
+/// lists.
+pub fn expand_sweeps(overrides: &[Override]) -> Vec<Vec<Override>> {
+    let mut launches: Vec<Vec<Override>> = vec![Vec::new()];
+    for item in overrides {
+        let choices = item.choices();
+        if choices.len() < 2 {
+            for launch in &mut launches {
+                launch.push(item.clone());
+            }
+            continue;
+        }
+        launches = launches
+            .into_iter()
+            .flat_map(|launch| {
+                choices.iter().map(move |choice| {
+                    let mut launch = launch.clone();
+                    launch.push(item.with_value(choice));
+                    launch
+                })
+            })
+            .collect();
+    }
+    launches
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(text: &str) -> (OverrideKind, String, Option<String>, Option<String>) {
+        let item = Override::parse(text).unwrap();
+        assert_eq!(item.to_string(), text, "round trip");
+        (item.kind, item.key, item.package, item.value)
+    }
+
+    #[test]
+    fn parses_each_override_form() {
+        use OverrideKind::*;
+        let text = |text: &str| Some(text.to_string());
+        assert_eq!(
+            parsed("db=mysql"),
+            (Change, "db".into(), None, text("mysql"))
+        );
+        assert_eq!(
+            parsed("+experiment=baseline"),
+            (Add, "experiment".into(), None, text("baseline"))
+        );
+        assert_eq!(parsed("~db"), (Delete, "db".into(), None, None));
+        assert_eq!(
+            parsed("~db=mysql"),
+            (Delete, "db".into(), None, text("mysql"))
+        );
+        assert_eq!(
+            parsed("db@backup.db=postgres"),
+            (Change, "db".into(), text("backup.db"), text("postgres"))
+        );
+        assert_eq!(
+            parsed("model.lr=0.1"),
+            (Change, "model.lr".into(), None, text("0.1"))
+        );
+        assert_eq!(
+            parsed("+model.depth=3"),
+            (Add, "model.depth".into(), None, text("3"))
+        );
+        assert_eq!(
+            parsed("++model.depth=3"),
+            (ForceAdd, "model.depth".into(), None, text("3"))
+        );
+        assert_eq!(parsed("name="), (Change, "name".into(), None, text("")));
+    }
+
+    #[test]
+    fn rejects_text_that_is_not_an_override() {
+        for text in ["db", "+db", "=mysql", "+=x", "a b=c"] {
+            assert!(Override::parse(text).is_err(), "{text}");
+        }
+        assert_eq!(
+            Override::parse("db").unwrap_err().to_string(),
+            "invalid override `db`: expected `key=value`"
+        );
+    }
+
+    #[test]
+    fn a_comma_list_is_several_choices() {
+        let sweep = Override::parse("db=mysql,postgres").unwrap();
+        assert_eq!(sweep.choices(), ["mysql", "postgres"]);
+        assert!(sweep.is_sweep());
+        assert_eq!(sweep.config_path(), None);
+
+        for single in ["dims=[1,2]", "name='a,b'", "opt={a:1,b:2}", "db=mysql"] {
+            assert!(!Override::parse(single).unwrap().is_sweep(), "{single}");
+        }
+    }
+
+    #[test]
+    fn expands_comma_lists_into_launches() {
+        let overrides: Vec<Override> = ["db=mysql,postgres", "lr=0.1", "+exp=a,b"]
+            .iter()
+            .map(|text| Override::parse(text).unwrap())
+            .collect();
+
+        let launches: Vec<String> = expand_sweeps(&overrides)
+            .iter()
+            .map(|launch| {
+                let items: Vec<String> = launch.iter().map(Override::to_string).collect();
+                items.join(" ")
+            })
+            .collect();
+
+        assert_eq!(
+            launches,
+            [
+                "db=mysql lr=0.1 +exp=a",
+                "db=mysql lr=0.1 +exp=b",
+                "db=postgres lr=0.1 +exp=a",
+                "db=postgres lr=0.1 +exp=b",
+            ]
+        );
+        assert_eq!(expand_sweeps(&[]), [Vec::new()]);
+    }
+
+    #[test]
+    fn reads_an_override_as_a_config_path() {
+        let path = |text: &str| Override::parse(text).unwrap().config_path();
+        assert_eq!(path("db=mysql"), Some("db/mysql".to_string()));
+        assert_eq!(path("+experiment=*"), Some("experiment/*".to_string()));
+        assert_eq!(
+            path("/db/engine=innodb"),
+            Some("db/engine/innodb".to_string())
+        );
+        assert_eq!(path("db@backup=mysql"), Some("db/mysql".to_string()));
+        assert_eq!(path("~db"), None);
+        assert_eq!(path("dims=[1,2]"), None);
+        assert_eq!(path("db=null"), None);
+    }
+}

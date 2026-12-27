@@ -373,14 +373,18 @@ pub mod tests {
 
     #[test]
     fn test_hydra_database_memory_usage_after_queries() {
-        use crate::yaml::document::{DocumentInput, is_hydra_file, parsed_yaml};
+        use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
 
         let mut db = TestDb::new();
-        let input =
-            DocumentInput::new(&db, "# @hydra\nmodel:\n  _target_: my.Mod\n".to_string(), 1);
+        let doc = Document::new(
+            &db,
+            "# @hydra\nmodel:\n  _target_: my.Mod\n".to_string(),
+            1,
+            None,
+        );
         // Run some queries to populate the memo table
-        let _ = is_hydra_file(&db, input);
-        let _ = parsed_yaml(&db, input);
+        let _ = is_hydra_file(&db, doc);
+        let _ = parsed_yaml(&db, doc);
 
         // memory_usage should reflect the cached queries
         let db_ref: &mut dyn salsa::Database = &mut db;
@@ -393,22 +397,22 @@ pub mod tests {
     fn test_testdb_new() {
         let db = TestDb::new();
         // Verify basic salsa operations work
-        let input = crate::yaml::document::DocumentInput::new(&db, "test".to_string(), 0);
-        assert_eq!(input.text(&db), "test");
+        let doc = crate::yaml::document::Document::new(&db, "test".to_string(), 0, None);
+        assert_eq!(doc.text(&db), "test");
     }
 
     #[test]
     fn test_hydra_database_clone() {
-        use crate::yaml::document::{DocumentInput, is_hydra_file};
+        use crate::yaml::document::{Document, is_hydra_file};
 
         let db = crate::python::test_support::test_db();
-        let input = DocumentInput::new(&db, "# @hydra\n_target_: a.B\n".to_string(), 1);
-        let _ = is_hydra_file(&db, input);
+        let doc = Document::new(&db, "# @hydra\n_target_: a.B\n".to_string(), 1, None);
+        let _ = is_hydra_file(&db, doc);
 
         // Clone should work (used for snapshot-based concurrency)
         let db2 = db.clone();
         // Snapshot should see the same cached result
-        let result = is_hydra_file(&db2, input);
+        let result = is_hydra_file(&db2, doc);
         assert!(result);
     }
 }

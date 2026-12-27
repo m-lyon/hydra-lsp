@@ -478,7 +478,7 @@ pub(super) fn single_thread_pool() -> OnceLock<rayon::ThreadPool> {
 mod tests {
     use super::*;
     use crate::database::tests::TestDb;
-    use crate::yaml::document::{self, DocumentInput};
+    use crate::yaml::document::{self, Document};
     use salsa::{Database as _, Setter};
     use std::cell::Cell;
     use std::time::Duration;
@@ -541,7 +541,7 @@ mod tests {
         let pool = single_thread_pool();
 
         let mut db = TestDb::new();
-        let input = DocumentInput::new(&db, "v1".to_string(), 1);
+        let doc = Document::new(&db, "v1".to_string(), 1, None);
         // Snapshot shares storage with `db`; a `&mut db` write cancels queries
         // running on this handle.
         let snapshot = db.clone();
@@ -566,7 +566,7 @@ mod tests {
         // `set_text(&mut db)` blocks in salsa's cancel_others until the snapshot
         // handle is released, so it must run on its own thread.
         let writer = std::thread::spawn(move || {
-            input.set_text(&mut db).to("v2".to_string());
+            doc.set_text(&mut db).to("v2".to_string());
         });
         proceed_tx.send(()).expect("worker receiver dropped");
 
@@ -587,7 +587,7 @@ mod tests {
     async fn dropping_the_job_cancels_its_query() {
         let pool = single_thread_pool();
         let db = TestDb::new();
-        let input = DocumentInput::new(&db, "# @hydra\nmodel: {}\n".to_string(), 1);
+        let doc = Document::new(&db, "# @hydra\nmodel: {}\n".to_string(), 1, None);
         let snapshot = db.clone();
 
         let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
@@ -597,7 +597,7 @@ mod tests {
             started_tx.send(()).expect("main receiver dropped");
             let caught = salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
                 for _ in 0..100_000_000_u64 {
-                    let _ = document::parsed_yaml(db, input);
+                    let _ = document::parsed_yaml(db, doc);
                     std::thread::yield_now();
                 }
             }));
@@ -616,7 +616,7 @@ mod tests {
             "expected a local cancellation, got {caught:?}"
         );
         // The token belongs to the snapshot, so the original handle still runs.
-        let _ = document::parsed_yaml(&db, input);
+        let _ = document::parsed_yaml(&db, doc);
     }
 
     #[tokio::test]

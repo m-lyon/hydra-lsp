@@ -3,7 +3,6 @@
 
 use tower_lsp::lsp_types::Position;
 
-use super::detect::find_valid_target_key;
 use super::keywords::{InstantiateFlag, TARGET_KEY};
 use super::model::{EntryKind, ParsedContent, YamlParseError};
 use super::position::utf16_col_to_byte_offset;
@@ -41,6 +40,20 @@ fn key_colon(text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The text after the colon of a `_target_` key that starts `line`, or that starts a
+/// list item on it.
+fn target_key_value(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let line = line.strip_prefix("- ").map_or(line, str::trim_start);
+    ["", "\"", "'"].into_iter().find_map(|quote| {
+        line.strip_prefix(quote)?
+            .strip_prefix(TARGET_KEY)?
+            .strip_prefix(quote)?
+            .trim_start()
+            .strip_prefix(':')
+    })
 }
 
 impl ParsedContent {
@@ -118,16 +131,10 @@ pub fn completion_context_from_text(
     let prefix = &line[..char_pos];
 
     // Check if we're completing a _target_ value
-    if let Some((target_pos, quote_offset)) = find_valid_target_key(prefix) {
-        // Find the colon position after potential whitespace
-        let after_target = target_pos + quote_offset + TARGET_KEY.len();
-        if let Some(colon_offset) = prefix[after_target..].find(':') {
-            let value_start = after_target + colon_offset + 1;
-            let partial = prefix[value_start..].trim();
-            return Ok(CompletionContext::TargetValue {
-                partial: partial.to_string(),
-            });
-        }
+    if let Some(partial) = target_key_value(prefix) {
+        return Ok(CompletionContext::TargetValue {
+            partial: partial.trim().to_string(),
+        });
     }
 
     // Check if we're completing a parameter key
@@ -187,16 +194,10 @@ fn find_target_in_scope(content: &str, position: Position) -> Result<Option<&str
         }
 
         // Check if this line has _target_
-        if let Some((target_pos, quote_offset)) = find_valid_target_key(line)
-            && line_indent == current_indent
+        if line_indent == current_indent
+            && let Some(value) = target_key_value(line)
         {
-            // Find the colon and extract the value
-            let after_target = target_pos + quote_offset + TARGET_KEY.len();
-            if let Some(colon_offset) = line[after_target..].find(':') {
-                let after_colon = after_target + colon_offset + 1;
-                let value = line[after_colon..].trim();
-                return Ok(Some(value.trim_matches('"').trim_matches('\'')));
-            }
+            return Ok(Some(value.trim().trim_matches('"').trim_matches('\'')));
         }
     }
 
@@ -691,5 +692,149 @@ model:
                 partial: "t".to_string(),
             }
         );
+    }
+
+    fn has_target_key(content: &str) -> bool {
+        content.lines().any(|line| target_key_value(line).is_some())
+    }
+
+    #[test]
+    fn test_target_key_value() {
+        assert_eq!(target_key_value("_target_: my.Model"), Some(" my.Model"));
+        assert_eq!(target_key_value("  - '_target_' : a: b"), Some(" a: b"));
+        assert_eq!(target_key_value("_target_:"), Some(""));
+        assert_eq!(target_key_value("_target_"), None);
+    }
+
+    #[test]
+    fn test_target_key_after_multibyte_whitespace() {
+        // U+00A0 is two bytes long.
+        assert_eq!(target_key_value("\u{a0}'_target_': x"), Some(" x"));
+    }
+
+    #[test]
+    fn test_target_key_with_invalid_quotes() {
+        // Opening quote only - this is invalid YAML but we should still not detect it as valid _target_
+        let content1 = "model:\n  \"_target_: my.Model\n  param: 123";
+        assert!(
+            !has_target_key(content1),
+            "Should not detect opening quote only"
+        );
+
+        // Closing quote only - this should not match our pattern
+        let content2 = "model:\n  _target_\": my.Model\n  param: 123";
+        assert!(
+            !has_target_key(content2),
+            "Should not detect closing quote only"
+        );
+    }
+
+    #[test]
+    fn test_target_key_with_whitespace_prefix() {
+        // Valid: whitespace before _target_
+        let yaml = "  _target_: some.module.Class";
+        assert!(has_target_key(yaml));
+
+        let yaml = "    _target_: another.Class";
+        assert!(has_target_key(yaml));
+
+        let yaml = "\t_target_: tab.Class";
+        assert!(has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_target_key_with_list_item() {
+        // Valid: dash with space before _target_
+        let yaml = "- _target_: some.module.Class";
+        assert!(has_target_key(yaml));
+
+        let yaml = "  - _target_: another.Class";
+        assert!(has_target_key(yaml));
+
+        let yaml = "    - _target_: nested.Class";
+        assert!(has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_target_key_with_quotes() {
+        // Valid: quoted _target_ with whitespace prefix
+        let yaml = "  \"_target_\": some.module.Class";
+        assert!(has_target_key(yaml));
+
+        let yaml = "  '_target_': another.Class";
+        assert!(has_target_key(yaml));
+
+        // Valid: quoted _target_ with list item
+        let yaml = "- \"_target_\": some.module.Class";
+        assert!(has_target_key(yaml));
+
+        let yaml = "  - '_target_': another.Class";
+        assert!(has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_invalid_target_with_invalid_prefix() {
+        // Invalid: non-whitespace before _target_
+        let yaml = "key_target_: some.module.Class";
+        assert!(!has_target_key(yaml));
+
+        let yaml = "my_target_: another.Class";
+        assert!(!has_target_key(yaml));
+
+        let yaml = "some_prefix_target_: test.Class";
+        assert!(!has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_invalid_target_with_double_dash() {
+        // Invalid: double dash (not valid YAML list marker)
+        let yaml = "-- _target_: some.module.Class";
+        assert!(!has_target_key(yaml));
+
+        let yaml = "  -- _target_: another.Class";
+        assert!(!has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_invalid_target_with_dash_no_space() {
+        // Invalid: dash without space after it
+        let yaml = "-_target_: some.module.Class";
+        assert!(!has_target_key(yaml));
+
+        let yaml = "  -_target_: another.Class";
+        assert!(!has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_invalid_target_with_dash_multiple_spaces() {
+        // Note: multiple spaces after dash should still be valid (just whitespace)
+        let yaml = "-  _target_: some.module.Class";
+        assert!(has_target_key(yaml));
+
+        let yaml = "  -   _target_: another.Class";
+        assert!(has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_valid_target_commented_out() {
+        // Invalid: commented out _target_
+        let yaml = "  # _target_: some.module.Class";
+        assert!(!has_target_key(yaml));
+
+        let yaml = "# - _target_: another.Class";
+        assert!(!has_target_key(yaml));
+    }
+
+    #[test]
+    fn test_multiline_yaml_with_invalid_targets() {
+        let yaml = r#"
+config:
+  prefix_target_: some.module.Class
+  param1: value1
+
+items:
+  key_target_: not.a.valid.Target
+"#;
+        assert!(!has_target_key(yaml));
     }
 }

@@ -2,6 +2,7 @@
 
 mod backend;
 mod compose;
+mod context;
 mod database;
 mod ide;
 mod python;
@@ -11,27 +12,33 @@ mod yaml;
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
 pub use compose::{
     ConfigDocument, ConfigFile, ConfigLocation, ConfigSearchPath, NoOpenDocuments, OpenDocuments,
-    Resolution, ResolvedDefault, ResolvedSearchPath, SearchPathRoot, hydra_searchpath,
-    resolve_default,
+    Resolution, ResolvedDefault, ResolvedSearchPath, SearchPathRoot,
+};
+pub use context::{
+    Context, ContextBlock, DirectiveError, FileContexts, FileStatus, HydraMain, HydraMainError,
+    Launch, LaunchError, Override, OverrideError, OverrideKind, ProjectFile, Reach,
+    is_override_argument, load_project_file, long_flag, reach,
 };
 pub use database::HydraDatabase;
-pub use ide::diagnostics::{UnresolvedDefault, unresolved_defaults, validate_document};
+pub use ide::diagnostics::{
+    DocumentContexts, UnresolvedDefault, document_file_contexts, validate_document,
+    validate_document_in_contexts,
+};
 pub use ide::semantic_tokens::SemanticTokenType;
-pub use python::call_check::{DocumentCallChecks, call_checks};
+pub use python::call_check::DocumentCallChecks;
 pub use python::definition::{DefinitionResult, TargetString, resolved_definition};
 pub use python::environment::PythonConfig;
-pub use python::format::render_params;
+pub use python::format::format_params_brief;
 pub use python::model::ResolvedDefinition;
 pub use python::model::{
     ClassInfo, DefaultStyle, DefinitionInfo, FunctionSignature, MethodInfo, ParameterInfo,
     ParameterKind, ResolveError,
 };
 pub use rules::{DiagnosticRule, RuleLevel, RuleSeverities};
-pub use yaml::document::{DocumentInput, ParsedYaml, parsed_yaml, parsed_yaml_file};
+pub use yaml::document::{Document, ParsedYaml, parsed_yaml};
 pub use yaml::{
-    CompletionContext, ConfigDefault, ConfigEntry, ConfigNode, ConvertMode, DEFAULTS_KEY,
-    DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault, HydraObject,
-    InstantiateDefaults, InstantiateFlag, NodeKind, PackageHeader, PackageSegment, ParsedContent,
-    RangedText, Scalar, is_hydra_text, normalize_config_path, package_segments,
-    parse as parse_yaml,
+    CompletionContext, ConfigDefault, ConfigEntry, ConfigNode, ConvertMode, DefaultKind,
+    DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault, HydraObject, InstantiateDefaults,
+    InstantiateFlag, NodeKind, PackageHeader, PackageSegment, ParsedContent, RangedText,
+    RunDirective, Scalar, is_hydra_text, is_yaml_path, parse as parse_yaml,
 };

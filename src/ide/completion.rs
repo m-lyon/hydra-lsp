@@ -2,7 +2,7 @@
 
 use tower_lsp::lsp_types::{CompletionItem, CompletionItemKind, CompletionResponse, Position};
 
-use crate::yaml::document::{DocumentInput, is_hydra_file, parsed_yaml};
+use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
 use crate::yaml::{CompletionContext, ConvertMode, InstantiateFlag, completion_context_from_text};
 
 /// What the cursor at `position` completes, or `None` outside a Hydra file.
@@ -12,14 +12,14 @@ use crate::yaml::{CompletionContext, ConvertMode, InstantiateFlag, completion_co
 /// text.
 pub(crate) fn completion_context(
     db: &dyn salsa::Database,
-    input: DocumentInput,
+    doc: Document,
     position: Position,
 ) -> Option<CompletionContext> {
-    if !is_hydra_file(db, input) {
+    if !is_hydra_file(db, doc) {
         return None;
     }
-    let text = input.text(db);
-    let parsed = parsed_yaml(db, input);
+    let text = doc.text(db);
+    let parsed = parsed_yaml(db, doc);
     if let Ok(content) = parsed.result() {
         let line_text = text.lines().nth(position.line as usize).unwrap_or("");
         if let Some(context) = content.completion_context_at(position, line_text) {

@@ -162,6 +162,10 @@ mod tests {
         scalar(text, ScalarStyle::Plain)
     }
 
+    fn sequence(items: Vec<ConfigValue>) -> ConfigValue {
+        ConfigValue::Sequence(items.into())
+    }
+
     fn mapping(entries: Vec<(&str, ConfigValue)>, node: Option<usize>) -> ConfigValue {
         ConfigValue::Mapping {
             entries: entries
@@ -236,7 +240,7 @@ mod tests {
     fn containers_follow_convert() {
         let tmp = omegaconf_workspace();
         let db = database(&canonicalize(tmp.path()));
-        let list = ConfigValue::Sequence(vec![plain("1"), plain("2")]);
+        let list = sequence(vec![plain("1"), plain("2")]);
         let map = mapping(vec![("a", plain("1"))], None);
         for (convert, expected_list, expected_map) in [
             (ConvertMode::None, "ListConfig", "DictConfig"),
@@ -255,26 +259,26 @@ mod tests {
         let db = database(&canonicalize(tmp.path()));
         let all = ConvertMode::All;
         for (value, expected) in [
-            (ConfigValue::Sequence(vec![]), "list[Unknown]"),
+            (sequence(vec![]), "list[Unknown]"),
             (
-                ConfigValue::Sequence(vec![plain("1"), plain("a"), plain("~")]),
+                sequence(vec![plain("1"), plain("a"), plain("~")]),
                 "list[int | str | None]",
             ),
             (
-                ConfigValue::Sequence(vec![plain("1"), plain("${x}"), plain("???")]),
+                sequence(vec![plain("1"), plain("${x}"), plain("???")]),
                 "list[int | Unknown]",
             ),
             (
-                ConfigValue::Sequence(vec![ConfigValue::Sequence(vec![plain("1")])]),
+                sequence(vec![sequence(vec![plain("1")])]),
                 "list[list[int]]",
             ),
             (
-                mapping(vec![("a", ConfigValue::Sequence(vec![plain("1.5")]))], None),
+                mapping(vec![("a", sequence(vec![plain("1.5")]))], None),
                 "dict[str, list[float]]",
             ),
             // Nested `_target_` mappings are built.
             (
-                ConfigValue::Sequence(vec![target(Some(1)), target(Some(2))]),
+                sequence(vec![target(Some(1)), target(Some(2))]),
                 "list[float]",
             ),
         ] {
@@ -282,7 +286,7 @@ mod tests {
         }
         // Under `_convert_: none`, nested lists are `ListConfig`s too, but the outer one is
         // all that is passed.
-        let nested = ConfigValue::Sequence(vec![ConfigValue::Sequence(vec![plain("1")])]);
+        let nested = sequence(vec![sequence(vec![plain("1")])]);
         assert_eq!(display(&db, &nested, ConvertMode::None, true), "ListConfig");
     }
 
@@ -290,7 +294,7 @@ mod tests {
     fn containers_without_omegaconf_are_unknown() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let db = database(&canonicalize(tmp.path()));
-        let list = ConfigValue::Sequence(vec![plain("1")]);
+        let list = sequence(vec![plain("1")]);
         assert_eq!(display(&db, &list, ConvertMode::None, true), "Unknown");
         assert_eq!(
             display(&db, &mapping(vec![], None), ConvertMode::None, true),
@@ -315,12 +319,7 @@ mod tests {
             "dict[str, str | int]"
         );
         assert_eq!(
-            display(
-                &db,
-                &ConfigValue::Sequence(vec![nested]),
-                ConvertMode::All,
-                false
-            ),
+            display(&db, &sequence(vec![nested]), ConvertMode::All, false),
             "list[dict[str, str | int]]"
         );
         // A `_target_` mapping hydrust did not parse as a node.

@@ -7,7 +7,7 @@ This is a **Language Server Protocol (LSP) implementation** for [Hydra](https://
 **Monorepo structure:**
 
 - `hydra-lsp/` - the Rust crate, `hydrust`. One binary with two subcommands:
-  `hydrust check` (CLI, `src/cli.rs`) and `hydrust server` (LSP, `src/server.rs`).
+  `hydrust check` (CLI, `src/cli/`) and `hydrust server` (LSP, `src/server.rs`).
   There is deliberately no build that omits the server — the extension defaults
   to finding `hydrust` on PATH and launching it as the server, with no fallback.
 - `hydra-lsp-vscode/` - TypeScript VS Code extension that wraps the server
