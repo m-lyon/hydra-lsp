@@ -173,6 +173,16 @@ async fn a_target_path_replaces_only_the_part_at_the_cursor() {
         ("_target_: li|x.Model", "lib", "_target_: lib.Model"),
         ("_target_:|", "lib", "_target_: lib"),
         ("_target_: 'lib.|'", "Model", "_target_: 'lib.Model'"),
+        (
+            r#"m: {"_target_":"lib.|"}"#,
+            "Model",
+            r#"m: {"_target_":"lib.Model"}"#,
+        ),
+        (
+            r#"m: {"_target_":lib.|}"#,
+            "Model",
+            r#"m: {"_target_":lib.Model}"#,
+        ),
     ] {
         assert_eq!(accepted(line, label).await, expected, "{line}");
     }
@@ -403,6 +413,7 @@ async fn a_group_gets_a_colon_and_an_option_does_not() {
         ("- d|: mysql", "db", "  - db: mysql"),
         ("- db/|", "mysql", "  - db/mysql"),
         ("- db:|", "mysql", "  - db: mysql"),
+        ("- db:cloud/|", "aws", "  - db:cloud/aws"),
         ("- db: my|sq", "mysql", "  - db: mysql"),
     ] {
         let text = format!("defaults:\n  {item}\n");

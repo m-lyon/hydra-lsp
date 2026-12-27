@@ -41,7 +41,7 @@ pub(super) fn completions(
             };
             CompletionItem {
                 sort_text: Some(format!("{order}{name}")),
-                ..item(&name, kind, range, spaced(text, &name))
+                ..item(&name, kind, range, spaced(text, range, &name))
             }
         })
         .collect()

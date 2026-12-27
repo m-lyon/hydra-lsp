@@ -100,7 +100,7 @@ fn entry(
             (CompletionItemKind::FILE, name.clone())
         }
     };
-    Some(item(name, kind, range, spaced(text, &new_text)))
+    Some(item(name, kind, range, spaced(text, range, &new_text)))
 }
 
 /// The configs and the groups directly in `group`, without the config at `own_path`.
