@@ -255,6 +255,8 @@ impl<'a> Written<'a> {
                     brackets.push((ch, start));
                     start = index + 1;
                 }
+                // The `}` of an interpolation must not close the mapping that it is in.
+                (None, '{') if !brackets.is_empty() => brackets.push(('$', start)),
                 (None, '}' | ']') if !brackets.is_empty() => {
                     start = brackets.pop().map_or(start, |(_, start)| start);
                 }
@@ -268,7 +270,10 @@ impl<'a> Written<'a> {
             line_number,
             cursor,
             start,
-            bracket: brackets.last().map(|(bracket, _)| *bracket),
+            bracket: brackets
+                .iter()
+                .map(|(bracket, _)| *bracket)
+                .rfind(|bracket| *bracket != '$'),
         })
     }
 
@@ -294,12 +299,15 @@ impl<'a> Written<'a> {
                 )
             }
             None => {
-                let is_end = |ch: char| {
-                    ch.is_whitespace()
-                        || ch == ':'
-                        || self.bracket.is_some() && [',', ']', '}'].contains(&ch)
+                // A line of a flow mapping can have its opening bracket on a line above.
+                let is_end = |ch: char| ch.is_whitespace() || [':', ',', ']', '}'].contains(&ch);
+                let interpolation = match after.starts_with("${") {
+                    true => after.find('}').map_or(0, |close| close + 1),
+                    false => 0,
                 };
-                (written, start, after.find(is_end).unwrap_or(after.len()))
+                let rest = &after[interpolation..];
+                let end = interpolation + rest.find(is_end).unwrap_or(rest.len());
+                (written, start, end)
             }
         };
         Some(CompletedText {
@@ -518,6 +526,14 @@ mod tests {
             ("m: {_target_: m.X, |}", "key `` ``"),
             ("m: {_target_: m.|X, lr: 1}", "_target_ = `m.` `m.X`"),
             ("m: {a: {b: 1}, l|r: 1}", "key `l` `lr` colon"),
+            ("m: {a: ${x}, l|r: 1}", "key `l` `lr` colon"),
+            ("m: {a: ${f:x,${y}}, b: re|lu}", "b = `re` `relu`"),
+            ("m: [${x}, b|]", "none"),
+            ("m: [${x|", "none"),
+            ("  a: ${b}|", "a = `${b}` `${b}`"),
+            ("  _partial_: tr|ue,", "_partial_ = `tr` `true`"),
+            ("  a: re|lu}", "a = `re` `relu`"),
+            ("  a: |${b}", "a = `` `${b}`"),
             ("  _target_: café|", "_target_ = `café` `café`"),
             ("  😀: re|", "😀 = `re` `re`"),
             ("  a: b, c|", "a = `b, c` `b, c`"),
