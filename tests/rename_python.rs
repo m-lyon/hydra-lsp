@@ -1110,3 +1110,53 @@ async fn a_message_lists_the_uncertain_directory_if_the_client_cannot_rename_fil
         "{message}"
     );
 }
+
+#[tokio::test]
+async fn a_module_that_its_package_imports_stays() {
+    let net = "class Net: ...\n";
+    let mut ctx = workspace(
+        &[
+            (
+                "my_app/__init__.py",
+                "from . import models\nfrom my_app import layers as layers\nfrom . import models as m\nfrom .build import build\n",
+            ),
+            ("my_app/models.py", net),
+            ("my_app/layers.py", net),
+            ("my_app/build.py", "def build(): ...\n"),
+            ("my_app/use.py", "from my_app import models\n"),
+            ("a.yaml", "_target_: my_app.models.Net\n"),
+            ("b.yaml", "_target_: my_app.layers.Net\n"),
+            ("c.yaml", "_target_: my_app.use.models.Net\n"),
+            ("d.yaml", "_target_: my_app.m.Net\n"),
+            ("e.yaml", "_target_: my_app.build\n"),
+        ],
+        true,
+    )
+    .await;
+    let message = "is a module, and hydrust does not rename modules";
+    check_error(&mut ctx, "a.yaml", "mod|els", "nets", message).await;
+    check_error(&mut ctx, "b.yaml", "lay|ers", "nets", message).await;
+    let message = "hydrust cannot find `models` in the module `my_app`";
+    check_error(&mut ctx, "c.yaml", "mod|els", "nets", message).await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("d.yaml", "my_app.|m.", "nets"),
+                &[
+                    "d.yaml:1: _target_: my_app.nets.Net",
+                    "my_app/__init__.py:3: from . import models as nets",
+                ],
+            ),
+            (
+                ("e.yaml", "bui|ld", "make"),
+                &[
+                    "e.yaml:1: _target_: my_app.make",
+                    "my_app/__init__.py:4: from .build import make",
+                    "my_app/build.py:1: def make(): ...",
+                ],
+            ),
+        ],
+    )
+    .await;
+}

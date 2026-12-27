@@ -142,7 +142,25 @@ impl<'db> NameFinder<'db> {
             };
         }
         let symbol = |range| Symbol { file, range };
-        found.into_iter().map(symbol).collect()
+        let own = found
+            .into_iter()
+            .filter(|range| !self.imports_submodule(file, *range));
+        own.map(symbol).collect()
+    }
+
+    /// Whether `range` is a name in `from . import models`, in the package `file`.
+    fn imports_submodule(&self, file: File, range: TextRange) -> bool {
+        let definitions = self.definitions(file);
+        let mut finder = ImportFinder { range, found: None };
+        finder.visit_body(definitions.parsed().suite());
+        finder.found.is_some_and(|(import, alias)| {
+            let resolver = ImportResolver::new(self.db, self.environment);
+            alias
+                .asname
+                .as_ref()
+                .is_none_or(|it| it.id == alias.name.id)
+                && resolver.module_file(file, &from_module(import), import.level) == Some(file)
+        })
     }
 
     /// The statements that give `name` its value in the module of `import`, a statement of `file`.
@@ -354,6 +372,23 @@ fn parameters_of(file: File, functions: &[&ast::StmtFunctionDef], name: &str) ->
     }
     found.is_variadic &= found.symbols.is_empty();
     found
+}
+
+/// Finds the `from` import that has `range` in one of its names.
+struct ImportFinder<'a> {
+    range: TextRange,
+    found: Option<(&'a ast::StmtImportFrom, &'a ast::Alias)>,
+}
+
+impl<'a> StatementVisitor<'a> for ImportFinder<'a> {
+    fn visit_stmt(&mut self, statement: &'a Stmt) {
+        if let Stmt::ImportFrom(import) = statement {
+            let mut names = import.names.iter();
+            let found = names.find(|alias| alias.range().contains_range(self.range));
+            self.found = self.found.or(found.map(|alias| (import, alias)));
+        }
+        walk_stmt(self, statement);
+    }
 }
 
 /// Finds the function at `start`, with the other functions of its name in the same block.
