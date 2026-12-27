@@ -6,6 +6,9 @@ use std::ops::Range as Span;
 use ruff_db::files::File;
 use ruff_db::source::{line_index, source_text};
 use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_python_ast::Expr;
+use ruff_python_ast::visitor::{Visitor, walk_expr};
+use ruff_text_size::{Ranged, TextRange};
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::scopes::{LaunchText, Scope};
@@ -22,6 +25,7 @@ use crate::launch::{StoreCall, StoreTexts, store_texts};
 use crate::python::environment::PythonConfig;
 use crate::python::location::ClassRef;
 use crate::python::names::{NameFinder, Named, Parameters, Symbol};
+use crate::python::reachable::parsed_file_for_config;
 use crate::yaml::{
     ConfigEntry, ConfigNode, DEFAULTS_KEY, DefaultKind, DefaultsEntry, InterpolationKind,
     InterpolationPath, MISSING, NodeKind, RangedText, Scalar, TARGET_KEY, interpolations,
@@ -317,12 +321,20 @@ impl<'a> Mentions<'a> {
             // The class or the call that gives the whole node.
             return;
         }
+        let symbol = Symbol {
+            file,
+            range: text_range(range, &line_index(self.db, file), text.as_str()),
+        };
+        // For a positional argument, `range` is the place of the value.
+        let mut finder = PositionalFinder {
+            range: symbol.range,
+            is_found: false,
+        };
+        finder.visit_body(parsed_file_for_config(self.db, self.python, file).suite());
+        if finder.is_found {
+            return;
+        }
         if own == Some(wanted) {
-            let lines = line_index(self.db, file);
-            let symbol = Symbol {
-                file,
-                range: text_range(range, &lines, text.as_str()),
-            };
             self.link(name.clone(), symbol, true);
             return;
         }
@@ -452,6 +464,22 @@ impl<'a> Mentions<'a> {
                 item.site(start + span.start..start + span.end)
             });
         }
+    }
+}
+
+/// Finds whether the expression at `range` is a positional argument of a call.
+struct PositionalFinder {
+    range: TextRange,
+    is_found: bool,
+}
+
+impl<'a> Visitor<'a> for PositionalFinder {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Call(call) = expr {
+            let mut arguments = call.arguments.args.iter();
+            self.is_found |= arguments.any(|argument| argument.range() == self.range);
+        }
+        walk_expr(self, expr);
     }
 }
 

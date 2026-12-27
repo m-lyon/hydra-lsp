@@ -381,6 +381,97 @@ async fn the_names_of_a_stored_config_change() {
 }
 
 #[tokio::test]
+async fn a_positional_argument_of_a_stored_dataclass_stays() {
+    let code = "\
+from dataclasses import dataclass
+
+from hydra.core.config_store import ConfigStore
+
+port = 1
+KEY = \"size\"
+
+@dataclass
+class Db:
+    host: str = \"a\"
+    name: str = \"b\"
+    port: int = 2
+
+cs = ConfigStore.instance()
+cs.store(group=\"db\", name=\"one\", node=Db(\"localhost\", (\"name\"), port))
+cs.store(group=\"db\", name=\"two\", node=Db(host=\"c\"))
+cs.store(group=\"disk\", name=\"a\", node={(\"size\"): 1})
+cs.store(group=\"disk\", name=\"b\", node={KEY: 1})
+cs.store(group=\"disk\", name=\"c\", node=dict(size=1))
+cs.store(group=\"disk\", name=\"d\", node={r\"raw\": 1})
+";
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let launcher = format!("import app\n{launcher}");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", PROJECT),
+        ("app.py", code),
+        (
+            "conf/config.yaml",
+            "defaults:\n  - db: one\n  - disk@a: a\n  - disk@b: b\n  - disk@c: c\n  - disk@d: d\nurl: ${db.host}-${db.name}-${db.port}\nsizes: ${a.size}-${b.size}-${c.size}-${d.raw}\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("conf/config.yaml", "db.ho|st", "server"),
+                &[
+                    "app.py:10: server: str = \"a\"",
+                    "app.py:16: cs.store(group=\"db\", name=\"two\", node=Db(server=\"c\"))",
+                    "conf/config.yaml:7: url: ${db.server}-${db.name}-${db.port}",
+                ],
+            ),
+            (
+                ("conf/config.yaml", "db.na|me", "title"),
+                &[
+                    "app.py:11: title: str = \"b\"",
+                    "conf/config.yaml:7: url: ${db.host}-${db.title}-${db.port}",
+                ],
+            ),
+            (
+                ("conf/config.yaml", "db.po|rt", "number"),
+                &[
+                    "app.py:12: number: int = 2",
+                    "conf/config.yaml:7: url: ${db.host}-${db.name}-${db.number}",
+                ],
+            ),
+            (
+                ("conf/config.yaml", "a.si|ze", "width"),
+                &[
+                    "app.py:17: cs.store(group=\"disk\", name=\"a\", node={(\"width\"): 1})",
+                    "conf/config.yaml:8: sizes: ${a.width}-${b.size}-${c.size}-${d.raw}",
+                ],
+            ),
+            (
+                ("conf/config.yaml", "b.si|ze", "width"),
+                &[
+                    "app.py:6: KEY = \"width\"",
+                    "app.py:17: cs.store(group=\"disk\", name=\"a\", node={(\"width\"): 1}) (?)",
+                    "conf/config.yaml:8: sizes: ${a.size}-${b.width}-${c.size}-${d.raw}",
+                ],
+            ),
+            (
+                ("conf/config.yaml", "c.si|ze", "width"),
+                &[
+                    "app.py:17: cs.store(group=\"disk\", name=\"a\", node={(\"width\"): 1}) (?)",
+                    "app.py:19: cs.store(group=\"disk\", name=\"c\", node=dict(width=1))",
+                    "conf/config.yaml:8: sizes: ${a.size}-${b.size}-${c.width}-${d.raw}",
+                ],
+            ),
+        ],
+    )
+    .await;
+    let quotes = "hydrust cannot change `raw` at app.py:20, because of its quotes or escapes";
+    check_error(&mut ctx, "conf/config.yaml", "d.r|aw", "width", quotes).await;
+}
+
+#[tokio::test]
 async fn an_option_cannot_get_the_name_of_another_config() {
     let files = [
         ("app.py", STORED),
