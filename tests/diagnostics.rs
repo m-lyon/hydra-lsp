@@ -1376,7 +1376,8 @@ from_config_bare:
   _target_: class_methods.AbstractFactory.from_config_bare
   cfg: {}
 "#;
-    let diagnostics = ctx.open_and_check("abc_methods.yaml", content).await; // ty reads only a plain `@staticmethod` as static, so it types the first parameter of an
+    let diagnostics = ctx.open_and_check("abc_methods.yaml", content).await;
+    // ty reads only a plain `@staticmethod` as static, so it types the first parameter of an
     // `abstractstaticmethod` as `Self`, and `value` reports `invalid-argument-type`.
     let summary: Vec<_> = diagnostics
         .iter()
