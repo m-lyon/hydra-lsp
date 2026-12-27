@@ -1,0 +1,276 @@
+//! The launches that the open documents and the project file give.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use ruff_db::system::SystemPath;
+
+use crate::compose::{Composition, compose};
+use crate::config::{Context, OpenDocuments, OpenSet, path_key, same_path};
+use crate::context::{
+    ContextOrigin, FileContexts, ProjectFile, WildcardOptions, can_find_primary, file_contexts,
+    load_project_file,
+};
+use crate::python::environment::PythonConfig;
+use crate::yaml::ContextDirectives;
+use crate::yaml::document::{Document, parsed_yaml};
+
+/// The contexts of the document `doc`: from its `run` directives, else from `project`.
+/// A document that does not parse has none. `None` when `doc` has no path.
+pub fn document_file_contexts(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    open: &dyn OpenDocuments,
+    project: Option<&ProjectFile>,
+    wildcards: WildcardOptions,
+    doc: Document,
+) -> Option<FileContexts> {
+    let path = doc.path(db)?;
+    let parsed = parsed_yaml(db, doc);
+    let no_directives = ContextDirectives::default();
+    let directives = parsed
+        .result()
+        .map_or(&no_directives, |parsed| &parsed.context_directives);
+    Some(file_contexts(
+        db, python, open, project, wildcards, path, directives,
+    ))
+}
+
+pub(crate) fn document_key(path: &SystemPath) -> String {
+    path_key(path.as_str(), cfg!(windows))
+}
+
+/// The launches that the open documents and the project file give.
+pub struct OpenLaunches<'a> {
+    open: &'a OpenSet,
+    project: Option<ProjectFile>,
+}
+
+impl<'a> OpenLaunches<'a> {
+    /// The launches of `open` and of the project file of the workspace. A project file that
+    /// cannot be read is logged where it is parsed, and gives no launch.
+    pub fn new(db: &dyn ty_python_semantic::Db, python: PythonConfig, open: &'a OpenSet) -> Self {
+        let project = load_project_file(db, python.workspace_root(db)).unwrap_or(None);
+        Self { open, project }
+    }
+
+    /// The composed launches that load `doc`: those of its contexts, or if it has none, those
+    /// of the other open documents.
+    pub fn compositions(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+    ) -> Vec<(Context, Arc<Composition>)> {
+        let Some(path) = doc.path(db) else {
+            return Vec::new();
+        };
+        let own = self.runnable_contexts(db, python, doc);
+        self.launches(db, python, doc, own.as_ref())
+            .into_iter()
+            .map(|(context, _)| {
+                let composition = compose(db, python, &context);
+                (context, composition)
+            })
+            .filter(|(_, composition)| composition.loads(path))
+            .collect()
+    }
+
+    /// The contexts of `own` with their origins, else those of the other open documents.
+    pub(super) fn launches(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+        own: Option<&FileContexts>,
+    ) -> Vec<(Context, Option<ContextOrigin>)> {
+        if let Some(contexts) = own {
+            let origins = contexts.origins.iter().cloned().map(Some);
+            return contexts.contexts.iter().cloned().zip(origins).collect();
+        }
+        let mut launches: Vec<(Context, Option<ContextOrigin>)> = Vec::new();
+        for other in self.open.documents().filter(|other| *other != doc) {
+            let contexts = self.runnable_contexts(db, python, other);
+            let Some(contexts) = contexts else {
+                continue;
+            };
+            for (context, origin) in contexts.contexts.into_iter().zip(contexts.origins) {
+                let launch = (
+                    context,
+                    origin.python_call.is_some().then(|| ContextOrigin {
+                        python_call: origin.python_call,
+                        ..ContextOrigin::default()
+                    }),
+                );
+                if !launches.contains(&launch) {
+                    launches.push(launch);
+                }
+            }
+        }
+        launches
+    }
+
+    /// The [`path_key`] of each file that the launches shown in `doc` depend on: the files
+    /// they read, and the open documents that declare them.
+    pub fn launch_files(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+    ) -> HashSet<String> {
+        let Some(path) = doc.path(db) else {
+            return HashSet::new();
+        };
+        if let Some(own) = self.runnable_contexts(db, python, doc) {
+            return own
+                .contexts
+                .iter()
+                .flat_map(|context| compose(db, python, context).read_keys().collect::<Vec<_>>())
+                .collect();
+        }
+        let mut files = HashSet::new();
+        for other in self.open.documents().filter(|other| *other != doc) {
+            let Some(contexts) = self.runnable_contexts(db, python, other) else {
+                continue;
+            };
+            for context in &contexts.contexts {
+                let composition = compose(db, python, context);
+                if composition.loads(path) {
+                    files.extend(composition.read_keys());
+                    files.extend(other.path(db).map(document_key));
+                }
+            }
+        }
+        files
+    }
+
+    /// The open documents whose diagnostics can depend on the file `path` as the launches
+    /// are now. What a launch read before a change is in [`Self::launch_files`].
+    pub fn dependents(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        path: &SystemPath,
+    ) -> HashSet<Document> {
+        let mut dependents = HashSet::new();
+        let mut without_context = Vec::new();
+        let mut affected_launches = Vec::new();
+        for doc in self.open.documents() {
+            let Some(contexts) = self.contexts(db, python, doc) else {
+                continue;
+            };
+            // The files that the error of a directive depends on are not known.
+            if !contexts.errors.is_empty() {
+                dependents.insert(doc);
+            }
+            if !contexts.is_runnable() {
+                without_context.push(doc);
+                continue;
+            }
+            let declared_here = doc.path(db).is_some_and(|own| same_path(own, path));
+            for context in &contexts.contexts {
+                let composition = compose(db, python, context);
+                let reads = composition.reads(path);
+                if reads {
+                    dependents.insert(doc);
+                }
+                if reads || declared_here {
+                    affected_launches.push(composition);
+                }
+            }
+        }
+        dependents.extend(without_context.into_iter().filter(|doc| {
+            doc.path(db)
+                .is_some_and(|path| affected_launches.iter().any(|launch| launch.loads(path)))
+        }));
+        dependents
+    }
+
+    /// Whether the search of the installed packages can find a launch: one whose primary config is
+    /// stored, or one of a `run` directive that hydrust cannot check before.
+    pub(super) fn can_find_launch(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+    ) -> bool {
+        python.is_searching_packages(db)
+            && (can_find_primary(db, python, self.open)
+                || self.open.documents().any(|doc| {
+                    self.contexts(db, python, doc)
+                        .is_some_and(|contexts| contexts.can_change)
+                }))
+    }
+
+    /// Whether the search of the installed packages can change the diagnostics of an open document.
+    pub fn can_change(&self, db: &dyn ty_python_semantic::Db, python: PythonConfig) -> bool {
+        python.is_searching_packages(db)
+            && (self.can_find_launch(db, python)
+                || self.open.documents().any(|doc| {
+                    self.contexts(db, python, doc).is_some_and(|found| {
+                        found
+                            .contexts
+                            .iter()
+                            .any(|context| context.can_change(db, python))
+                    })
+                }))
+    }
+
+    fn runnable_contexts(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+    ) -> Option<FileContexts> {
+        self.contexts(db, python, doc)
+            .filter(FileContexts::is_runnable)
+    }
+
+    /// The contexts of `doc`. `None` when it has no path.
+    pub(super) fn contexts(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+    ) -> Option<FileContexts> {
+        document_file_contexts(
+            db,
+            python,
+            self.open,
+            self.project.as_ref(),
+            WildcardOptions::Skip,
+            doc,
+        )
+    }
+
+    /// Whether the file `path` is open and has no context of its own, so it shows the
+    /// diagnostics of the launches that load it.
+    pub(super) fn shows_launch_diagnostics(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        path: &SystemPath,
+    ) -> bool {
+        self.open
+            .open_document(path)
+            .is_some_and(|doc| self.runnable_contexts(db, python, doc).is_none())
+    }
+}
+
+/// `path` as a message shows it: relative to the workspace root if it is below it.
+pub(crate) fn shown_path(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    path: &SystemPath,
+) -> String {
+    path.strip_prefix(python.workspace_root(db))
+        .unwrap_or(path)
+        .as_str()
+        .replace('\\', "/")
+}
+
+/// The launch as a command line: its primary config and overrides.
+pub(crate) fn launch_label(context: &Context) -> String {
+    let mut parts: Vec<String> = context.primary_config.iter().cloned().collect();
+    parts.extend(context.overrides.iter().map(ToString::to_string));
+    parts.join(" ")
+}

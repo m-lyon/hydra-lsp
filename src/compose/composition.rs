@@ -122,6 +122,12 @@ impl Composition {
         self.unknown.iter().all(|unknown| unknown.path().is_some())
     }
 
+    /// Whether the composed config can be checked: Hydra composes it, and hydrust knows all of it
+    /// except the values at some paths.
+    pub(crate) fn is_checked(&self) -> bool {
+        self.is_composed() && self.is_mostly_known() && self.errors.is_empty()
+    }
+
     /// The composed config, with [`ComposedKind::Other`] for each value that is not known.
     pub fn known_root(&self) -> Cow<'_, ComposedNode> {
         let mut root = Cow::Borrowed(&self.root);
@@ -570,18 +576,18 @@ fn loaded_by(config: &ComposedConfig, configs: &[ComposedConfig]) -> Cause {
         Inclusion::Override(index) => Cause::Override(*index),
     }
 }
-
 #[cfg(test)]
 mod tests {
     //! The expected configs were checked against Hydra 1.3.2 (`hydra.compose`), with the key
     //! order that OmegaConf gives.
+
+    use salsa::Setter;
 
     use super::*;
     use crate::compose::test_support::{
         Fixture, app, composed, context, env, errors, json, loaded_paths, range, supplier, unknown,
     };
     use crate::config::add_editor_document;
-    use salsa::Setter;
 
     #[test]
     fn the_hydra_package_adds_no_keys_and_causes_no_error() {

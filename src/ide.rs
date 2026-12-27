@@ -4,9 +4,12 @@
 
 pub(crate) mod completion;
 pub(crate) mod composed_calls;
+pub(crate) mod composed_objects;
 pub(crate) mod diagnostics;
 pub(crate) mod goto_definition;
 pub(crate) mod hover;
 pub(crate) mod interpolations;
+pub(crate) mod launches;
+pub(crate) mod overloads;
 pub(crate) mod semantic_tokens;
 pub(crate) mod signature_help;

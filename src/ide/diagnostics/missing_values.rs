@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic_in;
+use super::diagnostic::diagnostic_in;
 use crate::rules::DiagnosticRule;
 use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, MISSING, TARGET_KEY};
 
@@ -66,7 +66,6 @@ pub(super) fn missing_value_diagnostics(
     }
     diagnostics
 }
-
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::DiagnosticSeverity;

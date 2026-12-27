@@ -5,9 +5,8 @@ use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range};
 
 use crate::database::HydraDatabase;
-use crate::ide::diagnostics::narrow_overloads;
-use crate::python::model::ResolvedDefinition;
-use crate::python::model::{DefinitionInfo, SourcePosition, SourceRange};
+use crate::ide::overloads::narrow_overloads;
+use crate::python::model::{DefinitionInfo, ResolvedDefinition, SourcePosition, SourceRange};
 use crate::python::typeshed::cached_vendored_path;
 use crate::yaml::HydraObject;
 

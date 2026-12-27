@@ -1,26 +1,23 @@
 //! Diagnostics for a Hydra document: answered on request for a pull client,
 //! or published after each edit for a push client.
 
-use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::Result;
-use tower_lsp::lsp_types::*;
 
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
-use crate::config::OpenSet;
-use crate::context::{ProjectFile, load_project_file};
 use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
     build_diagnostic_report, document_diagnostics, empty_full_report,
 };
-use crate::ide::diagnostics::{OpenLaunches, document_key};
+use crate::ide::launches::{OpenLaunches, document_key};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::is_yaml_path;
+use tower_lsp::lsp_types::*;
 
 /// What to do with the result of the diagnostics validation task.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,11 +115,7 @@ impl HydraLspBackend {
                 &open,
                 related_information,
             );
-            let project = load_project(db, python_config);
-            let known = OpenLaunches {
-                open: &open,
-                project: project.as_ref(),
-            };
+            let known = OpenLaunches::new(db, python_config, &open);
             launch_files.insert(doc, known.launch_files(db, python_config, doc));
             if known.can_change(db, python_config) {
                 has_partial_diagnostics.store(true, Ordering::Relaxed);
@@ -255,11 +248,7 @@ impl HydraLspBackend {
         let launch_files = self.launch_files.clone();
         move |db| {
             let open = open_set(&docs, db);
-            let project = load_project(db, python_config);
-            let known = OpenLaunches {
-                open: &open,
-                project: project.as_ref(),
-            };
+            let known = OpenLaunches::new(db, python_config, &open);
             let dependents = known.dependents(db, python_config, &path);
             let changed_key = document_key(&path);
             let depended_before = |doc: &Document| {
@@ -360,25 +349,6 @@ impl HydraLspBackend {
     }
 }
 
-fn load_project(db: &HydraDatabase, python_config: PythonConfig) -> Option<ProjectFile> {
-    load_project_file(db, python_config.workspace_root(db)).unwrap_or(None)
-}
-
-/// The files that `doc` depends on through a launch.
-pub(super) fn document_launch_files(
-    db: &HydraDatabase,
-    python_config: PythonConfig,
-    open: &OpenSet,
-    doc: Document,
-) -> HashSet<String> {
-    let project = load_project(db, python_config);
-    let known = OpenLaunches {
-        open,
-        project: project.as_ref(),
-    };
-    known.launch_files(db, python_config, doc)
-}
-
 /// The LSP `ServerCancelled` error for a superseded pull-diagnostic round.
 fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
     tower_lsp::jsonrpc::Error {
@@ -392,12 +362,14 @@ fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
 }
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use salsa::Setter;
+
     use super::*;
     use crate::backend::pools::single_thread_pool;
     use crate::database::tests::TestDb;
     use crate::yaml::document;
-    use salsa::Setter;
-    use std::time::Duration;
 
     // --- Test B: classify_diag_outcome (pure) ---
 

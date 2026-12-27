@@ -3,7 +3,7 @@
 use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Range};
 
 use crate::ide::composed_calls::by_result;
-use crate::ide::diagnostics::narrow_overloads;
+use crate::ide::overloads::narrow_overloads;
 use crate::python::format::{format_class, format_function, format_method};
 use crate::python::model::DefinitionInfo;
 use crate::yaml::HydraObject;

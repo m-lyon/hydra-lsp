@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 
-use super::{create_diagnostic, diagnostic_in};
-use crate::python::model::{DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind};
+use super::diagnostic::{create_diagnostic, diagnostic_in};
+use crate::python::model::{FunctionSignature, ParameterInfo, ParameterKind};
 use crate::rules::DiagnosticRule;
 use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, Parameter, utf16_len};
 
@@ -131,7 +131,7 @@ impl<'a> ArgumentBinding<'a> {
 /// `implicit_param` is the name of the implicit first parameter (e.g. `self` / `cls`)
 /// that should be excluded from validation. Pass `None` for plain functions and
 /// static methods.
-pub(super) fn validate_parameters(
+pub(crate) fn validate_parameters(
     hydra_obj: &HydraObject,
     signature: &FunctionSignature,
     display_name: &str,
@@ -296,54 +296,6 @@ fn check_too_many_positional(binding: &ArgumentBinding, diagnostics: &mut Vec<Di
         ));
     }
 }
-
-/// Whether `signature` accepts the arguments `hydra_obj` passes: its keys,
-/// its `_args_` count and, unless it is `_partial_`, every required parameter.
-fn accepts_arguments(
-    hydra_obj: &HydraObject,
-    signature: &FunctionSignature,
-    implicit_param: Option<&str>,
-) -> bool {
-    validate_parameters(hydra_obj, signature, "", implicit_param, &HashSet::new())
-        .iter()
-        .all(|d| d.severity != Some(DiagnosticSeverity::ERROR))
-}
-
-/// The indices into `signature.overloads` of the overloads `hydra_obj`'s
-/// arguments match, in source order.
-pub fn matching_overloads(
-    hydra_obj: &HydraObject,
-    signature: &FunctionSignature,
-    implicit_param: Option<&str>,
-) -> Vec<usize> {
-    signature
-        .overloads
-        .iter()
-        .enumerate()
-        .filter(|(_, overload)| accepts_arguments(hydra_obj, overload, implicit_param))
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// Narrow the overloads of `definition`'s call signature to those matching
-/// `hydra_obj`.
-pub fn narrow_overloads(definition: &mut DefinitionInfo, hydra_obj: &HydraObject) {
-    let implicit_param = definition.implicit_param().map(str::to_owned);
-    let Some(signature) = definition.call_signature_mut() else {
-        return;
-    };
-    let matching = matching_overloads(hydra_obj, signature, implicit_param.as_deref());
-    if matching.is_empty() {
-        return;
-    }
-    let mut index = 0;
-    signature.overloads.retain(|_| {
-        let keep = matching.contains(&index);
-        index += 1;
-        keep
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

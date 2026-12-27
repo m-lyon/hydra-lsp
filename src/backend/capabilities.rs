@@ -1,13 +1,12 @@
 //! Settings, what the client can do, and the capabilities the server sends back
 //! from `initialize`, including the `experimental.hydrust` block.
 
-use tower_lsp::lsp_types::*;
-
 use super::HydraLspBackend;
 use super::pools::clamp_num_threads;
 use crate::ide::semantic_tokens::SEMANTIC_TOKEN_LEGEND;
 use crate::rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 use crate::yaml::InstantiateDefaults;
+use tower_lsp::lsp_types::*;
 
 /// Declare the per-capability feature toggles once, as
 /// `field => "settingKey", "logName"` triples.
@@ -379,7 +378,7 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
             },
         )),
         diagnostic_provider: Some(DiagnosticServerCapabilities::Options(DiagnosticOptions {
-            identifier: Some(crate::ide::diagnostics::DIAGNOSTIC_SOURCE.to_string()),
+            identifier: Some(crate::ide::diagnostics::diagnostic::DIAGNOSTIC_SOURCE.to_string()),
             // Hydra targets resolve into watched Python files, so a
             // change in one file can affect another's diagnostics.
             inter_file_dependencies: true,

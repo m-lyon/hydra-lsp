@@ -4,12 +4,12 @@ use tower_lsp::lsp_types::{
 };
 
 use super::content_modified_error;
-use super::diagnostic::document_launch_files;
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::PoolOutcome;
 use crate::backend::session::open_set;
 use crate::database::HydraDatabase;
 use crate::ide::composed_calls::DocumentCompositions;
+use crate::ide::launches::OpenLaunches;
 use crate::ide::semantic_tokens::{HydraSemanticToken, semantic_tokens, with_composed_calls};
 use crate::yaml::document;
 
@@ -46,7 +46,8 @@ impl HydraLspBackend {
         let job = move |db: &HydraDatabase, python_config| {
             let open = open_set(&docs, db);
             if let Some(launch_files) = launch_files {
-                let files = document_launch_files(db, python_config, &open, doc);
+                let known = OpenLaunches::new(db, python_config, &open);
+                let files = known.launch_files(db, python_config, doc);
                 launch_files.insert(doc, files);
             }
             let launches = DocumentCompositions::find(db, python_config, &open, doc);

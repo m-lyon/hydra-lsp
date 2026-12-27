@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
-use super::diagnostic_in;
+use super::diagnostic::diagnostic_in;
 use crate::python::call_check::{ConfigContainer, TargetCallCheck};
 use crate::rules::DiagnosticRule;
 use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, ConvertMode, HydraObject};
@@ -104,7 +104,6 @@ pub(super) fn argument_type_diagnostics(
     }
     diagnostics
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

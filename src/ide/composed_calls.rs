@@ -11,8 +11,8 @@ use crate::config::{
     ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, OpenSet, Source,
     parent_group, same_path,
 };
-use crate::context::load_project_file;
-use crate::ide::diagnostics::{OpenLaunches, composed_object, launch_label};
+use crate::ide::composed_objects::composed_object;
+use crate::ide::launches::{OpenLaunches, launch_label};
 use crate::launch_code::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
@@ -53,12 +53,7 @@ impl DocumentCompositions {
         doc: Document,
     ) -> Option<Self> {
         let path = doc.path(db)?.to_path_buf();
-        let project = load_project_file(db, python.workspace_root(db)).unwrap_or(None);
-        let known = OpenLaunches {
-            open,
-            project: project.as_ref(),
-        };
-        let launches: Vec<Launch> = known
+        let launches: Vec<Launch> = OpenLaunches::new(db, python, open)
             .compositions(db, python, doc)
             .into_iter()
             .map(|(context, composition)| Launch {

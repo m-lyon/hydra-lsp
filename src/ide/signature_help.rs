@@ -1,14 +1,13 @@
 //! Signature help for the call that a Hydra object describes.
 
-use tower_lsp::lsp_types::*;
-
 use crate::ide::composed_calls::by_result;
-use crate::ide::diagnostics::matching_overloads;
+use crate::ide::overloads::matching_overloads;
 use crate::python::format::render_params;
 use crate::python::model::{
     DefaultStyle, DefinitionInfo, FunctionSignature, ParameterInfo, ParameterKind,
 };
 use crate::yaml::{HydraObject, ResolvedParameterContext};
+use tower_lsp::lsp_types::*;
 
 /// The signature help for `hydra_object`, whose `_target_` resolved to
 /// `definition_info`, with the cursor at `param_context`.
@@ -171,7 +170,6 @@ fn signature_information(
         active_parameter: Some(active_parameter),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 
-use super::diagnostic_in;
+use super::diagnostic::diagnostic_in;
 use crate::python::definition::{TargetString, resolved_definition};
 use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::python::model::{DefinitionInfo, ResolveError};
@@ -77,7 +77,6 @@ fn target_format_hint(
         "Expected format: 'module.path.SymbolName'".to_string()
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

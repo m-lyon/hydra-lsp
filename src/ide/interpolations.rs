@@ -11,8 +11,8 @@ use tower_lsp::lsp_types::{
 use crate::compose::{Composition, NamedKey};
 use crate::config::{ComposedKind, ComposedNode, ConfigId, Source, select};
 use crate::ide::composed_calls::{ConfigPlace, DocumentCompositions, without_repeats};
-use crate::ide::diagnostics::shown_path;
 use crate::ide::hover::launches_hover;
+use crate::ide::launches::shown_path;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
