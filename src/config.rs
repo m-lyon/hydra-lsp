@@ -21,7 +21,7 @@ pub(crate) use glob::{
 };
 pub(crate) use interpolation::Interpolation;
 pub use overrides::{Override, OverrideError, OverrideKind};
-pub(crate) use overrides::{expand_sweeps, is_group_key, option_list, unquote};
+pub(crate) use overrides::{expand_sweeps, is_group_key, is_hydra_key, option_list, unquote};
 pub(crate) use path::{parent_group, path_key, same_path};
 pub(crate) use resolver::{ResolverType, resolver_type};
 pub(crate) use schema::{

@@ -12,11 +12,9 @@ use super::schema::TypeHint;
 use crate::python_location::ClassRef;
 use crate::yaml::{ConfigEntry, ConfigNode, ConfigScalar, NodeKind, Scalar, TARGET_KEY};
 
-/// One config that a composition loaded: an index into [`Composition::configs`].
+/// One config that a composition loaded: an index into the `configs` of its `Composition`.
 ///
 /// A file that the launch loads at two packages has two ids.
-///
-/// [`Composition::configs`]: crate::compose::Composition::configs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConfigId(pub(crate) u32);
 

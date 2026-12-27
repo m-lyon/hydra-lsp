@@ -351,7 +351,6 @@ impl<'a, C: Fn(Range) -> StoreCall> Visitor<'a> for StepFinder<'a, '_, C> {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

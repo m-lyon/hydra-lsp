@@ -107,7 +107,6 @@ pub(super) fn leaves_out(
     let composition = compose(db, python, context);
     composition.is_composed() && composition.errors.is_empty() && !composition.loads(path)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

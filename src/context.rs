@@ -8,12 +8,6 @@ mod launch;
 mod project;
 mod reach;
 
-pub(crate) use inferred::can_find_primary;
-pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
-pub use project::{ContextBlock, ProjectFile, load_project_file};
-pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
-pub use reach::{Reach, reach};
-
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
@@ -22,7 +16,12 @@ use crate::launch_code::{Problem, PythonCall, PythonLaunch, is_within, launch_st
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;
+pub(crate) use inferred::can_find_primary;
 use inferred::python_launches;
+pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
+pub use project::{ContextBlock, ProjectFile, load_project_file};
+pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
+pub use reach::{Reach, reach};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WildcardOptions {

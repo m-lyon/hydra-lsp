@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use super::composition::{Cause, ComposeError, ComposeErrorKind, ComposedConfig};
-use super::order::is_hydra_key;
+use super::error::{Cause, ComposeError, ComposeErrorKind};
+use super::loaded_config::ComposedConfig;
 use super::unknown::{Unknown, UnknownKind};
 use super::view::{ConfigView, Lookup};
 use crate::config::{
     Assignment, ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Interpolation,
     Mismatch, Override, OverrideKind, Source, TypeHint, ValueType, as_override_value, described,
-    equal_in_python, parse_value, select, select_mut, split_top_level, string,
+    equal_in_python, is_hydra_key, parse_value, select, select_mut, split_top_level, string,
 };
 use crate::python::environment::PythonConfig;
 use crate::python::structured_config::{is_subclass, structured_class};

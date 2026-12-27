@@ -3,10 +3,12 @@
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
-use super::composition::Cause;
-use super::order::MAX_CONFIGS;
+use super::error::Cause;
 use crate::config::{Override, same_path};
 use crate::rules::DiagnosticRule;
+
+/// A launch that loads more configs than this is not composed to the end.
+pub(super) const MAX_CONFIGS: usize = 2000;
 
 /// A part of a launch that hydrust does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]

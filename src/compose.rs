@@ -3,6 +3,9 @@
 
 pub(crate) mod composition;
 mod defaults;
+mod error;
+mod listed_default;
+mod loaded_config;
 mod merge;
 mod order;
 mod resolve;
@@ -10,15 +13,15 @@ mod search_path;
 mod unknown;
 mod view;
 
-pub use composition::{
-    Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedTarget, Composition, Inclusion,
-    NotComposed, OverrideFix, compose,
-};
+pub use composition::{ComposedTarget, Composition, NotComposed, compose};
 pub(crate) use defaults::resolve_default;
 pub use defaults::{Resolution, ResolvedDefault};
+pub use error::{Cause, ComposeError, ComposeErrorKind, OverrideFix};
+pub use loaded_config::{ComposedConfig, Inclusion};
 pub use search_path::{ConfigFile, ConfigLocation, ResolvedSearchPath};
 pub use unknown::{Unknown, UnknownKind};
 pub(crate) use view::NamedKey;
+
 /// Fixtures for the tests of config composition and of the checks that use it.
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -141,9 +144,9 @@ mod tests {
     use tower_lsp::lsp_types::{Position, Range};
 
     use crate::compose::composition::test_support::{composed, context, env, json};
-    use crate::compose::composition::{
-        Cause, ComposeErrorKind, ComposedConfig, Composition, Inclusion, NotComposed, compose,
-    };
+    use crate::compose::composition::{Composition, NotComposed, compose};
+    use crate::compose::error::{Cause, ComposeErrorKind};
+    use crate::compose::loaded_config::{ComposedConfig, Inclusion};
     use crate::compose::test_support::Fixture;
     use crate::config::{Source, VersionBase, add_editor_document};
     use crate::yaml::document::Document;

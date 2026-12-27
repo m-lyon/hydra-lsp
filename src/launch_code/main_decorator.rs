@@ -183,7 +183,6 @@ pub(super) fn read_decorator<'a>(
     main.version_base = names.version_base(call, 2);
     main
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

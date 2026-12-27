@@ -362,7 +362,6 @@ fn entry_steps(
     }
     [module, function]
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

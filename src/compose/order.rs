@@ -9,44 +9,19 @@ use std::sync::Arc;
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::Range;
 
-use super::composition::{
-    Cause, ComposeError, ComposeErrorKind, ComposedConfig, Inclusion, OverrideFix,
-};
 use super::defaults::{in_hydra_group, is_dynamic};
+use super::error::{Cause, ComposeError, ComposeErrorKind, OverrideFix};
+use super::listed_default::{ListedDefault, Options, Target};
+use super::loaded_config::{ComposedConfig, Inclusion};
 use super::search_path::ResolvedSearchPath;
-use super::unknown::{Unknown, UnknownKind};
+use super::unknown::{MAX_CONFIGS, Unknown, UnknownKind};
 use crate::config::{
     ConfigDocument, ConfigId, OpenDocuments, Override, OverrideKind, has_wildcard, is_group_key,
-    option_list, parent_group, unquote,
+    is_hydra_key, unquote,
 };
 use crate::launch_code::{Stored, StoredConfig};
 use crate::yaml::document::ParsedYaml;
-use crate::yaml::{
-    DefaultKind, DefaultOptions, DefaultsEntry, MISSING, PackageHeader, normalize_config_path,
-};
-
-/// A launch that loads more configs than this is not composed to the end.
-pub(super) const MAX_CONFIGS: usize = 2000;
-
-const GLOBAL: &str = "_global_";
-
-/// The option, or options, that a group default selects.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Options {
-    Null,
-    One(String),
-    Many(Vec<String>),
-}
-
-impl Options {
-    /// Read the value of a `group=option` override.
-    fn from_override(value: &str) -> Self {
-        match option_list(value) {
-            Some(options) => Self::Many(options),
-            None => Self::One(unquote(value.trim()).to_string()),
-        }
-    }
-}
+use crate::yaml::{DefaultKind, DefaultOptions, DefaultsEntry, MISSING};
 
 /// A choice that replaces the option of a group default: `group=option` on the command
 /// line, or an `override group: option` entry.
@@ -66,203 +41,6 @@ struct Deletion {
     index: usize,
 }
 
-/// What a default names.
-#[derive(Debug, Clone)]
-enum Target {
-    /// `group: option`, with the group as it is written.
-    Group {
-        group: String,
-        option: Option<String>,
-    },
-    /// A config by its path, as it is written.
-    Config { path: String },
-}
-
-/// One default of a defaults list, with what Hydra needs from the config that holds it.
-#[derive(Debug, Clone)]
-struct Default {
-    target: Target,
-    /// The package after `@`, as it is written.
-    package: Option<String>,
-    optional: bool,
-    /// The group of the config that holds the list.
-    parent_group: String,
-    /// The package of the config that holds the list.
-    parent_package: String,
-    included_by: Inclusion,
-    /// Where to report a problem with this default.
-    cause: Cause,
-    /// What changed the option, when it is not the one the entry writes.
-    choice: Option<Cause>,
-}
-
-impl Default {
-    fn written_path(&self) -> &str {
-        match &self.target {
-            Target::Group { group, .. } => group,
-            Target::Config { path } => path,
-        }
-    }
-
-    fn group_path(&self) -> String {
-        match &self.target {
-            Target::Group { group, .. } => absolute(&self.parent_group, group),
-            Target::Config { .. } => {
-                let config_path = self.config_path();
-                parent_group(&config_path).to_string()
-            }
-        }
-    }
-
-    fn name(&self) -> Option<&str> {
-        match &self.target {
-            Target::Group { option, .. } => option.as_deref(),
-            Target::Config { path } => path.rsplit('/').next(),
-        }
-    }
-
-    fn config_path(&self) -> String {
-        match &self.target {
-            Target::Group { option, .. } => normalize_config_path(&format!(
-                "{}/{}",
-                self.group_path(),
-                option.as_deref().unwrap_or_default()
-            )),
-            Target::Config { path } => absolute(&self.parent_group, path),
-        }
-    }
-
-    /// The package Hydra gives a config with no `@package` and no header: its group as
-    /// it is written in the entry.
-    fn relative_package(&self) -> String {
-        let written = self.written_path().trim_start_matches('/');
-        let group = match &self.target {
-            Target::Group { .. } => written,
-            Target::Config { .. } => parent_group(written),
-        };
-        dotted(group)
-    }
-
-    fn default_package(&self) -> String {
-        dotted(&self.group_path())
-    }
-
-    /// The package after `@`, with `_here_` and `_group_` resolved.
-    fn entry_package(&self) -> Option<String> {
-        let package = self.package.as_deref()?;
-        Some(if package == "_here_" {
-            String::new()
-        } else if package.contains("_group_") {
-            format!(
-                "{GLOBAL}.{}",
-                package.replace("_group_", &self.default_package())
-            )
-        } else {
-            package.to_string()
-        })
-    }
-
-    /// The package of the header `header`, which Hydra reads from the root. Below
-    /// `version_base="1.2"` (`legacy`), `_group_` is the group of the config.
-    fn header_package(&self, header: &PackageHeader, legacy: bool) -> Option<String> {
-        let header = header.package.as_str();
-        if legacy && header == "_group_" {
-            return None;
-        }
-        let absolute = if header == GLOBAL || header.starts_with("_global_.") {
-            header.to_string()
-        } else {
-            format!("{GLOBAL}.{header}")
-        };
-        Some(if legacy {
-            absolute.replace("_group_", &self.default_package())
-        } else {
-            absolute
-        })
-    }
-
-    /// The package the config is placed at. `header` is the package of its header.
-    fn final_package(&self, header: Option<String>, legacy: bool) -> String {
-        let mut package = self
-            .entry_package()
-            .or(header)
-            .unwrap_or_else(|| self.relative_package());
-        if legacy && let Some(name) = self.name() {
-            package = package.replace("_name_", name);
-        }
-        let joined = match (self.parent_package.as_str(), package.as_str()) {
-            ("", _) => package,
-            (parent, "") => parent.to_string(),
-            (parent, package) => format!("{parent}.{package}"),
-        };
-        match joined.rfind(GLOBAL) {
-            Some(index) => joined[index + GLOBAL.len()..]
-                .trim_start_matches('.')
-                .to_string(),
-            None => joined,
-        }
-    }
-
-    /// The key that an override names this default by: its group, and `@package` when
-    /// the package is not the group.
-    fn override_key(&self, legacy: bool) -> String {
-        let key = self.group_path();
-        let final_package = self.final_package(None, legacy);
-        if final_package == self.default_package() {
-            key
-        } else if final_package.is_empty() {
-            format!("{key}@{GLOBAL}")
-        } else {
-            format!("{key}@{final_package}")
-        }
-    }
-
-    fn override_fixes(&self, header_applies: bool, legacy: bool) -> Vec<OverrideFix> {
-        let written = self.written_path();
-        let can_slash = !written.starts_with('/') && !self.parent_group.is_empty();
-        let can_header = header_applies && !self.parent_package.is_empty();
-        [(false, true), (true, false), (true, true)]
-            .into_iter()
-            .filter(|&(slash, header)| (!slash || can_slash) && (!header || can_header))
-            .map(|(slash, header)| {
-                let mut fixed = self.clone();
-                let absolute_group = slash.then(|| format!("/{written}"));
-                if let Some(group) = &absolute_group {
-                    fixed.target = Target::Group {
-                        group: group.clone(),
-                        option: None,
-                    };
-                }
-                if header {
-                    fixed.parent_package = String::new();
-                }
-                OverrideFix {
-                    key: fixed.override_key(legacy),
-                    absolute_group,
-                    global_header: header,
-                }
-            })
-            .collect()
-    }
-}
-
-/// `path` from the root of the search path: relative to `parent_group` unless it starts
-/// with `/`.
-fn absolute(parent_group: &str, path: &str) -> String {
-    match path.strip_prefix('/') {
-        Some(absolute) => normalize_config_path(absolute),
-        None => normalize_config_path(&format!("{parent_group}/{path}")),
-    }
-}
-
-/// A group path as a package: `db/engine` gives `db.engine`.
-///
-/// As in Hydra, each `/` becomes a `.` and nothing else changes. So `../shared` gives
-/// `...shared`, which places the config under three empty keys.
-fn dotted(group: &str) -> String {
-    group.trim_matches('/').replace('/', ".")
-}
-
 /// The defaults tree of one config: its children in merge order. A config with no
 /// children is merged at its own place.
 struct Tree {
@@ -280,8 +58,8 @@ enum Child {
 enum Item {
     SelfConfig,
     /// An `override group: option` entry.
-    Override(Default, Options),
-    Default(Default, Vec<(String, Range)>, Options),
+    Override(ListedDefault, Options),
+    Default(ListedDefault, Vec<(String, Range)>, Options),
 }
 
 /// The configs that a launch loads, in the order Hydra merges them.
@@ -450,7 +228,7 @@ pub(super) fn merge_order(
         }
     }
 
-    let root = Default {
+    let root = ListedDefault {
         target: Target::Config {
             path: primary.to_string(),
         },
@@ -465,7 +243,7 @@ pub(super) fn merge_order(
     let appended: Vec<Item> = appended
         .into_iter()
         .map(|(index, group, options)| {
-            let default = Default {
+            let default = ListedDefault {
                 target: Target::Group {
                     group: group.to_string(),
                     option: None,
@@ -525,12 +303,6 @@ pub(super) fn merge_order(
         unknown: builder.unknown,
         config_overrides,
     }
-}
-
-/// Whether `key` is in the `hydra` group or the `hydra` package, which hydrust does not
-/// read.
-pub(super) fn is_hydra_key(key: &str) -> bool {
-    key.split(['/', '.', '@']).next() == Some("hydra")
 }
 
 fn stored_document(stored: &StoredConfig) -> (SystemPathBuf, ConfigDocument) {
@@ -593,7 +365,7 @@ impl Builder<'_> {
     ///
     /// `None` when the default adds no config: it is deleted, it selects `null`, or its
     /// config is not read.
-    fn expand(&mut self, default: Default, appended: Option<Vec<Item>>) -> Option<Tree> {
+    fn expand(&mut self, default: ListedDefault, appended: Option<Vec<Item>>) -> Option<Tree> {
         let is_group = matches!(default.target, Target::Group { .. });
         let group_path = default.group_path();
         if in_hydra_group(&group_path) {
@@ -794,7 +566,7 @@ impl Builder<'_> {
         items.extend(appended.into_iter().flatten());
         // A package after `@` in the entry that includes this config replaces its header.
         let header_applies = default.entry_package().is_none();
-        let mut last_override: Option<&Default> = None;
+        let mut last_override: Option<&ListedDefault> = None;
         for item in &items {
             let (entry, options) = match item {
                 Item::Override(entry, options) => (entry, options),
@@ -868,7 +640,7 @@ impl Builder<'_> {
     /// Expand `default` for the options it selects, and add each config to `children`.
     fn expand_options(
         &mut self,
-        mut default: Default,
+        mut default: ListedDefault,
         options: Options,
         ranges: &[(String, Range)],
         children: &mut Vec<Child>,
@@ -913,7 +685,7 @@ impl Builder<'_> {
 
     /// Record that a group default with the override key `key` was visited. Hydra
     /// rejects a launch that selects one group at one package twice.
-    fn set_known_choice(&mut self, key: Option<String>, default: &Default) {
+    fn set_known_choice(&mut self, key: Option<String>, default: &ListedDefault) {
         let Some(key) = key else {
             return;
         };
@@ -954,7 +726,7 @@ impl Builder<'_> {
         package: &str,
     ) -> Option<Item> {
         let default =
-            |target: Target, written: Option<String>, optional: bool, named: Range| Default {
+            |target: Target, written: Option<String>, optional: bool, named: Range| ListedDefault {
                 target,
                 package: written,
                 optional,
