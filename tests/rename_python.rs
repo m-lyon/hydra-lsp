@@ -276,6 +276,87 @@ async fn an_argument_of_an_untyped_callee_needs_confirmation() {
     .await;
 }
 
+#[tokio::test]
+async fn an_argument_in_a_dictionary_with_a_target_needs_confirmation() {
+    let files = [
+        (
+            "my_app.py",
+            "from hydra.utils import instantiate\n\nclass Net:\n    def __init__(self, lr): ...\n\ninstantiate({\"_target_\": \"my_app.Net\", \"lr\": 1})\nother = {\"lr\": 1}\n",
+        ),
+        ("a.yaml", "_target_: my_app.Net\nlr: 1\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "a.yaml", "|lr", "rate").await;
+    let expected = [
+        "a.yaml:2: rate: 1",
+        "my_app.py:4: def __init__(self, rate): ...",
+        "my_app.py:6: instantiate({\"_target_\": \"my_app.Net\", \"rate\": 1}) (?)",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
+const UNSELECTED: &str = "\
+from dataclasses import dataclass, replace
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+
+@dataclass
+class MySQL:
+    port: int = 3306
+
+
+@dataclass
+class Postgres:
+    port: int = 5432
+
+
+@dataclass
+class Schema:
+    port: int = 1
+
+
+@dataclass
+class Server:
+    port: int = 80
+
+
+cs = ConfigStore.instance()
+cs.store(group=\"db\", name=\"mysql\", node=MySQL)
+cs.store(group=\"db\", name=\"postgres\", node=Postgres)
+cs.store(group=\"db\", name=\"file\", node=Schema)
+cs.store(group=\"server\", name=\"apache\", node=Server)
+cs.store(group=\"server\", name=\"nginx\", node=Server)
+
+
+@hydra.main(version_base=None, config_path=\"conf\", config_name=\"config\")
+def main(cfg):
+    replace(MySQL(), port=2)
+";
+
+#[tokio::test]
+async fn a_field_changes_in_the_stored_options_that_no_launch_selects() {
+    let files = [
+        ("app.py", UNSELECTED),
+        (
+            "conf/config.yaml",
+            "defaults:\n  - db: mysql\n  - server: apache\nurl: ${db.port}\n",
+        ),
+        ("conf/db/file.yaml", "host: a\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "conf/config.yaml", "db.po|rt", "number").await;
+    let expected = [
+        "app.py:9: number: int = 3306",
+        "app.py:14: number: int = 5432",
+        "app.py:19: number: int = 1",
+        "app.py:37: replace(MySQL(), number=2) (?)",
+        "conf/config.yaml:4: url: ${db.number}",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
 const STORED: &str = "\
 from dataclasses import dataclass, field
 
@@ -399,10 +480,10 @@ class Db:
 cs = ConfigStore.instance()
 cs.store(group=\"db\", name=\"one\", node=Db(\"localhost\", (\"name\"), port))
 cs.store(group=\"db\", name=\"two\", node=Db(host=\"c\"))
-cs.store(group=\"disk\", name=\"a\", node={(\"size\"): 1})
-cs.store(group=\"disk\", name=\"b\", node={KEY: 1})
-cs.store(group=\"disk\", name=\"c\", node=dict(size=1))
-cs.store(group=\"disk\", name=\"d\", node={r\"raw\": 1})
+cs.store(group=\"a\", name=\"one\", node={(\"size\"): 1})
+cs.store(group=\"b\", name=\"one\", node={KEY: 1})
+cs.store(group=\"c\", name=\"one\", node=dict(size=1))
+cs.store(group=\"d\", name=\"one\", node={r\"raw\": 1})
 ";
     let launcher = LAUNCHER.replace("VERSION", "None");
     let launcher = format!("import app\n{launcher}");
@@ -412,7 +493,7 @@ cs.store(group=\"disk\", name=\"d\", node={r\"raw\": 1})
         ("app.py", code),
         (
             "conf/config.yaml",
-            "defaults:\n  - db: one\n  - disk@a: a\n  - disk@b: b\n  - disk@c: c\n  - disk@d: d\nurl: ${db.host}-${db.name}-${db.port}\nsizes: ${a.size}-${b.size}-${c.size}-${d.raw}\n",
+            "defaults:\n  - db: one\n  - a: one\n  - b: one\n  - c: one\n  - d: one\nurl: ${db.host}-${db.name}-${db.port}\nsizes: ${a.size}-${b.size}-${c.size}-${d.raw}\n",
         ),
     ];
     let mut ctx = workspace(&files, true).await;
@@ -444,7 +525,7 @@ cs.store(group=\"disk\", name=\"d\", node={r\"raw\": 1})
             (
                 ("conf/config.yaml", "a.si|ze", "width"),
                 &[
-                    "app.py:17: cs.store(group=\"disk\", name=\"a\", node={(\"width\"): 1})",
+                    "app.py:17: cs.store(group=\"a\", name=\"one\", node={(\"width\"): 1})",
                     "conf/config.yaml:8: sizes: ${a.width}-${b.size}-${c.size}-${d.raw}",
                 ],
             ),
@@ -452,15 +533,15 @@ cs.store(group=\"disk\", name=\"d\", node={r\"raw\": 1})
                 ("conf/config.yaml", "b.si|ze", "width"),
                 &[
                     "app.py:6: KEY = \"width\"",
-                    "app.py:17: cs.store(group=\"disk\", name=\"a\", node={(\"width\"): 1}) (?)",
+                    "app.py:17: cs.store(group=\"a\", name=\"one\", node={(\"width\"): 1}) (?)",
                     "conf/config.yaml:8: sizes: ${a.size}-${b.width}-${c.size}-${d.raw}",
                 ],
             ),
             (
                 ("conf/config.yaml", "c.si|ze", "width"),
                 &[
-                    "app.py:17: cs.store(group=\"disk\", name=\"a\", node={(\"width\"): 1}) (?)",
-                    "app.py:19: cs.store(group=\"disk\", name=\"c\", node=dict(width=1))",
+                    "app.py:17: cs.store(group=\"a\", name=\"one\", node={(\"width\"): 1}) (?)",
+                    "app.py:19: cs.store(group=\"c\", name=\"one\", node=dict(width=1))",
                     "conf/config.yaml:8: sizes: ${a.size}-${b.size}-${c.width}-${d.raw}",
                 ],
             ),

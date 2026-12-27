@@ -36,7 +36,7 @@ const KEY_FUNCTIONS: [&str; 7] = [
 /// The functions that take a config as a dictionary.
 const DICT_FUNCTIONS: [&str; 4] = ["store", "create", "merge", "update"];
 /// The functions that give their arguments to another function.
-const FORWARDERS: [&str; 3] = ["instantiate", "call", "partial"];
+const FORWARDERS: [&str; 4] = ["instantiate", "call", "partial", "replace"];
 
 /// The names that change.
 #[derive(Debug, Default)]
@@ -478,9 +478,18 @@ impl<'a> Visitor<'a> for UseFinder<'_> {
                 self.literal(&subscript.slice, true, false);
             }
             Expr::Dict(dict) => {
+                let mut has_target = false;
                 for item in &dict.items {
                     if item.key.as_ref().and_then(string) == Some(TARGET_KEY) {
+                        has_target = true;
                         self.literal(&item.value, false, true);
+                    }
+                }
+                if has_target && self.owned.has_parameters {
+                    for key in dict.items.iter().filter_map(|item| item.key.as_ref()) {
+                        if string(key) == Some(self.wanted) {
+                            self.literal(key, true, false);
+                        }
                     }
                 }
             }
