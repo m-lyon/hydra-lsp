@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::Diagnostic;
+use tower_lsp::lsp_types::{Diagnostic, Range};
 
 use super::diagnostic::rule_diagnostic;
 use crate::python::model::{FunctionSignature, ParameterInfo, ParameterKind};
@@ -13,13 +13,36 @@ struct KeywordArg<'a> {
     key_start: u32,
 }
 
+/// The part of a call that a [`Problem`] is about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subject<'a> {
+    Keyword(&'a str),
+    MissingParameter(&'a str),
+    PositionalArguments,
+}
+
+/// A reason why a signature does not accept a call, or a hint on how it does.
+struct Problem<'a> {
+    rule: DiagnosticRule,
+    subject: Subject<'a>,
+    range: Range,
+    message: String,
+    /// If the overloads give different problems for one subject, the highest rank is reported.
+    rank: usize,
+    ignored: bool,
+}
+
+impl Problem<'_> {
+    fn is_error(&self) -> bool {
+        self.rule != DiagnosticRule::KwargsArgument
+    }
+}
+
 /// How a node's keys and `_args_` bind to a signature's parameters. Argument
 /// types are checked by ty instead, in [`crate::ide::call_check`].
 struct ArgumentBinding<'a> {
     hydra_obj: &'a HydraObject,
     display_name: &'a str,
-    /// The rules that are off for the file. `None` when no rule is off, also not for a node.
-    suppressions: Option<&'a HashSet<DiagnosticRule>>,
     params: Vec<&'a ParameterInfo>,
     has_var_positional: bool,
     has_var_keyword: bool,
@@ -33,7 +56,6 @@ impl<'a> ArgumentBinding<'a> {
         signature: &'a FunctionSignature,
         display_name: &'a str,
         implicit_param: Option<&str>,
-        suppressions: Option<&'a HashSet<DiagnosticRule>>,
     ) -> Self {
         let has_kind = |kind| signature.parameters.iter().any(|p| p.kind == kind);
         let keywords = hydra_obj
@@ -51,11 +73,11 @@ impl<'a> ArgumentBinding<'a> {
         ArgumentBinding {
             hydra_obj,
             display_name,
-            suppressions,
+            // Overloads can give the implicit parameter different names, so it is not compared.
             params: signature
                 .parameters
                 .iter()
-                .filter(|p| Some(p.name.as_str()) != implicit_param)
+                .skip(usize::from(implicit_param.is_some()))
                 .collect(),
             has_var_positional: has_kind(ParameterKind::VarPositional),
             has_var_keyword: has_kind(ParameterKind::VarKeyword),
@@ -68,26 +90,17 @@ impl<'a> ArgumentBinding<'a> {
         }
     }
 
-    /// Whether `rule` is off for the whole file or this node.
-    fn rule_suppressed(&self, rule: DiagnosticRule) -> bool {
-        self.suppressions
-            .is_some_and(|rules| self.hydra_obj.rule_suppressed(rule, rules))
-    }
-
-    /// Whether `rule` is off for `arg`, which may also suppress it itself.
-    fn suppressed_at(&self, rule: DiagnosticRule, arg: &KeywordArg) -> bool {
-        self.rule_suppressed(rule)
-            || self.suppressions.is_some() && arg.param.suppressed_rules.contains(&rule)
-    }
-
-    /// A diagnostic on `arg`'s key.
-    fn at_key(&self, arg: &KeywordArg, rule: DiagnosticRule, message: String) -> Diagnostic {
+    /// A problem with `arg`, reported on its key.
+    fn at_key(&self, arg: &KeywordArg<'a>, rule: DiagnosticRule, message: String) -> Problem<'a> {
         let key_end = arg.key_start + utf16_len(arg.key);
-        rule_diagnostic(
-            line_range(arg.param.line, arg.key_start, key_end),
+        Problem {
             rule,
+            subject: Subject::Keyword(arg.key),
+            range: line_range(arg.param.line, arg.key_start, key_end),
             message,
-        )
+            rank: usize::from(rule != DiagnosticRule::UnknownArgument),
+            ignored: arg.param.suppressed_rules.contains(&rule),
+        }
     }
 
     /// The named parameter `name`, if the signature has one a keyword can
@@ -121,7 +134,8 @@ impl<'a> ArgumentBinding<'a> {
     }
 }
 
-/// Validate parameters against a function signature.
+/// Validate parameters against a function signature, or against each overload of one that has no
+/// implementation, such as in a stub.
 ///
 /// `implicit_param` is the name of the implicit first parameter (e.g. `self` / `cls`)
 /// that should be excluded from validation. Pass `None` for plain functions and
@@ -133,14 +147,22 @@ pub(crate) fn validate_parameters(
     implicit_param: Option<&str>,
     suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
-    let binding = ArgumentBinding::new(
-        hydra_obj,
-        signature,
-        display_name,
-        implicit_param,
-        Some(suppressions),
-    );
-    problems(&binding, signature)
+    let problems_with = |signature| {
+        let binding = ArgumentBinding::new(hydra_obj, signature, display_name, implicit_param);
+        let mut found = problems(&binding);
+        found.retain(|it| !it.ignored && !hydra_obj.rule_suppressed(it.rule, suppressions));
+        found
+    };
+    let found = if signature.is_overloaded {
+        let by_overload = signature.overloads.iter().map(problems_with).collect();
+        overload_problems(hydra_obj, display_name, by_overload)
+    } else {
+        problems_with(signature)
+    };
+    found
+        .into_iter()
+        .map(|found| rule_diagnostic(found.range, found.rule, found.message))
+        .collect()
 }
 
 /// Whether `signature` accepts the arguments that `hydra_obj` passes: its keys, its `_args_`
@@ -151,30 +173,159 @@ pub(crate) fn accepts_arguments(
     signature: &FunctionSignature,
     implicit_param: Option<&str>,
 ) -> bool {
-    let binding = ArgumentBinding::new(hydra_obj, signature, "", implicit_param, None);
-    problems(&binding, signature)
-        .iter()
-        .all(|found| DiagnosticRule::of(found) == Some(DiagnosticRule::KwargsArgument))
+    let binding = ArgumentBinding::new(hydra_obj, signature, "", implicit_param);
+    !problems(&binding).iter().any(Problem::is_error)
 }
 
-fn problems(binding: &ArgumentBinding, signature: &FunctionSignature) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
+/// The problems of the call of `hydra_obj`, from the problems that each overload has with it.
+/// There are none if one overload accepts the call.
+fn overload_problems<'a>(
+    hydra_obj: &HydraObject,
+    display_name: &str,
+    mut by_overload: Vec<Vec<Problem<'a>>>,
+) -> Vec<Problem<'a>> {
+    for problems in &mut by_overload {
+        problems.retain(Problem::is_error);
+    }
+    if by_overload.iter().any(Vec::is_empty) {
+        return Vec::new();
+    }
+    let shared = shared_problems(&by_overload);
+    if by_overload.is_empty() || !shared.is_empty() {
+        return shared;
+    }
+    vec![no_overload_accepts(hydra_obj, display_name, &by_overload)]
+}
 
-    // An overloaded symbol is only represented here by its first declaration,
-    // so parameter validation is not correct.
-    if signature.is_overloaded {
-        return diagnostics;
+/// The problems with a subject that every overload has a problem with.
+fn shared_problems<'a>(by_overload: &[Vec<Problem<'a>>]) -> Vec<Problem<'a>> {
+    let Some((first, others)) = by_overload.split_first() else {
+        return Vec::new();
+    };
+    first
+        .iter()
+        .filter_map(|found| {
+            let mut reported = found;
+            for problems in others {
+                let same = problems
+                    .iter()
+                    .find(|other| other.subject == found.subject)?;
+                if same.rank > reported.rank {
+                    reported = same;
+                }
+            }
+            Some(Problem {
+                message: reported.message.clone(),
+                // Two entries can have the same key.
+                range: found.range,
+                ..*reported
+            })
+        })
+        .collect()
+}
+
+/// The problem of a call that no overload accepts, when each one has a different reason.
+fn no_overload_accepts<'a>(
+    hydra_obj: &HydraObject,
+    display_name: &str,
+    by_overload: &[Vec<Problem<'a>>],
+) -> Problem<'a> {
+    // The arguments that each overload still needs, if that is all it needs.
+    let mut needed: Vec<Vec<&str>> = Vec::new();
+    let mut rejected: Vec<&str> = Vec::new();
+    let mut rejection = DiagnosticRule::UnknownArgument;
+    let mut rank = 0;
+    for problems in by_overload {
+        let mut missing = Vec::new();
+        let mut is_missing_only = true;
+        for found in problems {
+            let argument = match found.subject {
+                Subject::MissingParameter(name) => {
+                    missing.push(name);
+                    continue;
+                }
+                Subject::Keyword(key) => key,
+                Subject::PositionalArguments => ARGS_KEY,
+            };
+            is_missing_only = false;
+            if !rejected.contains(&argument) {
+                rejected.push(argument);
+            }
+            if found.rank > rank {
+                (rejection, rank) = (found.rule, found.rank);
+            }
+        }
+        if is_missing_only && !needed.contains(&missing) {
+            needed.push(missing);
+        }
     }
 
-    check_positional_only_keywords(binding, &mut diagnostics);
-    check_unknown_keywords(binding, &mut diagnostics);
-    check_missing_arguments(binding, &mut diagnostics);
-    check_already_assigned(binding, &mut diagnostics);
-    check_too_many_positional(binding, &mut diagnostics);
-    diagnostics
+    let quoted = |names: &[&str]| {
+        let names: Vec<_> = names.iter().map(|name| format!("'{name}'")).collect();
+        names.join(" and ")
+    };
+    let (rule, message) = if needed.is_empty() {
+        let position = |argument: &&str| {
+            let mut keys = hydra_obj.parameters.iter().map(Parameter::key);
+            keys.position(|key| key == Some(*argument))
+        };
+        rejected.sort_by_key(position);
+        let message = format!(
+            "No overload of '{display_name}' accepts {} together",
+            quoted(&rejected)
+        );
+        (rejection, message)
+    } else {
+        // An overload that needs more than another one is not worth a mention.
+        let all = needed.clone();
+        needed.retain(|names| {
+            !all.iter()
+                .any(|other| other.len() < names.len() && other.iter().all(|it| names.contains(it)))
+        });
+        let message = match needed.as_slice() {
+            [names] => format!(
+                "Missing required {} {} for '{display_name}'",
+                if names.len() == 1 {
+                    "parameter"
+                } else {
+                    "parameters"
+                },
+                quoted(names)
+            ),
+            _ => {
+                let choices: Vec<_> = needed.iter().map(|names| quoted(names)).collect();
+                format!(
+                    "Missing required parameters for '{display_name}': {}",
+                    choices.join(", or ")
+                )
+            }
+        };
+        (DiagnosticRule::MissingArgument, message)
+    };
+    Problem {
+        rule,
+        subject: Subject::PositionalArguments,
+        range: hydra_obj.target_range(),
+        message,
+        rank: 0,
+        ignored: false,
+    }
 }
 
-fn check_positional_only_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
+fn problems<'a>(binding: &ArgumentBinding<'a>) -> Vec<Problem<'a>> {
+    let mut problems = Vec::new();
+    check_positional_only_keywords(binding, &mut problems);
+    check_unknown_keywords(binding, &mut problems);
+    check_missing_arguments(binding, &mut problems);
+    check_already_assigned(binding, &mut problems);
+    check_too_many_positional(binding, &mut problems);
+    problems
+}
+
+fn check_positional_only_keywords<'a>(
+    binding: &ArgumentBinding<'a>,
+    problems: &mut Vec<Problem<'a>>,
+) {
     if binding.has_var_keyword {
         return;
     }
@@ -183,8 +334,8 @@ fn check_positional_only_keywords(binding: &ArgumentBinding, diagnostics: &mut V
         let positional_only = binding
             .named(arg.key)
             .is_some_and(|p| p.kind == ParameterKind::PositionalOnly);
-        if positional_only && !binding.suppressed_at(rule, arg) {
-            diagnostics.push(binding.at_key(
+        if positional_only {
+            problems.push(binding.at_key(
                 arg,
                 rule,
                 format!(
@@ -196,7 +347,7 @@ fn check_positional_only_keywords(binding: &ArgumentBinding, diagnostics: &mut V
     }
 }
 
-fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
+fn check_unknown_keywords<'a>(binding: &ArgumentBinding<'a>, problems: &mut Vec<Problem<'a>>) {
     let rule = DiagnosticRule::UnknownArgument;
     let kwargs_rule = DiagnosticRule::KwargsArgument;
     let mut hinted = HashSet::new();
@@ -205,18 +356,16 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
             continue;
         }
         if !binding.has_var_keyword {
-            if !binding.suppressed_at(rule, arg) {
-                diagnostics.push(binding.at_key(
-                    arg,
-                    rule,
-                    format!(
-                        "Unknown parameter '{}' for '{}'",
-                        arg.key, binding.display_name
-                    ),
-                ));
-            }
-        } else if hinted.insert(arg.key) && !binding.suppressed_at(kwargs_rule, arg) {
-            diagnostics.push(binding.at_key(
+            problems.push(binding.at_key(
+                arg,
+                rule,
+                format!(
+                    "Unknown parameter '{}' for '{}'",
+                    arg.key, binding.display_name
+                ),
+            ));
+        } else if hinted.insert(arg.key) {
+            problems.push(binding.at_key(
                 arg,
                 kwargs_rule,
                 format!("Parameter '{}' will be passed via **kwargs", arg.key),
@@ -225,9 +374,9 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
     }
 }
 
-fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
+fn check_missing_arguments<'a>(binding: &ArgumentBinding<'a>, problems: &mut Vec<Problem<'a>>) {
     let rule = DiagnosticRule::MissingArgument;
-    if binding.hydra_obj.may_be_partial() || binding.rule_suppressed(rule) {
+    if binding.hydra_obj.may_be_partial() {
         return;
     }
     for param in &binding.params {
@@ -251,16 +400,19 @@ fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diag
                     param.name, binding.display_name
                 )
             };
-            diagnostics.push(rule_diagnostic(
-                binding.hydra_obj.target_range(),
+            problems.push(Problem {
                 rule,
+                subject: Subject::MissingParameter(&param.name),
+                range: binding.hydra_obj.target_range(),
                 message,
-            ));
+                rank: 0,
+                ignored: false,
+            });
         }
     }
 }
 
-fn check_already_assigned(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
+fn check_already_assigned<'a>(binding: &ArgumentBinding<'a>, problems: &mut Vec<Problem<'a>>) {
     let rule = DiagnosticRule::ParameterAlreadyAssigned;
     let mut seen = HashSet::new();
     for arg in &binding.keywords {
@@ -270,8 +422,8 @@ fn check_already_assigned(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
         let assigned_twice = binding
             .positionally_covered()
             .any(|p| p.name == arg.key && p.kind != ParameterKind::PositionalOnly);
-        if assigned_twice && !binding.suppressed_at(rule, arg) {
-            diagnostics.push(binding.at_key(
+        if assigned_twice {
+            problems.push(binding.at_key(
                 arg,
                 rule,
                 format!(
@@ -283,22 +435,24 @@ fn check_already_assigned(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
     }
 }
 
-fn check_too_many_positional(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagnostic>) {
+fn check_too_many_positional<'a>(binding: &ArgumentBinding<'a>, problems: &mut Vec<Problem<'a>>) {
     let rule = DiagnosticRule::TooManyPositionalArguments;
     let capacity = binding.positional_params().count();
     if binding.num_positional_args > capacity
         && !binding.has_var_positional
-        && !binding.rule_suppressed(rule)
         && let Some(ref hp) = binding.hydra_obj.args
     {
-        diagnostics.push(rule_diagnostic(
-            line_range(hp.line, hp.key_start, hp.key_start + ARGS_KEY.len() as u32),
+        problems.push(Problem {
             rule,
-            format!(
+            subject: Subject::PositionalArguments,
+            range: line_range(hp.line, hp.key_start, hp.key_start + ARGS_KEY.len() as u32),
+            message: format!(
                 "'{}' takes {} positional argument(s) but {} were given via _args_",
                 binding.display_name, capacity, binding.num_positional_args
             ),
-        ));
+            rank: capacity,
+            ignored: false,
+        });
     }
 }
 
@@ -307,8 +461,11 @@ mod tests {
     use tower_lsp::lsp_types::DiagnosticSeverity;
 
     use super::*;
-    use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param};
+    use crate::ide::diagnostics::test_support::{
+        build_hydra_object, codes, make_param, test_env, validate_document,
+    };
     use crate::python::test_support::{sig_for, sig_param};
+    use crate::yaml::document::Document;
     use crate::yaml::{ConfigValue, HydraParameter, KeywordValue, YamlValue};
 
     /// The diagnostics of `object` with no rule off. `implicit` is the parameter that Python fills.
@@ -792,25 +949,118 @@ mod tests {
         );
     }
 
-    /// An overloaded symbol is only represented by its first declaration, so
-    /// nothing about the arguments can be checked against it.
-    #[test]
-    fn test_overloaded_signature_skips_argument_validation() {
-        let hydra_obj = build_hydra_object(
-            "mod.f",
-            vec![make_param("not_a_param", YamlValue::Integer(1), 1)],
-            0,
-            0,
-            0,
-            false,
-        );
-        let mut signature = sig_for(
-            "f",
-            vec![sig_param("a", ParameterKind::PositionalOrKeyword)],
-        );
-        signature.is_overloaded = true;
+    // ==================== overloads with no implementation ====================
 
-        let diagnostics = check(&hydra_obj, &signature, None);
-        assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+    /// `code: message` of each diagnostic for `arguments`, the lines of a node, when it calls
+    /// `f`, whose overloads in a stub have the parameters `overloads`.
+    fn reports(overloads: &[&str], arguments: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let stub: String = overloads
+            .iter()
+            .map(|parameters| format!("@overload\ndef f({parameters}): ...\n"))
+            .collect();
+        let stub = format!("from typing import overload\n{stub}");
+        std::fs::write(dir.path().join("stub.pyi"), stub).unwrap();
+        let (db, config) = test_env(Some(dir.path()));
+        let doc = Document::new(&db, format!("f:\n  _target_: stub.f\n{arguments}"), 0, None);
+        let mut found: Vec<_> = validate_document(&db, doc, config)
+            .into_iter()
+            .map(|found| {
+                let rule = DiagnosticRule::of(&found).expect("a rule");
+                format!("{}: {}", rule.as_code(), found.message)
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_call_that_one_overload_accepts_is_clean() {
+        let overloads = ["a: int", "a: int, b: int", "*, c: int"];
+        for arguments in [
+            "  a: 1\n",
+            "  a: 1\n  b: 1\n",
+            "  c: 1\n",
+            "  _partial_: true\n",
+        ] {
+            assert!(reports(&overloads, arguments).is_empty(), "{arguments}");
+        }
+    }
+
+    #[test]
+    fn a_problem_that_every_overload_has_is_reported() {
+        let overloads = ["a: int", "a: int, b: int"];
+        assert_eq!(
+            reports(&overloads, ""),
+            ["missing-argument: Missing required parameter 'a' for 'f'"]
+        );
+        assert_eq!(
+            reports(&overloads, "  a: 1\n  z: 1\n"),
+            ["unknown-argument: Unknown parameter 'z' for 'f'"]
+        );
+        assert_eq!(
+            reports(&overloads, "  _args_: [1, 2, 3]\n"),
+            [
+                "too-many-positional-arguments: 'f' takes 2 positional argument(s) but 3 were given via _args_"
+            ]
+        );
+        assert_eq!(
+            reports(&overloads, "  _args_: [1]\n  a: 1\n"),
+            [
+                "parameter-already-assigned: 'f' got multiple values for argument 'a' (already provided positionally via _args_)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_most_specific_reason_against_a_key_is_reported() {
+        assert_eq!(
+            reports(&["", "x: int = 0, /"], "  x: 1\n"),
+            [
+                "positional-only-parameter: Parameter 'x' of 'f' is positional-only; pass it via _args_"
+            ]
+        );
+    }
+
+    #[test]
+    fn overloads_that_need_different_arguments_are_named_together() {
+        assert_eq!(
+            reports(&["a: int", "b: int, c: int", "*, a: int, d: int"], ""),
+            ["missing-argument: Missing required parameters for 'f': 'a', or 'b' and 'c'"]
+        );
+        assert_eq!(
+            reports(&["a: int", "b: int, c: int"], "  b: 1\n"),
+            ["missing-argument: Missing required parameter 'c' for 'f'"]
+        );
+    }
+
+    #[test]
+    fn arguments_that_no_overload_accepts_together_are_reported() {
+        assert_eq!(
+            reports(&["a: int", "b: int"], "  a: 1\n  b: 1\n"),
+            ["unknown-argument: No overload of 'f' accepts 'a' and 'b' together"]
+        );
+        let ignored = "  a: 1\n  b: 1  # hydrust: ignore[unknown-argument]\n";
+        assert!(reports(&["a: int", "b: int"], ignored).is_empty());
+    }
+
+    #[test]
+    fn an_ignored_key_does_not_change_the_other_reports() {
+        let ignored = "  a: 1\n  z: 1  # hydrust: ignore[unknown-argument]\n";
+        assert!(reports(&["a: int", "a: int, b: int"], ignored).is_empty());
+    }
+
+    #[test]
+    fn a_suppressed_problem_does_not_hide_a_missing_argument() {
+        let ignored = "  z: 1  # hydrust: ignore[unknown-argument]\n";
+        assert_eq!(
+            reports(&["a: int", "b: int"], ignored),
+            ["missing-argument: Missing required parameters for 'f': 'a', or 'b'"]
+        );
+    }
+
+    #[test]
+    fn a_key_that_an_overload_takes_as_kwargs_is_clean() {
+        assert!(reports(&["a: int", "**kwargs: int"], "  z: 1\n").is_empty());
     }
 }
