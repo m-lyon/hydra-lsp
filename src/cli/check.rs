@@ -3,26 +3,26 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use colored::Colorize;
-use ruff_db::files::{File, FilePath};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 use tracing::{debug, error, info, warn};
 
 use hydrust::{
     Document, DocumentContexts, DocumentLaunches, FileContext, FileContexts, HydraDatabase,
-    InstantiateDefaults, Launch, LaunchCheck, NoOpenDocuments, OpenSet, Place, ProjectFile,
-    PythonConfig, ResolveError, RuleSeverities, WildcardOptions, check_launch,
-    document_file_contexts, format_params_brief, is_hydra_text, label_disagreements,
-    load_project_file, parsed_yaml, sort_and_deduplicate, validate_document_in_contexts,
+    InstantiateDefaults, Launch, LaunchCheck, LaunchDiagnostic, NoOpenDocuments, OpenSet, Place,
+    ProjectFile, PythonConfig, RuleSeverities, WildcardOptions, check_launch,
+    document_file_contexts, is_hydra_text, label_disagreements, load_project_file, parsed_yaml,
+    sort_and_deduplicate, validate_document_in_contexts,
 };
 
 use crate::args::CheckOptions;
 use crate::output::emit;
 use crate::targets::{CheckTarget, collect_targets, display_path, resolve_workspace_root};
+use crate::trace::trace_target_resolution;
 
 /// The outcome of checking one file.
 pub(crate) struct FileReport {
@@ -35,6 +35,24 @@ pub(crate) struct FileReport {
 }
 
 impl FileReport {
+    fn checked(path: String, diagnostics: Vec<Diagnostic>) -> Self {
+        Self {
+            path,
+            diagnostics,
+            failure: None,
+            failure_code: None,
+        }
+    }
+
+    fn failed(path: String, failure: String, code: &'static str) -> Self {
+        Self {
+            path,
+            diagnostics: Vec::new(),
+            failure: Some(failure),
+            failure_code: Some(code),
+        }
+    }
+
     pub(crate) fn error_count(&self) -> usize {
         let parse_failure = usize::from(self.failure.is_some());
         parse_failure
@@ -72,42 +90,6 @@ enum Primary {
     },
 }
 
-/// Find the primary config of `launch`.
-fn primary_target(
-    launch: &Launch,
-    db: &HydraDatabase,
-    python_config: PythonConfig,
-    base: &SystemPath,
-) -> anyhow::Result<Primary> {
-    let contexts = launch
-        .contexts(db, python_config, base)
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let context = contexts.first().expect("a launch has a context");
-    let Some(primary) = &context.primary_config else {
-        anyhow::bail!(
-            "No primary config: give one with -cn, or name code that gives `config_name`"
-        );
-    };
-    let search_path = context.resolve(db, python_config, &NoOpenDocuments);
-    let Some(file) = context.primary_file(db, &NoOpenDocuments, &search_path) else {
-        if let Some((path, range)) = search_path.stored_at(primary) {
-            return Ok(Primary::Stored {
-                contexts: FileContexts::explicit(contexts),
-                path,
-                range,
-            });
-        }
-        anyhow::bail!("Could not find the primary config `{primary}` on the config search path");
-    };
-    let path = file.path.as_std_path().to_path_buf();
-    let bases: Vec<PathBuf> = vec![base.as_std_path().to_path_buf()];
-    Ok(Primary::File(CheckTarget {
-        display: display_path(&path, &bases),
-        path,
-        explicit: true,
-    }))
-}
-
 /// What to check.
 pub(crate) enum Input {
     /// `hydrust check`: files and directories, in their declared contexts.
@@ -117,6 +99,16 @@ pub(crate) enum Input {
     },
     /// `hydrust check call`: the primary config of a launch.
     Launch(Launch),
+}
+
+/// What every step of a check needs.
+struct Checker<'a> {
+    args: &'a CheckOptions,
+    db: HydraDatabase,
+    workspace: SystemPathBuf,
+    python_config: PythonConfig,
+    rule_levels: &'a RuleSeverities,
+    defaults: InstantiateDefaults,
 }
 
 pub(crate) fn run(
@@ -133,49 +125,12 @@ pub(crate) fn run(
     // error regardless of what happens to be on disk.
     let workspace_root = resolve_workspace_root(args)?;
     if targets.is_empty() && matches!(input, Input::Paths { .. }) {
-        eprintln!(
-            "{}: no YAML files found in the given path(s)",
-            "warning".yellow().bold()
-        );
+        warn_user("no YAML files found in the given path(s)");
         emit(args.format, &[])?;
         return Ok(0);
     }
 
-    info!("Workspace root: {}", workspace_root.display());
-
-    // Environment discovery resolves relative paths against the workspace
-    // root, which is not the current directory when a single file is checked.
-    // Not canonicalized: a venv's interpreter is a symlink to the base Python.
-    let python_interpreter = args
-        .python
-        .as_ref()
-        .map(std::path::absolute)
-        .transpose()
-        .context("Failed to resolve --python path")?
-        .map(|p| p.to_string_lossy().to_string());
-    if let Some(ref py) = python_interpreter {
-        info!("Python interpreter: {}", py);
-    }
-
-    let defaults = InstantiateDefaults {
-        convert: args.convert.parse().expect("validated by clap"),
-        recursive: args.recursive,
-    };
-
-    let db_root = workspace_root.to_str().unwrap_or(".");
-    let mut db = HydraDatabase::new(ruff_db::system::SystemPath::new(db_root));
-    // A one-shot check never syncs files, so every file created from here on
-    // can be `NEVER_CHANGE`.
-    ruff_db::Db::files(&db).freeze();
-    let workspace_path = SystemPathBuf::from(workspace_root.to_string_lossy().into_owned());
-    let python_config = PythonConfig::with_config_store(
-        &db,
-        workspace_path.clone(),
-        python_interpreter.clone().map(SystemPathBuf::from),
-        !args.no_config_store,
-    );
-    db.set_python_config(python_config);
-
+    let checker = Checker::new(args, &workspace_root, rule_levels)?;
     // Canonical, as the paths of the targets are.
     let current_directory = std::env::current_dir()?.canonicalize()?;
     let current_directory = SystemPathBuf::from_path_buf(current_directory).map_err(|path| {
@@ -185,16 +140,15 @@ pub(crate) fn run(
     let mut stored = Vec::new();
     let source = match input {
         Input::Paths { wildcards, .. } => {
-            project =
-                load_project_file(&db, &workspace_path).map_err(|error| anyhow::anyhow!(error))?;
+            project = load_project_file(&checker.db, &checker.workspace)
+                .map_err(|error| anyhow::anyhow!(error))?;
             ContextSource::Declared {
                 project: project.as_ref(),
                 wildcards: *wildcards,
             }
         }
         Input::Launch(launch) => {
-            let primary = primary_target(launch, &db, python_config, &current_directory)?;
-            match primary {
+            match checker.primary_target(launch, &current_directory)? {
                 Primary::File(target) => targets.push(target),
                 Primary::Stored {
                     contexts,
@@ -215,86 +169,76 @@ pub(crate) fn run(
     };
     info!("Checking {} file(s)", targets.len());
 
-    let mut reports = Vec::with_capacity(targets.len());
-    let mut not_hydra = 0usize;
-    let mut vanished = 0usize;
+    let mut outcomes = Outcomes::default();
     let mut files = Vec::with_capacity(targets.len());
     for target in &targets {
-        match read_target(target, &db, python_config, &source) {
+        match checker.read_target(target, &source) {
             Ok(file) => files.push(file),
-            Err(CheckOutcome::Report(report)) => reports.push(report),
-            Err(CheckOutcome::NotHydra) => not_hydra += 1,
-            Err(CheckOutcome::Vanished) => vanished += 1,
+            Err(outcome) => outcomes.add(outcome),
         }
     }
-
-    let mut launches =
-        launch_diagnostics(&db, python_config, rule_levels, defaults, &files, &stored);
+    let mut launches = checker.launch_diagnostics(&files, &stored);
     for file in &files {
-        let path = file.doc.path(&db).map(|path| path.as_str().to_string());
+        let path = file.doc.path(&checker.db);
         let file_launches = path
-            .and_then(|path| launches.remove(&path))
+            .and_then(|path| launches.remove(path.as_str()))
             .unwrap_or_default();
-        match check_file(
-            file,
-            args,
-            &db,
-            python_config,
-            rule_levels,
-            defaults,
-            &file_launches,
-        ) {
-            CheckOutcome::Report(report) => reports.push(report),
-            CheckOutcome::NotHydra => not_hydra += 1,
-            CheckOutcome::Vanished => vanished += 1,
-        }
+        outcomes.add(checker.check_file(file, &file_launches));
     }
-    // The launches also report in files outside the given paths.
-    let bases = [current_directory.as_std_path().to_path_buf()];
-    let mut outside: Vec<_> = launches.into_iter().collect();
-    outside.sort_by(|a, b| a.0.cmp(&b.0));
-    for (path, launches) in outside {
-        let mut diagnostics = launches.diagnostics;
-        sort_and_deduplicate(&mut diagnostics);
-        let diagnostics = rule_levels.apply(diagnostics);
-        if diagnostics.is_empty() {
-            continue;
-        }
-        reports.push(FileReport {
-            path: display_path(std::path::Path::new(&path), &bases),
-            diagnostics,
-            failure: None,
-            failure_code: None,
-        });
-    }
-
-    if reports.is_empty() {
-        if not_hydra > 0 {
-            eprintln!(
-                "{}: found {} YAML file(s), but none appear to be Hydra configs",
-                "warning".yellow().bold(),
-                not_hydra
-            );
-        }
-        if vanished > 0 {
-            eprintln!(
-                "{}: {} file(s) disappeared before they could be checked",
-                "warning".yellow().bold(),
-                vanished
-            );
-        }
-    }
-
-    emit(args.format, &reports)?;
+    outcomes
+        .reports
+        .extend(checker.outside_reports(launches, &current_directory));
+    outcomes.warn_if_nothing_checked();
+    emit(args.format, &outcomes.reports)?;
 
     // Return exit code: 0 if no errors, 1 if there are errors
-    let error_count: usize = reports.iter().map(FileReport::error_count).sum();
+    let error_count: usize = outcomes.reports.iter().map(FileReport::error_count).sum();
     if error_count > 0 {
         info!("Found {} error(s)", error_count);
         Ok(1)
     } else {
         info!("No errors found");
         Ok(0)
+    }
+}
+
+fn warn_user(message: impl std::fmt::Display) {
+    eprintln!("{}: {message}", "warning".yellow().bold());
+}
+
+/// The outcomes of all the files.
+#[derive(Default)]
+struct Outcomes {
+    reports: Vec<FileReport>,
+    not_hydra: usize,
+    vanished: usize,
+}
+
+impl Outcomes {
+    fn add(&mut self, outcome: CheckOutcome) {
+        match outcome {
+            CheckOutcome::Report(report) => self.reports.push(report),
+            CheckOutcome::NotHydra => self.not_hydra += 1,
+            CheckOutcome::Vanished => self.vanished += 1,
+        }
+    }
+
+    fn warn_if_nothing_checked(&self) {
+        if !self.reports.is_empty() {
+            return;
+        }
+        if self.not_hydra > 0 {
+            warn_user(format_args!(
+                "found {} YAML file(s), but none appear to be Hydra configs",
+                self.not_hydra
+            ));
+        }
+        if self.vanished > 0 {
+            warn_user(format_args!(
+                "{} file(s) disappeared before they could be checked",
+                self.vanished
+            ));
+        }
     }
 }
 
@@ -315,350 +259,364 @@ struct ReadFile<'a> {
     is_hydra: bool,
 }
 
-/// The contexts of the file in `doc`, or `None` when `doc` has no path.
-fn target_contexts(
-    doc: Document,
-    db: &HydraDatabase,
-    python_config: PythonConfig,
-    source: &ContextSource<'_>,
-) -> Option<FileContexts> {
-    let path = doc.path(db)?;
-    match source {
-        ContextSource::Declared { project, wildcards } => document_file_contexts(
-            db,
-            python_config,
-            &NoOpenDocuments,
-            *project,
-            *wildcards,
-            doc,
-        ),
-        ContextSource::CommandLine { launch, base } => {
-            Some(launch.file_contexts(db, python_config, &NoOpenDocuments, base, path))
+/// A place that declares a launch.
+struct Declaration {
+    /// `None` for a `store` call.
+    doc: Option<Document>,
+    path: SystemPathBuf,
+    range: Range,
+}
+
+impl Declaration {
+    /// `found`, which has no place in a config, at this place. `None` if the file ignores it.
+    fn diagnostic(&self, db: &HydraDatabase, found: &LaunchDiagnostic) -> Option<Diagnostic> {
+        match self.doc {
+            Some(doc) => found.declared(db, doc, self.range),
+            None => Some(Diagnostic {
+                range: self.range,
+                ..found.diagnostic.clone()
+            }),
         }
     }
 }
 
-/// Read a file and find its contexts.
-fn read_target<'a>(
-    target: &'a CheckTarget,
-    db: &HydraDatabase,
-    python_config: PythonConfig,
-    source: &ContextSource<'_>,
-) -> Result<ReadFile<'a>, CheckOutcome> {
-    let file_path = &target.path;
-    debug!("Checking file: {}", target.display);
-
-    let read_failure = |e: &dyn std::fmt::Display| {
-        error!("Failed to read {}: {}", target.display, e);
-        CheckOutcome::Report(FileReport {
-            path: target.display.clone(),
-            diagnostics: Vec::new(),
-            failure: Some(format!("Failed to read file: {e}")),
-            failure_code: Some("read-error"),
-        })
-    };
-
-    let bytes = match fs::read(file_path) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            if !target.explicit && e.kind() == std::io::ErrorKind::NotFound {
-                warn!("Skipping {}: {e}", target.display);
-                return Err(CheckOutcome::Vanished);
-            }
-            return Err(read_failure(&e));
-        }
-    };
-    let content = match String::from_utf8(bytes) {
-        Ok(content) => content,
-        Err(e) => {
-            if !target.explicit && !is_hydra_text(&String::from_utf8_lossy(e.as_bytes())) {
-                debug!("Skipping non-Hydra file: {}", target.display);
-                return Err(CheckOutcome::NotHydra);
-            }
-            return Err(read_failure(&e));
-        }
-    };
-    debug!("File content length: {} bytes", content.len());
-
-    let is_hydra = is_hydra_text(&content);
-    let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
-    let doc = Document::new(db, content, 0, path);
-    let contexts = target_contexts(doc, db, python_config, source);
-    Ok(ReadFile {
-        target,
-        doc,
-        contexts,
-        is_hydra,
-    })
+/// What the launches give the file `path`.
+fn launches_of<'a>(
+    by_path: &'a mut HashMap<String, DocumentLaunches>,
+    path: &SystemPath,
+) -> &'a mut DocumentLaunches {
+    by_path.entry(path.as_str().to_string()).or_default()
 }
 
-/// Compose each launch of the files and place its diagnostics in the files, by path.
-fn launch_diagnostics(
-    db: &HydraDatabase,
-    python_config: PythonConfig,
-    rule_levels: &RuleSeverities,
-    defaults: InstantiateDefaults,
-    files: &[ReadFile<'_>],
-    stored: &[(FileContext, SystemPathBuf, Range)],
-) -> HashMap<String, DocumentLaunches> {
-    let mut checks = Vec::new();
-    let mut declared: Vec<Vec<(Option<Document>, SystemPathBuf, Range)>> = Vec::new();
-    for (launch, path, range) in stored {
-        checks.push(check_launch(
+impl<'a> Checker<'a> {
+    fn new(
+        args: &'a CheckOptions,
+        workspace_root: &Path,
+        rule_levels: &'a RuleSeverities,
+    ) -> anyhow::Result<Self> {
+        info!("Workspace root: {}", workspace_root.display());
+
+        // Environment discovery resolves relative paths against the workspace
+        // root, which is not the current directory when a single file is checked.
+        // Not canonicalized: a venv's interpreter is a symlink to the base Python.
+        let python_interpreter = args
+            .python
+            .as_ref()
+            .map(std::path::absolute)
+            .transpose()
+            .context("Failed to resolve --python path")?
+            .map(|path| path.to_string_lossy().to_string());
+        if let Some(python) = &python_interpreter {
+            info!("Python interpreter: {}", python);
+        }
+
+        let db_root = workspace_root.to_str().unwrap_or(".");
+        let mut db = HydraDatabase::new(SystemPath::new(db_root));
+        // A one-shot check never syncs files, so every file created from here on
+        // can be `NEVER_CHANGE`.
+        ruff_db::Db::files(&db).freeze();
+        let workspace = SystemPathBuf::from(workspace_root.to_string_lossy().into_owned());
+        let python_config = PythonConfig::with_config_store(
+            &db,
+            workspace.clone(),
+            python_interpreter.map(SystemPathBuf::from),
+            !args.no_config_store,
+        );
+        db.set_python_config(python_config);
+        Ok(Self {
+            args,
             db,
+            workspace,
             python_config,
-            launch,
-            defaults,
             rule_levels,
-        ));
-        declared.push(vec![(None, path.clone(), *range)]);
-    }
-    for file in files {
-        let Some(contexts) = file.contexts.as_ref().filter(|c| c.is_runnable()) else {
-            continue;
-        };
-        for launch in &contexts.contexts {
-            let Some(path) = file.doc.path(db) else {
-                continue;
-            };
-            let directive = launch.origin.directive.unwrap_or_default();
-            let declaration = (Some(file.doc), path.to_path_buf(), directive);
-            if let Some(index) = checks.iter().position(|check: &LaunchCheck| {
-                check.context == launch.context && check.python_call == launch.origin.python_call
-            }) {
-                declared[index].push(declaration);
-                continue;
-            }
-            checks.push(check_launch(
-                db,
-                python_config,
-                launch,
-                defaults,
-                rule_levels,
-            ));
-            declared.push(vec![declaration]);
-        }
-    }
-    label_disagreements(&mut checks);
-
-    let mut by_path: HashMap<String, DocumentLaunches> = HashMap::new();
-    for (check, declarations) in checks.iter().zip(declared) {
-        for config in &check.composition.configs {
-            let launches = by_path.entry(config.path.as_str().to_string()).or_default();
-            launches.add_launch(check, &config.path);
-        }
-        for (_, path, _) in &declarations {
-            let launches = by_path.entry(path.as_str().to_string()).or_default();
-            launches.rejected |= check.is_rejected();
-        }
-        for found in &check.diagnostics {
-            if let Place::File { path, .. } = &found.place {
-                let launches = by_path.entry(path.as_str().to_string()).or_default();
-                launches.diagnostics.push(found.diagnostic.clone());
-                continue;
-            }
-            for (doc, path, declared_at) in &declarations {
-                let diagnostic = match doc {
-                    Some(doc) => found.declared(db, *doc, *declared_at),
-                    None => Some(Diagnostic {
-                        range: *declared_at,
-                        ..found.diagnostic.clone()
-                    }),
-                };
-                let Some(diagnostic) = diagnostic else {
-                    continue;
-                };
-                let launches = by_path.entry(path.as_str().to_string()).or_default();
-                launches.diagnostics.push(diagnostic);
-            }
-        }
-    }
-    by_path
-}
-
-/// Check a file that was read, with what the known launches give it.
-fn check_file(
-    file: &ReadFile<'_>,
-    args: &CheckOptions,
-    db: &HydraDatabase,
-    python_config: PythonConfig,
-    rule_levels: &RuleSeverities,
-    defaults: InstantiateDefaults,
-    launches: &DocumentLaunches,
-) -> CheckOutcome {
-    let ReadFile {
-        target,
-        doc,
-        contexts,
-        is_hydra,
-    } = file;
-    let doc = *doc;
-    if !is_hydra && !launches.reach(contexts.as_ref()) {
-        if !target.explicit {
-            debug!("Skipping non-Hydra file: {}", target.display);
-            return CheckOutcome::NotHydra;
-        }
-        warn!("File does not appear to be a Hydra configuration file");
-        eprintln!(
-            "{}: {} does not contain Hydra markers (# @hydra, # @package) or _target_ keys",
-            "Warning".yellow().bold(),
-            target.display
-        );
+            defaults: InstantiateDefaults {
+                convert: args.convert.parse().expect("validated by clap"),
+                recursive: args.recursive,
+            },
+        })
     }
 
-    debug!("Parsing and validating YAML content...");
-    let open = OpenSet::default();
-    let document = contexts.as_ref().map(|contexts| DocumentContexts {
-        contexts,
-        open: &open,
-    });
-    let validated = validate_document_in_contexts(
-        db,
-        doc,
-        rule_levels,
-        defaults,
-        python_config,
-        document.as_ref(),
-        launches,
-    );
-    let diagnostics = match validated {
-        Ok(diagnostics) => diagnostics,
-        Err(e) => {
-            error!("Failed to parse YAML: {}", e);
-            return CheckOutcome::Report(FileReport {
-                path: target.display.clone(),
-                diagnostics: Vec::new(),
-                failure: Some(format!("Failed to parse YAML: {e}")),
-                failure_code: Some("parse-error"),
-            });
-        }
-    };
-
-    // If trace_resolution is enabled, show detailed info for each target. The
-    // parse is a salsa cache hit here: `validate_document` already did it.
-    if args.trace_resolution
-        && let Ok(parsed_content) = parsed_yaml(db, doc).result()
-    {
-        eprintln!(
-            "\n{} {}",
-            "=== Target Resolution Trace ===".cyan().bold(),
-            target.display
-        );
-        for (i, hydra_object) in parsed_content.hydra_objects.iter().enumerate() {
-            trace_target_resolution(i, hydra_object, db, python_config);
-        }
-        eprintln!();
-    }
-
-    CheckOutcome::Report(FileReport {
-        path: target.display.clone(),
-        diagnostics,
-        failure: None,
-        failure_code: None,
-    })
-}
-
-/// Write to stderr how the `index`-th `_target_` of a file resolves, for
-/// `--trace-resolution`.
-fn trace_target_resolution(
-    index: usize,
-    hydra_object: &hydrust::HydraObject,
-    db: &HydraDatabase,
-    python_config: PythonConfig,
-) {
-    eprintln!(
-        "\n{} [{}] {} (line {})",
-        "Target".blue().bold(),
-        index + 1,
-        hydra_object.target.value.yellow(),
-        hydra_object.target.line + 1
-    );
-
-    let target = hydrust::TargetString::new(db, hydra_object.target.value.clone());
-    let cached = hydrust::resolved_definition(db, python_config, target);
-    match cached.get() {
-        Ok(def) => {
-            eprintln!("  {} {}", "Module:".dimmed(), def.module_name);
-            eprintln!("  {} {}", "Symbol:".dimmed(), def.symbol_name);
-            let display_path = |file: File| match file.path(db) {
-                // A vendored typeshed stub has no path on disk.
-                FilePath::Vendored(path) => format!("<typeshed>/{}", path.as_str()),
-                path => path.to_string(),
-            };
-            eprintln!(
-                "  {} {}",
-                "Definition found:".green(),
-                display_path(def.file)
+    /// Find the primary config of `launch`.
+    fn primary_target(&self, launch: &Launch, base: &SystemPath) -> anyhow::Result<Primary> {
+        let contexts = launch
+            .contexts(&self.db, self.python_config, base)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let context = contexts.first().expect("a launch has a context");
+        let Some(primary) = &context.primary_config else {
+            anyhow::bail!(
+                "No primary config: give one with -cn, or name code that gives `config_name`"
             );
-            if let Some(source) = &def.source {
-                eprintln!("  {} {}", "Source:".dimmed(), display_path(source.file));
+        };
+        let search_path = context.resolve(&self.db, self.python_config, &NoOpenDocuments);
+        let Some(file) = context.primary_file(&self.db, &NoOpenDocuments, &search_path) else {
+            if let Some((path, range)) = search_path.stored_at(primary) {
+                return Ok(Primary::Stored {
+                    contexts: FileContexts::explicit(contexts),
+                    path,
+                    range,
+                });
             }
+            anyhow::bail!(
+                "Could not find the primary config `{primary}` on the config search path"
+            );
+        };
+        let path = file.path.as_std_path().to_path_buf();
+        let bases: Vec<PathBuf> = vec![base.as_std_path().to_path_buf()];
+        Ok(Primary::File(CheckTarget {
+            display: display_path(&path, &bases),
+            path,
+            explicit: true,
+        }))
+    }
 
-            let def_info = &def.definition_info;
-            let implicit_param = def_info.implicit_param();
-            match def_info {
-                hydrust::DefinitionInfo::Function(sig) => {
-                    eprintln!("  {} Function", "Type:".dimmed());
-                    eprintln!(
-                        "  {} {}",
-                        "Signature:".dimmed(),
-                        format_params_brief(sig, implicit_param)
-                    );
+    /// The contexts of the file in `doc`, or `None` when `doc` has no path.
+    fn target_contexts(&self, doc: Document, source: &ContextSource<'_>) -> Option<FileContexts> {
+        let path = doc.path(&self.db)?;
+        match source {
+            ContextSource::Declared { project, wildcards } => document_file_contexts(
+                &self.db,
+                self.python_config,
+                &NoOpenDocuments,
+                *project,
+                *wildcards,
+                doc,
+            ),
+            ContextSource::CommandLine { launch, base } => Some(launch.file_contexts(
+                &self.db,
+                self.python_config,
+                &NoOpenDocuments,
+                base,
+                path,
+            )),
+        }
+    }
+
+    /// Read a file and find its contexts.
+    fn read_target<'t>(
+        &self,
+        target: &'t CheckTarget,
+        source: &ContextSource<'_>,
+    ) -> Result<ReadFile<'t>, CheckOutcome> {
+        let file_path = &target.path;
+        debug!("Checking file: {}", target.display);
+
+        let read_failure = |e: &dyn std::fmt::Display| {
+            error!("Failed to read {}: {}", target.display, e);
+            let failure = format!("Failed to read file: {e}");
+            CheckOutcome::Report(FileReport::failed(
+                target.display.clone(),
+                failure,
+                "read-error",
+            ))
+        };
+
+        let bytes = match fs::read(file_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if !target.explicit && e.kind() == std::io::ErrorKind::NotFound {
+                    warn!("Skipping {}: {e}", target.display);
+                    return Err(CheckOutcome::Vanished);
                 }
-                hydrust::DefinitionInfo::Class(class_info) => {
-                    eprintln!("  {} Class", "Type:".dimmed());
-                    if let Some(ref init_sig) = class_info.init_signature {
-                        eprintln!(
-                            "  {} {}",
-                            format!("{}:", init_sig.name).dimmed(),
-                            format_params_brief(init_sig, implicit_param)
-                        );
-                    } else {
-                        eprintln!("  {} (no __init__ found)", "__init__:".dimmed());
+                return Err(read_failure(&e));
+            }
+        };
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(e) => {
+                if !target.explicit && !is_hydra_text(&String::from_utf8_lossy(e.as_bytes())) {
+                    debug!("Skipping non-Hydra file: {}", target.display);
+                    return Err(CheckOutcome::NotHydra);
+                }
+                return Err(read_failure(&e));
+            }
+        };
+        debug!("File content length: {} bytes", content.len());
+
+        let is_hydra = is_hydra_text(&content);
+        let path = SystemPathBuf::from_path_buf(file_path.clone()).ok();
+        let doc = Document::new(&self.db, content, 0, path);
+        let contexts = self.target_contexts(doc, source);
+        Ok(ReadFile {
+            target,
+            doc,
+            contexts,
+            is_hydra,
+        })
+    }
+
+    /// Compose each launch of the files, with the places that declare it.
+    fn check_launches(
+        &self,
+        files: &[ReadFile<'_>],
+        stored: &[(FileContext, SystemPathBuf, Range)],
+    ) -> Vec<(LaunchCheck, Vec<Declaration>)> {
+        let check = |launch| {
+            check_launch(
+                &self.db,
+                self.python_config,
+                launch,
+                self.defaults,
+                self.rule_levels,
+            )
+        };
+        let mut checks: Vec<LaunchCheck> = Vec::new();
+        let mut declarations = Vec::new();
+        for (launch, path, range) in stored {
+            checks.push(check(launch));
+            declarations.push(vec![Declaration {
+                doc: None,
+                path: path.clone(),
+                range: *range,
+            }]);
+        }
+        for file in files {
+            let Some(contexts) = file.contexts.as_ref().filter(|c| c.is_runnable()) else {
+                continue;
+            };
+            let Some(path) = file.doc.path(&self.db) else {
+                continue;
+            };
+            for launch in &contexts.contexts {
+                let declaration = Declaration {
+                    doc: Some(file.doc),
+                    path: path.to_path_buf(),
+                    range: launch.origin.directive.unwrap_or_default(),
+                };
+                let known = checks.iter().position(|check| {
+                    check.context == launch.context
+                        && check.python_call == launch.origin.python_call
+                });
+                match known {
+                    Some(index) => declarations[index].push(declaration),
+                    None => {
+                        checks.push(check(launch));
+                        declarations.push(vec![declaration]);
                     }
                 }
-                hydrust::DefinitionInfo::Method(method_info) => {
-                    let method_type = if method_info.is_classmethod {
-                        "classmethod"
-                    } else if method_info.is_staticmethod {
-                        "staticmethod"
-                    } else {
-                        "method"
-                    };
-                    eprintln!(
-                        "  {} {} ({})",
-                        "Type:".dimmed(),
-                        method_type,
-                        method_info.class_name
-                    );
-                    eprintln!(
-                        "  {} {}",
-                        "Signature:".dimmed(),
-                        format_params_brief(&method_info.signature, implicit_param)
-                    );
+            }
+        }
+        label_disagreements(&mut checks);
+        checks.into_iter().zip(declarations).collect()
+    }
+
+    /// Compose each launch of the files and place its diagnostics in the files, by path.
+    fn launch_diagnostics(
+        &self,
+        files: &[ReadFile<'_>],
+        stored: &[(FileContext, SystemPathBuf, Range)],
+    ) -> HashMap<String, DocumentLaunches> {
+        let mut by_path: HashMap<String, DocumentLaunches> = HashMap::new();
+        for (check, declarations) in self.check_launches(files, stored) {
+            for config in &check.composition.configs {
+                launches_of(&mut by_path, &config.path).add_launch(&check, &config.path);
+            }
+            for declaration in &declarations {
+                launches_of(&mut by_path, &declaration.path).rejected |= check.is_rejected();
+            }
+            for found in &check.diagnostics {
+                if let Place::File { path, .. } = &found.place {
+                    let launches = launches_of(&mut by_path, path);
+                    launches.diagnostics.push(found.diagnostic.clone());
+                    continue;
+                }
+                for declaration in &declarations {
+                    let launches = launches_of(&mut by_path, &declaration.path);
+                    let diagnostic = declaration.diagnostic(&self.db, found);
+                    launches.diagnostics.extend(diagnostic);
                 }
             }
         }
-        Err(err) => match err {
-            ResolveError::InvalidFormat(_) | ResolveError::UnresolvedModule(_) => {
-                eprintln!("  {} {}", "Error:".red(), err)
-            }
-            ResolveError::UnresolvedSymbol { .. } => {
-                eprintln!("  {} {}", "Warning:".yellow(), err)
-            }
-        },
+        by_path
     }
 
-    // Show parameters
-    if !hydra_object.parameters.is_empty() {
-        eprintln!(
-            "  {} {} parameters",
-            "Parameters:".dimmed(),
-            hydra_object.parameters.len()
-        );
-        for param in &hydra_object.parameters {
-            let name = param.key().unwrap_or("<positional>");
-            eprintln!("    - {} (line {})", name.cyan(), param.line + 1);
+    /// Check a file that was read, with what the known launches give it.
+    fn check_file(&self, file: &ReadFile<'_>, launches: &DocumentLaunches) -> CheckOutcome {
+        let ReadFile {
+            target,
+            doc,
+            contexts,
+            is_hydra,
+        } = file;
+        let doc = *doc;
+        if !is_hydra && !launches.reach(contexts.as_ref()) {
+            if !target.explicit {
+                debug!("Skipping non-Hydra file: {}", target.display);
+                return CheckOutcome::NotHydra;
+            }
+            warn!("File does not appear to be a Hydra configuration file");
+            eprintln!(
+                "{}: {} does not contain Hydra markers (# @hydra, # @package) or _target_ keys",
+                "Warning".yellow().bold(),
+                target.display
+            );
         }
+
+        debug!("Parsing and validating YAML content...");
+        let open = OpenSet::default();
+        let document = contexts.as_ref().map(|contexts| DocumentContexts {
+            contexts,
+            open: &open,
+        });
+        let validated = validate_document_in_contexts(
+            &self.db,
+            doc,
+            self.rule_levels,
+            self.defaults,
+            self.python_config,
+            document.as_ref(),
+            launches,
+        );
+        let diagnostics = match validated {
+            Ok(diagnostics) => diagnostics,
+            Err(e) => {
+                error!("Failed to parse YAML: {}", e);
+                let failure = format!("Failed to parse YAML: {e}");
+                return CheckOutcome::Report(FileReport::failed(
+                    target.display.clone(),
+                    failure,
+                    "parse-error",
+                ));
+            }
+        };
+
+        // If trace_resolution is enabled, show detailed info for each target. The
+        // parse is a salsa cache hit here: `validate_document` already did it.
+        if self.args.trace_resolution
+            && let Ok(parsed_content) = parsed_yaml(&self.db, doc).result()
+        {
+            eprintln!(
+                "\n{} {}",
+                "=== Target Resolution Trace ===".cyan().bold(),
+                target.display
+            );
+            for (i, hydra_object) in parsed_content.hydra_objects.iter().enumerate() {
+                trace_target_resolution(&self.db, self.python_config, i, hydra_object);
+            }
+            eprintln!();
+        }
+
+        CheckOutcome::Report(FileReport::checked(target.display.clone(), diagnostics))
+    }
+
+    /// The reports of the files outside the given paths, in which the launches also report.
+    fn outside_reports(
+        &self,
+        launches: HashMap<String, DocumentLaunches>,
+        current_directory: &SystemPath,
+    ) -> Vec<FileReport> {
+        let bases = [current_directory.as_std_path().to_path_buf()];
+        let mut outside: Vec<_> = launches.into_iter().collect();
+        outside.sort_by(|a, b| a.0.cmp(&b.0));
+        outside
+            .into_iter()
+            .filter_map(|(path, launches)| {
+                let mut diagnostics = launches.diagnostics;
+                sort_and_deduplicate(&mut diagnostics);
+                let diagnostics = self.rule_levels.apply(diagnostics);
+                (!diagnostics.is_empty()).then(|| {
+                    FileReport::checked(display_path(Path::new(&path), &bases), diagnostics)
+                })
+            })
+            .collect()
     }
 }

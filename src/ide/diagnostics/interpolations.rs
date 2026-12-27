@@ -12,7 +12,7 @@ use crate::config::{
 };
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{InterpolationKind, interpolations};
+use crate::yaml::{InterpolationKind, InterpolationPath, interpolations};
 
 pub(super) fn interpolation_diagnostics(
     db: &dyn ty_python_semantic::Db,
@@ -93,53 +93,12 @@ fn check_node(
         ComposedKind::Scalar(scalar) => scalar,
         ComposedKind::Other => return,
     };
-    let interpolations = interpolations(&scalar.text);
-    // With text around it, the value is a string.
-    let is_whole = interpolations
-        .first()
-        .is_some_and(|first| first.span == (0..scalar.text.len()));
-    // The end of the last call of a resolver. The calls in its arguments get no hint.
-    let mut resolver_end = 0;
-    for (index, interpolation) in interpolations.iter().enumerate() {
-        let written = &scalar.text[interpolation.span.clone()];
-        let (rule, mut message) = match &interpolation.kind {
-            InterpolationKind::Key(names) => {
-                let view = composition.view();
-                let message = match view.named_key(path, names.dots, &names.key_names()) {
-                    NamedKey::Absent(key) => format!(
-                        "Could not resolve '{written}': the composed config has no key '{}'",
-                        key.join(".")
-                    ),
-                    NamedKey::AboveRoot => format!(
-                        "Could not resolve '{written}': it goes above the root of the config"
-                    ),
-                    // `missing-value` reports a `???` where a call uses it.
-                    NamedKey::Found(_)
-                    | NamedKey::BelowMissing(_)
-                    | NamedKey::Behind(_)
-                    | NamedKey::Unknown => continue,
-                };
-                (DiagnosticRule::UnresolvedInterpolation, message)
-            }
-            InterpolationKind::Resolver { name } => {
-                if interpolation.span.start < resolver_end {
-                    continue;
-                }
-                resolver_end = interpolation.span.end;
-                if !is_whole
-                    || resolver_type(written).is_some()
-                    || has_merge_hint(composition, path, &scalar.text)
-                {
-                    continue;
-                }
-                let name = &scalar.text[name.clone()];
-                let message = format!(
-                    "'{written}' is not checked: hydrust does not know the type that the resolver '{name}' returns"
-                );
-                (DiagnosticRule::UnsupportedResolver, message)
-            }
-            InterpolationKind::Invalid => continue,
-        };
+    let value = CheckedValue {
+        composition,
+        path,
+        text: &scalar.text,
+    };
+    for (index, rule, mut message) in value.problems() {
         if let Source::Override(index) = node.source
             && let Some(item) = overrides.get(index)
         {
@@ -158,6 +117,84 @@ fn check_node(
             diagnostic: rule_diagnostic(range, rule, message),
             argument: rule == DiagnosticRule::UnresolvedInterpolation,
         });
+    }
+}
+
+/// A scalar of a composed config.
+struct CheckedValue<'a> {
+    composition: &'a Composition,
+    path: &'a [String],
+    text: &'a str,
+}
+
+impl CheckedValue<'_> {
+    /// The interpolations that hydrust reports, each by its index in the text, with the rule and
+    /// the message.
+    fn problems(&self) -> Vec<(usize, DiagnosticRule, String)> {
+        let interpolations = interpolations(self.text);
+        // With text around it, the value is a string.
+        let is_whole = interpolations
+            .first()
+            .is_some_and(|first| first.span == (0..self.text.len()));
+        // The end of the last call of a resolver. The calls in its arguments get no hint.
+        let mut resolver_end = 0;
+        let mut problems = Vec::new();
+        for (index, interpolation) in interpolations.iter().enumerate() {
+            let written = &self.text[interpolation.span.clone()];
+            let problem = match &interpolation.kind {
+                InterpolationKind::Key(names) => self
+                    .unresolved_key(written, names)
+                    .map(|message| (DiagnosticRule::UnresolvedInterpolation, message)),
+                InterpolationKind::Resolver { name } => {
+                    if interpolation.span.start < resolver_end {
+                        continue;
+                    }
+                    resolver_end = interpolation.span.end;
+                    if !is_whole {
+                        continue;
+                    }
+                    self.unsupported_resolver(written, &self.text[name.clone()])
+                        .map(|message| (DiagnosticRule::UnsupportedResolver, message))
+                }
+                InterpolationKind::Invalid => None,
+            };
+            problems.extend(problem.map(|(rule, message)| (index, rule, message)));
+        }
+        problems
+    }
+
+    /// The message if the composed config does not have the key that `written` names.
+    fn unresolved_key(
+        &self,
+        written: &str,
+        names: &InterpolationPath<std::ops::Range<usize>>,
+    ) -> Option<String> {
+        let view = self.composition.view();
+        match view.named_key(self.path, names.dots, &names.key_names()) {
+            NamedKey::Absent(key) => Some(format!(
+                "Could not resolve '{written}': the composed config has no key '{}'",
+                key.join(".")
+            )),
+            NamedKey::AboveRoot => Some(format!(
+                "Could not resolve '{written}': it goes above the root of the config"
+            )),
+            // `missing-value` reports a `???` where a call uses it.
+            NamedKey::Found(_)
+            | NamedKey::BelowMissing(_)
+            | NamedKey::Behind(_)
+            | NamedKey::Unknown => None,
+        }
+    }
+
+    /// The message if hydrust does not know what `written`, a call of the resolver `name`, gives.
+    fn unsupported_resolver(&self, written: &str, name: &str) -> Option<String> {
+        let is_known = resolver_type(written).is_some()
+            || has_merge_hint(self.composition, self.path, self.text);
+        (!is_known).then(|| {
+            format!(
+                "'{written}' is not checked: hydrust does not know the type that the resolver '{name}' returns"
+            )
+        })
     }
 }
 

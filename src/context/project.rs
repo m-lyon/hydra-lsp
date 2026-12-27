@@ -395,32 +395,7 @@ impl ContextBlock {
             self.config_names.iter().map(String::as_str).collect()
         };
 
-        // Each directory that the config directory can be for this file, with its root.
-        let extras: Vec<(Option<SearchPathRoot>, Option<SystemPathBuf>)> = match &self.config_dir {
-            None => vec![(None, None)],
-            Some(config_dir) => match search_path_root(config_dir, directory) {
-                // Only the text of the key is a pattern: the directory it starts at can
-                // hold `?`, as the `\\?\` prefix of a Windows path does.
-                SearchPathRoot::Directory(pattern) if has_wildcard(config_dir) => {
-                    let matches: Vec<_> = matching_ancestors(&pattern, path)
-                        .map(|found| {
-                            let found = found.to_path_buf();
-                            (Some(SearchPathRoot::Directory(found.clone())), Some(found))
-                        })
-                        .collect();
-                    if matches.is_empty() {
-                        // The directory of this launch is not known from this file.
-                        vec![(Some(SearchPathRoot::Unsupported(config_dir.clone())), None)]
-                    } else {
-                        matches
-                    }
-                }
-                root => {
-                    let found = root_directory(db, python, &root, directory);
-                    vec![(Some(root), found)]
-                }
-            },
-        };
+        let extras = self.config_directories(db, python, directory, path);
         let launches: Vec<Vec<Override>> = self
             .overrides
             .iter()
@@ -461,6 +436,41 @@ impl ContextBlock {
             }
         }
         found
+    }
+
+    /// Each directory that the config directory can be for the file `path`, with its root.
+    fn config_directories(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        directory: &SystemPath,
+        path: &SystemPath,
+    ) -> Vec<(Option<SearchPathRoot>, Option<SystemPathBuf>)> {
+        let Some(config_dir) = &self.config_dir else {
+            return vec![(None, None)];
+        };
+        match search_path_root(config_dir, directory) {
+            // Only the text of the key is a pattern: the directory it starts at can
+            // hold `?`, as the `\\?\` prefix of a Windows path does.
+            SearchPathRoot::Directory(pattern) if has_wildcard(config_dir) => {
+                let matches: Vec<_> = matching_ancestors(&pattern, path)
+                    .map(|found| {
+                        let found = found.to_path_buf();
+                        (Some(SearchPathRoot::Directory(found.clone())), Some(found))
+                    })
+                    .collect();
+                if matches.is_empty() {
+                    // The directory of this launch is not known from this file.
+                    vec![(Some(SearchPathRoot::Unsupported(config_dir.clone())), None)]
+                } else {
+                    matches
+                }
+            }
+            root => {
+                let found = root_directory(db, python, &root, directory);
+                vec![(Some(root), found)]
+            }
+        }
     }
 }
 

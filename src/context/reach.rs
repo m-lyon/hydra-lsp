@@ -34,6 +34,21 @@ enum Loaded {
     Stored(Arc<StoredConfig>),
 }
 
+impl Loaded {
+    /// The name of the config, which no other config has.
+    fn key(&self) -> String {
+        match self {
+            Loaded::File(file) => file.path.to_string(),
+            // Not a path: it has no file of its own.
+            Loaded::Stored(config) => format!("stored:{}", config.config_path),
+        }
+    }
+
+    fn is_at(&self, path: &SystemPath) -> bool {
+        matches!(self, Loaded::File(file) if *file.path == *path)
+    }
+}
+
 /// Whether the launch `context` reaches the config file `path`.
 pub fn reach(
     db: &dyn ty_python_semantic::Db,
@@ -70,13 +85,10 @@ pub fn reach(
 
     let mut seen: HashSet<String> = HashSet::new();
     while let Some((config, group)) = pending.pop() {
-        let key = match &config {
-            Loaded::File(file) if *file.path == *path => return Reach::Reached,
-            Loaded::File(file) => file.path.to_string(),
-            // Not a path: it has no file of its own.
-            Loaded::Stored(config) => format!("stored:{}", config.config_path),
-        };
-        if !seen.insert(key) {
+        if config.is_at(path) {
+            return Reach::Reached;
+        }
+        if !seen.insert(config.key()) {
             continue;
         }
         if seen.len() > MAX_CONFIGS {

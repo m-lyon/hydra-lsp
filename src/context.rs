@@ -113,6 +113,23 @@ impl FileContexts {
         }
     }
 
+    /// Add `context`, which the `run` directive at `directive` declares.
+    fn add_declared(&mut self, context: Context, directive: Range) {
+        let mut known = self.contexts.iter_mut();
+        match known.find(|known| known.context == context) {
+            Some(known) => {
+                known.origin.directive.get_or_insert(directive);
+            }
+            None => self.contexts.push(FileContext {
+                context,
+                origin: ContextOrigin {
+                    directive: Some(directive),
+                    ..ContextOrigin::default()
+                },
+            }),
+        }
+    }
+
     pub fn is_runnable(&self) -> bool {
         self.status == FileStatus::Runnable
     }
@@ -131,38 +148,14 @@ pub fn file_contexts(
     path: &SystemPath,
     directives: &ContextDirectives,
 ) -> FileContexts {
-    let conflict = |range: Range| DirectiveError {
-        rule: DiagnosticRule::InvalidHydraParameter,
-        range,
-        message: "A file cannot have both a 'run' and a 'fragment' directive".to_string(),
-    };
-    let run_is_first = |fragment: Range| {
-        directives
+    if let Some(fragment) = directives.fragment
+        && directives
             .runs
             .first()
-            .is_some_and(|run| run.range.start < fragment.start)
-    };
-    if let Some(fragment) = directives.fragment
-        && !run_is_first(fragment)
+            .is_none_or(|run| run.range.start >= fragment.start)
     {
-        let named = project
-            .filter(|project| project.names(db, python, open, path))
-            .map(|project| DirectiveError {
-                rule: DiagnosticRule::ConflictingFragment,
-                range: fragment,
-                message: format!(
-                    "A `config-name` in {} names this file, but the 'fragment' directive keeps it from running",
-                    project.path.file_name().unwrap_or("the project file")
-                ),
-            });
-        return FileContexts {
-            status: FileStatus::Fragment,
-            errors: named
-                .into_iter()
-                .chain(directives.runs.iter().map(|run| conflict(run.range)))
-                .collect(),
-            ..FileContexts::unknown()
-        };
+        let project = project.filter(|project| project.names(db, python, open, path));
+        return fragment_contexts(fragment, project, directives);
     }
     let mut found = match project {
         Some(project) => project.file_contexts(db, python, open, wildcards, path),
@@ -174,19 +167,7 @@ pub fn file_contexts(
             Ok(None) => found.can_change = true,
             Ok(Some(contexts)) => {
                 for context in contexts {
-                    let mut known = found.contexts.iter_mut();
-                    match known.find(|known| known.context == context) {
-                        Some(known) => {
-                            known.origin.directive.get_or_insert(directive.range);
-                        }
-                        None => found.contexts.push(FileContext {
-                            context,
-                            origin: ContextOrigin {
-                                directive: Some(directive.range),
-                                ..ContextOrigin::default()
-                            },
-                        }),
-                    }
+                    found.add_declared(context, directive.range);
                 }
             }
             Err(message) => found.errors.push(DirectiveError {
@@ -215,6 +196,38 @@ pub fn file_contexts(
     }
     found.errors.extend(directives.fragment.map(conflict));
     found
+}
+
+/// What a file with the `fragment` directive at `fragment` has: no contexts, and an error for
+/// each declaration that names it. `project` is the project file if it names the file.
+fn fragment_contexts(
+    fragment: Range,
+    project: Option<&ProjectFile>,
+    directives: &ContextDirectives,
+) -> FileContexts {
+    let named = project.map(|project| DirectiveError {
+        rule: DiagnosticRule::ConflictingFragment,
+        range: fragment,
+        message: format!(
+            "A `config-name` in {} names this file, but the 'fragment' directive keeps it from running",
+            project.path.file_name().unwrap_or("the project file")
+        ),
+    });
+    let runs = directives.runs.iter().map(|run| conflict(run.range));
+    FileContexts {
+        status: FileStatus::Fragment,
+        errors: named.into_iter().chain(runs).collect(),
+        ..FileContexts::unknown()
+    }
+}
+
+/// The error of the directive at `range` in a file with both directives.
+fn conflict(range: Range) -> DirectiveError {
+    DirectiveError {
+        rule: DiagnosticRule::InvalidHydraParameter,
+        range,
+        message: "A file cannot have both a 'run' and a 'fragment' directive".to_string(),
+    }
 }
 
 /// Whether `declared` states the launch `call`.

@@ -3,6 +3,7 @@
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
+use super::diagnostic::rule_diagnostic;
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
 
@@ -26,6 +27,18 @@ pub struct LaunchDiagnostic {
 }
 
 impl LaunchDiagnostic {
+    pub(super) fn new(place: Place, rule: DiagnosticRule, message: String) -> Self {
+        let range = match &place {
+            Place::File { range, .. } => *range,
+            Place::Launch => Range::default(),
+        };
+        Self {
+            place,
+            diagnostic: rule_diagnostic(range, rule, message),
+            argument: false,
+        }
+    }
+
     /// The diagnostic at `range`, where `doc` declares the launch. `None` if the header of `doc`
     /// ignores its rule.
     pub fn declared(

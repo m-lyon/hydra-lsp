@@ -28,7 +28,7 @@ use std::collections::HashSet;
 use tower_lsp::lsp_types::Diagnostic;
 
 use crate::config::ConfigDocument;
-use crate::context::FileStatus;
+use crate::context::{FileContexts, FileStatus};
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
@@ -120,34 +120,51 @@ pub fn validate_document_in_contexts(
         ));
     }
     diagnostics.extend(launches.diagnostics.iter().cloned());
-    let runnable = document.is_some_and(|document| document.contexts.is_runnable());
-    let rule = DiagnosticRule::NoRuntimeContext;
-    if !runnable
-        && !launches.loaded
-        && !launches.can_change
-        && !has_rejected_call
-        && parsed_content.context_directives == ContextDirectives::default()
-        && !suppressions.contains(&rule)
-        && let Some(defaults) = &parsed_content.defaults
-    {
-        let range = defaults.key_range;
-        if !ConfigDocument::Open(doc).ignores(db, range.start.line, rule) {
-            let mut message = "No runtime context: the defaults list is not checked".to_string();
-            if let Some(document) = document
-                && let [skipped, others @ ..] = document.contexts.skipped_calls.as_slice()
-            {
-                message = format!("{message}. {skipped}");
-                match others.len() {
-                    0 => {}
-                    1 => message.push_str(". 1 other call is skipped"),
-                    count => message.push_str(&format!(". {count} other calls are skipped")),
-                }
-            }
-            diagnostics.push(rule_diagnostic(range, rule, message));
-        }
+    if !suppressions.contains(&DiagnosticRule::NoRuntimeContext) {
+        diagnostics.extend(no_runtime_context(
+            db,
+            doc,
+            parsed_content,
+            document.map(|document| document.contexts),
+            launches,
+        ));
     }
     sort_and_deduplicate(&mut diagnostics);
     Ok(rule_levels.apply(diagnostics))
+}
+
+/// The report on the defaults list of `doc`, when no launch checks it.
+fn no_runtime_context(
+    db: &dyn ty_python_semantic::Db,
+    doc: Document,
+    parsed_content: &ParsedContent,
+    contexts: Option<&FileContexts>,
+    launches: &DocumentLaunches,
+) -> Option<Diagnostic> {
+    let has_context = launches.loaded
+        || launches.can_change
+        || contexts.is_some_and(|contexts| contexts.is_runnable() || contexts.has_rejected_call)
+        || parsed_content.context_directives != ContextDirectives::default();
+    if has_context {
+        return None;
+    }
+    let range = parsed_content.defaults.as_ref()?.key_range;
+    let rule = DiagnosticRule::NoRuntimeContext;
+    if ConfigDocument::Open(doc).ignores(db, range.start.line, rule) {
+        return None;
+    }
+    let mut message = "No runtime context: the defaults list is not checked".to_string();
+    if let Some(contexts) = contexts
+        && let [skipped, others @ ..] = contexts.skipped_calls.as_slice()
+    {
+        message = format!("{message}. {skipped}");
+        match others.len() {
+            0 => {}
+            1 => message.push_str(". 1 other call is skipped"),
+            count => message.push_str(&format!(". {count} other calls are skipped")),
+        }
+    }
+    Some(rule_diagnostic(range, rule, message))
 }
 
 /// The rules the file's header and `rule_levels` turn off.
