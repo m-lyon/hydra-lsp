@@ -1,43 +1,24 @@
 //! Config composition: the search path Hydra looks for configs in, where the text of a
 //! config comes from, and the resolution of defaults-list entries to config files.
 
-mod composition;
+pub(crate) mod composition;
 mod defaults;
-mod interpolation;
 mod merge;
 mod order;
-mod resolver;
-pub(crate) mod schema;
+mod resolve;
 mod search_path;
-mod source;
-mod tree;
 mod unknown;
-mod value;
-mod version_base;
 mod view;
 
 pub use composition::{
     Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedTarget, Composition, Inclusion,
     NotComposed, OverrideFix, compose,
 };
-pub use defaults::{Resolution, ResolvedDefault, resolve_default};
-pub(crate) use merge::HYDRA_KEY;
-pub(crate) use order::option_list;
-pub(crate) use resolver::{ResolverType, resolver_type};
-pub(crate) use schema::{Assignment, EnumClass, StructuredClass, TypeHint, ValueType};
-pub use schema::{ClassRef, PythonLocation};
-pub(crate) use search_path::searchpath_override;
-pub use search_path::{
-    ConfigFile, ConfigLocation, ConfigSearchPath, ResolvedSearchPath, SearchPathRoot,
-};
-pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet, add_editor_document};
-pub(crate) use source::{EditorOpen, create_editor_documents, path_key, same_path};
-pub(crate) use tree::config_node;
-pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
+pub(crate) use defaults::resolve_default;
+pub use defaults::{Resolution, ResolvedDefault};
+pub use search_path::{ConfigFile, ConfigLocation, ResolvedSearchPath};
 pub use unknown::{Unknown, UnknownKind};
-pub(crate) use value::split_top_level;
-pub use version_base::{VersionBase, YML_EXTENSION};
-pub(crate) use view::{NamedKey, select};
+pub(crate) use view::NamedKey;
 
 /// Fixtures for the tests of config composition and of the checks that use it.
 #[cfg(test)]
@@ -46,9 +27,9 @@ pub(crate) mod test_support {
 
     use ruff_db::system::{SystemPath, SystemPathBuf};
 
-    use super::defaults::{Resolution, resolve_default};
-    use super::search_path::ResolvedSearchPath;
-    use super::source::NoOpenDocuments;
+    use crate::compose::defaults::{Resolution, resolve_default};
+    use crate::compose::search_path::ResolvedSearchPath;
+    use crate::config::NoOpenDocuments;
     use crate::database::HydraDatabase;
     use crate::python::test_support::{canonicalize, system_path, write_file};
     use crate::yaml::{DefaultsList, parse};
@@ -149,7 +130,6 @@ pub(crate) mod test_support {
         fixture
     }
 }
-
 #[cfg(test)]
 mod tests {
     //! Tests for the composition of a launch. The expected configs were checked against Hydra
@@ -161,12 +141,12 @@ mod tests {
     use salsa::Setter;
     use tower_lsp::lsp_types::{Position, Range};
 
-    use super::composition::test_support::{composed, context, env, json};
-    use super::test_support::Fixture;
-    use super::{
-        Cause, ComposeErrorKind, ComposedConfig, Composition, Inclusion, NotComposed, Source,
-        VersionBase, add_editor_document, compose,
+    use crate::compose::composition::test_support::{composed, context, env, json};
+    use crate::compose::composition::{
+        Cause, ComposeErrorKind, ComposedConfig, Composition, Inclusion, NotComposed, compose,
     };
+    use crate::compose::test_support::Fixture;
+    use crate::config::{Source, VersionBase, add_editor_document};
     use crate::yaml::document::Document;
 
     fn range(line: u32, start: u32, end: u32) -> Range {
@@ -564,7 +544,7 @@ mod tests {
     fn unknown(composition: &Composition, overrides: &[&str]) -> Vec<String> {
         let overrides: Vec<_> = overrides
             .iter()
-            .map(|text| crate::context::Override::parse(text).unwrap())
+            .map(|text| crate::config::Override::parse(text).unwrap())
             .collect();
         composition
             .unknown
@@ -1758,7 +1738,7 @@ mod tests {
 
     #[test]
     fn stays_silent_when_a_root_has_no_known_directory() {
-        use crate::compose::SearchPathRoot;
+        use crate::config::SearchPathRoot;
 
         let fixture = app();
         let (db, python) = env(&fixture);
@@ -1934,7 +1914,7 @@ mod tests {
             .iter()
             .find(|config| config.config_path == "db/mysql")
             .unwrap();
-        assert_eq!(mysql.document, super::ConfigDocument::Open(buffer));
+        assert_eq!(mysql.document, crate::config::ConfigDocument::Open(buffer));
 
         let lighttpd = context(&fixture, "config", &["server=lighttpd"]);
         let composition = compose(&db, python, &lighttpd);

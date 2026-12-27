@@ -7,7 +7,7 @@ use super::{
     DocumentContexts, EditorLaunches, OpenLaunches, create_diagnostic, document_file_contexts,
     validate_document_in_contexts,
 };
-use crate::compose::OpenSet;
+use crate::config::OpenSet;
 use crate::context::{WildcardOptions, load_project_file};
 use crate::database::HydraDatabase;
 use crate::python::environment::PythonConfig;
@@ -138,14 +138,13 @@ pub(crate) fn build_diagnostic_report(
     };
     DocumentDiagnosticReportResult::Report(report)
 }
-
 #[cfg(test)]
 mod tests {
     use salsa::Setter;
 
     use super::*;
-    use crate::compose::add_editor_document;
     use crate::compose::test_support::Fixture;
+    use crate::config::add_editor_document;
     use crate::python::test_support::{write_file, write_venv};
 
     // --- Pull-diagnostic report helpers ---

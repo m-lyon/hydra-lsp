@@ -3,21 +3,18 @@
 use std::sync::Arc;
 
 use super::composition::{Cause, ComposeError, ComposeErrorKind, ComposedConfig};
-use super::interpolation::Interpolation;
 use super::order::is_hydra_key;
-use super::schema::{Assignment, ClassRef, Mismatch, TypeHint, ValueType, described, string};
-use super::tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
 use super::unknown::{Unknown, UnknownKind};
-use super::value::{as_override_value, equal_in_python, parse_value, split_top_level};
-use super::view::{ConfigView, Lookup, select};
-use crate::context::{Override, OverrideKind};
+use super::view::{ConfigView, Lookup};
+use crate::config::{
+    Assignment, ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Interpolation,
+    Mismatch, Override, OverrideKind, Source, TypeHint, ValueType, as_override_value, described,
+    equal_in_python, parse_value, select, select_mut, split_top_level, string,
+};
 use crate::python::environment::PythonConfig;
 use crate::python::structured_config::{is_subclass, structured_class};
+use crate::python_location::ClassRef;
 use crate::yaml::{ConfigScalar, MISSING};
-
-/// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
-/// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
-pub(crate) const HYDRA_KEY: &str = "hydra";
 
 /// Reads the dataclasses that a merge needs.
 #[derive(Clone, Copy)]
@@ -833,17 +830,4 @@ fn different_values(text: &str, existing: &ComposedNode) -> Option<(String, Stri
         return None;
     }
     Some((as_override_value(written), as_override_value(existing)))
-}
-
-pub(super) fn select_mut<'a, T: AsRef<str>>(
-    root: &'a mut ComposedNode,
-    path: &[T],
-) -> Option<&'a mut ComposedNode> {
-    path.iter()
-        .map(AsRef::as_ref)
-        .try_fold(root, |node, key| match &mut node.kind {
-            ComposedKind::Mapping(mapping) => mapping.entry_mut(key).map(|entry| &mut entry.value),
-            ComposedKind::Sequence(items) => items.get_mut(key.parse::<usize>().ok()?),
-            _ => None,
-        })
 }

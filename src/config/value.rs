@@ -42,7 +42,7 @@ fn function_name(value: &str) -> Option<&str> {
 
 /// The sweep function that `value` calls, such as `range` for `range(1,5)` or for
 /// `shuffle(range(1,5))`.
-pub(super) fn sweep_function(value: &str) -> Option<&str> {
+pub(crate) fn sweep_function(value: &str) -> Option<&str> {
     let name = function_name(value)?;
     if SWEEP_FUNCTIONS.contains(&name) {
         return Some(name);
@@ -59,7 +59,7 @@ pub(super) fn sweep_function(value: &str) -> Option<&str> {
 }
 
 /// The node for the override value `text`, with `source` on every node.
-pub(super) fn parse_value(text: &str, source: Source) -> ComposedNode {
+pub(crate) fn parse_value(text: &str, source: Source) -> ComposedNode {
     let text = text.trim();
     let kind = if let Some(inner) = enclosed(text, '[', ']') {
         ComposedKind::Sequence(
@@ -137,7 +137,7 @@ fn primitive(text: &str) -> Scalar {
 
 /// Whether the values of `left` and `right` are equal in Python, where `1`, `1.0` and
 /// `True` are. `None` when a number is not read.
-pub(super) fn equal_in_python(left: &Scalar, right: &Scalar) -> Option<bool> {
+pub(crate) fn equal_in_python(left: &Scalar, right: &Scalar) -> Option<bool> {
     use ConfigScalar::*;
     match (left.config_value(), right.config_value()) {
         (Str(left), Str(right)) => Some(left == right),
@@ -158,7 +158,7 @@ fn number(scalar: &Scalar) -> Option<f64> {
 
 /// The value of `scalar` as an override writes it: a string that reads as another type
 /// has quotes.
-pub(super) fn as_override_value(scalar: &Scalar) -> String {
+pub(crate) fn as_override_value(scalar: &Scalar) -> String {
     match scalar.config_value() {
         ConfigScalar::Null => "null".to_string(),
         ConfigScalar::Bool(value) => value.to_string(),

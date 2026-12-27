@@ -5,8 +5,7 @@ use tower_lsp::lsp_types::Range;
 
 use super::composition::Cause;
 use super::order::MAX_CONFIGS;
-use super::same_path;
-use crate::context::Override;
+use crate::config::{Override, same_path};
 use crate::rules::DiagnosticRule;
 
 /// A part of a launch that hydrust does not know.

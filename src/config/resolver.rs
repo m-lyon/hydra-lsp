@@ -44,8 +44,8 @@ pub(crate) fn resolver_type(text: &str) -> Option<ResolverType> {
 
 #[cfg(test)]
 mod tests {
-    use super::ResolverType::*;
     use super::*;
+    use crate::config::resolver::ResolverType::*;
 
     /// Each row was checked against OmegaConf 2.3 and Hydra 1.3.
     #[test]

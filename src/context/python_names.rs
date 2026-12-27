@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 
-use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{self as ast, Expr, Stmt};
+use ruff_python_ast as ast;
+use ruff_python_ast::visitor::Visitor;
+use ruff_python_ast::{Expr, Stmt, visitor};
 
-use crate::compose::VersionBase;
+use crate::config::VersionBase;
 
 const HYDRA_MODULE: &str = "hydra";
 const VERSION_BASE: &str = "version_base";

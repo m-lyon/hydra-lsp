@@ -17,10 +17,9 @@ use std::collections::HashSet;
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
 use crate::context::FileStatus;
-use crate::python::model::DefinitionInfo;
-
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
+use crate::python::model::DefinitionInfo;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
@@ -317,7 +316,6 @@ pub(crate) fn validate_parsed_content(
 
     diagnostics
 }
-
 /// Builders shared by the diagnostics tests.
 #[cfg(test)]
 mod test_support {
@@ -408,7 +406,6 @@ mod test_support {
             .collect()
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

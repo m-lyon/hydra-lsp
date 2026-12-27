@@ -7,16 +7,17 @@ use ruff_db::files::File;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Position, Range};
 
-use super::merge::{Classes, HYDRA_KEY, Merged, select_mut};
+use super::merge::{Classes, Merged};
 use super::order::{can_select_config, merge_order};
 use super::search_path::ResolvedSearchPath;
-use super::source::{ConfigDocument, EditorOpen, OpenDocuments, path_key, same_path};
-use super::tree::{ComposedEntry, ComposedKind, ComposedNode, ConfigId, Source};
 use super::unknown::{Unknown, UnknownKind};
-use super::value::sweep_function;
 use super::view::ConfigView;
-use crate::context::config_store::StoredConfig;
-use crate::context::{Context, Override, is_group_key};
+use crate::config::{
+    ComposedEntry, ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen,
+    HYDRA_KEY, OpenDocuments, Override, Source, is_group_key, path_key, same_path, select_mut,
+    sweep_function,
+};
+use crate::context::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::{ConfigNode, DEFAULTS_KEY, DefaultsList, HYDRA_KEYWORDS, TARGET_KEY};
@@ -855,13 +856,11 @@ fn loaded_by(config: &ComposedConfig, configs: &[ComposedConfig]) -> Cause {
         Inclusion::Override(index) => Cause::Override(*index),
     }
 }
-
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{ConfigSearchPath, SearchPathRoot, VersionBase};
-    use crate::context::{EntryCode, EntryPoint};
+    use crate::config::{ConfigSearchPath, EntryCode, EntryPoint, SearchPathRoot, VersionBase};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::ConfigScalar;

@@ -3,30 +3,13 @@
 use std::fmt;
 use std::sync::Arc;
 
-use ruff_db::files::File;
-use ruff_db::system::SystemPathBuf;
 use saphyr::ScalarStyle;
-use tower_lsp::lsp_types::Range;
 
 use super::interpolation::Interpolation;
 use super::tree::{ComposedKind, ComposedMapping, ComposedNode, Source};
 use super::value::as_override_value;
+use crate::python_location::{ClassRef, PythonLocation};
 use crate::yaml::{ConfigScalar, Scalar};
-
-/// A class, by the file that defines it and its name there.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ClassRef {
-    pub file: File,
-    pub name: String,
-}
-
-/// A place in a Python file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PythonLocation {
-    pub file: File,
-    pub path: SystemPathBuf,
-    pub range: Range,
-}
 
 /// A dataclass as OmegaConf reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,14 +69,14 @@ impl TypeHint {
     }
 
     /// The type of each value of a list or a dict.
-    pub(super) fn element(&self) -> Option<&TypeHint> {
+    pub(crate) fn element(&self) -> Option<&TypeHint> {
         match &self.value_type {
             ValueType::List(element) | ValueType::Dict(element) => Some(element),
             _ => None,
         }
     }
 
-    pub(super) fn class(&self) -> Option<&Arc<ClassRef>> {
+    pub(crate) fn class(&self) -> Option<&Arc<ClassRef>> {
         match &self.value_type {
             ValueType::Class(class) => Some(class),
             _ => None,
@@ -101,7 +84,7 @@ impl TypeHint {
     }
 
     /// Whether any value fits, as it is.
-    pub(super) fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         matches!(self.value_type, ValueType::Any | ValueType::Unknown)
     }
 
@@ -109,11 +92,11 @@ impl TypeHint {
         self.is_primitive() && !matches!(self.value_type, ValueType::Union(_))
     }
 
-    pub(super) fn is_primitive(&self) -> bool {
+    pub(crate) fn is_primitive(&self) -> bool {
         !self.is_open() && !self.is_container()
     }
 
-    pub(super) fn is_container(&self) -> bool {
+    pub(crate) fn is_container(&self) -> bool {
         matches!(
             self.value_type,
             ValueType::List(_) | ValueType::Dict(_) | ValueType::Class(_)
@@ -269,7 +252,7 @@ impl<'a> Assignment<'a> {
 }
 
 /// `node` as a message names it.
-pub(super) fn described(node: &ComposedNode) -> String {
+pub(crate) fn described(node: &ComposedNode) -> String {
     match &node.kind {
         ComposedKind::Scalar(scalar) => described_scalar(scalar),
         ComposedKind::Sequence(_) => "a list".to_string(),
@@ -485,8 +468,8 @@ fn parse_python_float(text: &str) -> Option<f64> {
         .then(|| text.replace('_', "").parse().ok())
         .flatten()
 }
-
 // The results were checked against Hydra 1.3.2.
+
 #[cfg(test)]
 mod tests {
     use crate::compose::composition::test_support::{composed, context, json};
@@ -499,23 +482,19 @@ from typing import Any, Dict, List, Optional
 from hydra.core.config_store import ConfigStore
 from omegaconf import MISSING
 
-
 class Color(Enum):
     RED = 1
     GREEN: int = 2
     PINK: int
-
 
 @dataclass
 class DB:
     port: int = 3306
     host: str = MISSING
 
-
 @dataclass
 class Replica(DB):
     lag: Optional[int] = None
-
 
 @dataclass
 class Main:
@@ -531,7 +510,6 @@ class Main:
     db: DB = field(default_factory=DB)
     dbs: Dict[str, DB] = field(default_factory=dict)
     free: Any = 1
-
 
 cs = ConfigStore.instance()
 cs.store(name="base", node=Main)
@@ -746,7 +724,6 @@ cs.store(name="plain", node={"a": 1, "b": {"c": [1, None]}, "color": Color.RED})
 from typing import List
 from hydra.core.config_store import ConfigStore
 
-
 @dataclass
 class Base:
     a: int = 1
@@ -755,12 +732,10 @@ class Base:
     d: List[int] = field(default_factory=lambda: [4])
     e: int = 5
 
-
 @dataclass
 class Middle(Base):
     c: int = field(default_factory=lambda: 6)
     e: int = 7
-
 
 @dataclass(kw_only=True)
 class Main(Middle):
@@ -770,7 +745,6 @@ class Main(Middle):
     d: List[int]
     e: int
     f: int
-
 
 ConfigStore.instance().store(name="base", node=Main)
 "#;
@@ -792,18 +766,15 @@ ConfigStore.instance().store(name="base", node=Main)
 from typing import Dict, List, Optional
 from hydra.core.config_store import ConfigStore
 
-
 @dataclass
 class Plain:
     x: int = 1
-
 
 @dataclass(frozen=True)
 class Frozen:
     lr: float = 0.1
     tags: List[int] = field(default_factory=lambda: [1])
     plain: Plain = field(default_factory=Plain)
-
 
 @dataclass
 class Main:
@@ -812,7 +783,6 @@ class Main:
     opt: Optional[Frozen] = None
     each: Dict[str, Frozen] = field(default_factory=dict)
     items: List[Frozen] = field(default_factory=list)
-
 
 cs = ConfigStore.instance()
 cs.store(name="base", node=Main)

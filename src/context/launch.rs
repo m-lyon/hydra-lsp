@@ -5,11 +5,12 @@ use std::fmt;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
+use super::FileContexts;
 use super::entry::{EntryError, NamedCode};
-use super::glob::normalize;
-use super::overrides::{Override, OverrideError, expand_sweeps};
-use super::{CONFIG_EXTENSION, Context, FileContexts};
-use crate::compose::{ConfigSearchPath, OpenDocuments, SearchPathRoot};
+use crate::config::{
+    ConfigSearchPath, Context, OpenDocuments, Override, OverrideError, SearchPathRoot,
+    expand_sweeps, search_path_root, strip_extension,
+};
 use crate::python::environment::PythonConfig;
 
 const FLAGS: [(&str, &str, Flag); 5] = [
@@ -259,20 +260,6 @@ impl Launch {
     }
 }
 
-pub(super) fn strip_extension(name: &str) -> &str {
-    name.strip_suffix(CONFIG_EXTENSION).unwrap_or(name)
-}
-
-/// The search path root that `text` names. A relative directory starts at `base`.
-pub(super) fn search_path_root(text: &str, base: &SystemPath) -> SearchPathRoot {
-    match SearchPathRoot::parse(text) {
-        SearchPathRoot::Directory(directory) => {
-            SearchPathRoot::Directory(normalize(&SystemPath::absolute(directory, base)))
-        }
-        other => other,
-    }
-}
-
 /// The directory of `root`. `None` for a package that is not found.
 pub(super) fn root_directory(
     db: &dyn ty_python_semantic::Db,
@@ -291,8 +278,8 @@ pub(super) fn root_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compose::NoOpenDocuments;
     use crate::compose::test_support::Fixture;
+    use crate::config::NoOpenDocuments;
     use crate::python::test_support::test_db;
 
     fn launch(text: &str) -> Launch {

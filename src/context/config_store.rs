@@ -7,23 +7,24 @@ use std::sync::Arc;
 
 use ruff_db::files::{File, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{self as ast, Expr, Stmt};
+use ruff_python_ast as ast;
+use ruff_python_ast::visitor::Visitor;
+use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_text_size::{Ranged, TextSize};
 use tower_lsp::lsp_types::Range;
 
-use super::entry::{EntryCode, EntryPoint};
 use super::inferred::{Scope, compose_calls, function_name, is_within, mentions, python_files};
 use super::installed::{InstalledPackage, installed_package, is_read};
-use super::launch::strip_extension;
-use super::parent_group;
 use super::python_names::{Literal, PythonNames, argument, has_unpacking};
 use super::store_object::{is_store_call, module_at, packages};
-use crate::compose::{ComposedKind, ComposedNode, PythonLocation, config_node};
+use crate::config::{
+    ComposedKind, ComposedNode, EntryCode, EntryPoint, config_node, parent_group, strip_extension,
+};
 use crate::python::environment::{PythonConfig, site_packages};
 use crate::python::modules::{ImportedModule, imported_module};
 use crate::python::reachable::parsed_file_for_config;
 use crate::python::structured_config::PythonModule;
+use crate::python_location::PythonLocation;
 use crate::yaml::{
     ConfigNode, DEFAULTS_KEY, DefaultsList, PackageHeader, defaults_list, normalize_config_path,
 };
@@ -246,7 +247,7 @@ impl ConfigStore {
     }
 
     /// Whether the code of two launches stores the same configs.
-    pub(super) fn has_same_configs(&self, other: &Self) -> bool {
+    pub(crate) fn has_same_configs(&self, other: &Self) -> bool {
         self.configs == other.configs && self.unread == other.unread
     }
 
@@ -342,7 +343,7 @@ struct EntryKey {
 
 /// The configs that the code of a launch stores before the launch: the code itself, and the
 /// files that it imports.
-pub(super) fn launch_store(
+pub(crate) fn launch_store(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
     entry: &EntryPoint,
@@ -975,7 +976,6 @@ impl<'a, C: Fn(Range) -> StoreCall> Visitor<'a> for StepFinder<'a, '_, C> {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

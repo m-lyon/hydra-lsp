@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use ruff_db::files::File;
 use ruff_db::source::{SourceText, line_index, source_text};
-use ruff_python_ast::{self as ast, Expr, Number, Stmt, UnaryOp};
+use ruff_python_ast as ast;
+use ruff_python_ast::{Expr, Number, Stmt, UnaryOp};
 use ruff_source_file::{LineIndex, PositionEncoding};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use tower_lsp::lsp_types::{Position, Range};
@@ -14,10 +15,11 @@ use ty_python_core::definition::DefinitionKind;
 use super::environment::{PythonConfig, resolver_environment};
 use super::mro::resolve_base_class;
 use super::reachable::FileDefinitions;
-use crate::compose::{
-    Assignment, ClassRef, ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, EnumClass,
-    PythonLocation, Source, StructuredClass, TypeHint, ValueType, schema,
+use crate::config::{
+    Assignment, ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, EnumClass, Source,
+    StructuredClass, TypeHint, ValueType, schema,
 };
+use crate::python_location::{ClassRef, PythonLocation};
 use crate::yaml::MISSING;
 
 /// A value or an annotation that goes through more names or calls than this is not read.
@@ -783,7 +785,6 @@ fn has_use_of_member(text: &str, name: &str) -> bool {
         !is_inside_name && text[start + name.len()..].starts_with(['.', '['])
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

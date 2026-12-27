@@ -10,10 +10,10 @@ use super::composed::Place;
 use super::diagnostic_in;
 use super::launch::{LaunchCheck, check_launch, label_disagreements, rule_of};
 use super::unresolved_default::{is_selected, unresolved_defaults};
-use crate::compose::{Composition, OpenDocuments, OpenSet, compose, path_key, same_path};
+use crate::compose::{Composition, compose};
+use crate::config::{Context, OpenDocuments, OpenSet, path_key, same_path};
 use crate::context::{
-    Context, ContextOrigin, FileContexts, ProjectFile, WildcardOptions, can_find_primary,
-    file_contexts,
+    ContextOrigin, FileContexts, ProjectFile, WildcardOptions, can_find_primary, file_contexts,
 };
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};

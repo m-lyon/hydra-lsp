@@ -8,7 +8,8 @@ use tower_lsp::lsp_types::{
     Range, TextEdit,
 };
 
-use crate::compose::{ComposedKind, ComposedNode, Composition, ConfigId, NamedKey, Source, select};
+use crate::compose::{Composition, NamedKey};
+use crate::config::{ComposedKind, ComposedNode, ConfigId, Source, select};
 use crate::ide::composed_calls::{ConfigPlace, DocumentCompositions, without_repeats};
 use crate::ide::diagnostics::shown_path;
 use crate::ide::hover::launches_hover;
@@ -336,7 +337,6 @@ pub(crate) fn key_completions(
     }
     Some(CompletionResponse::Array(items))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

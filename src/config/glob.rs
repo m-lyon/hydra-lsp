@@ -8,7 +8,7 @@ pub(crate) fn has_wildcard(text: &str) -> bool {
 
 /// Whether the path component `text` matches `pattern`, where `*` is any run of
 /// characters and `?` is one. Neither crosses a directory.
-pub(super) fn matches_component(pattern: &str, text: &str) -> bool {
+pub(crate) fn matches_component(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
     let (mut p, mut t) = (0, 0);
@@ -46,7 +46,7 @@ fn matches_components(pattern: &[&str], text: &[&str]) -> bool {
 }
 
 /// Whether the `/`-separated `text` matches the `/`-separated `pattern`.
-pub(super) fn matches_path(pattern: &str, text: &str) -> bool {
+pub(crate) fn matches_path(pattern: &str, text: &str) -> bool {
     let pattern: Vec<&str> = pattern.split('/').collect();
     let text: Vec<&str> = text.split('/').collect();
     matches_components(&pattern, &text)
@@ -54,7 +54,7 @@ pub(super) fn matches_path(pattern: &str, text: &str) -> bool {
 
 /// `path` with `.` and `..` components removed without reading the disk. The components
 /// can hold wildcards.
-pub(super) fn normalize(path: &SystemPath) -> SystemPathBuf {
+pub(crate) fn normalize(path: &SystemPath) -> SystemPathBuf {
     use std::path::Component;
 
     let mut normalized = std::path::PathBuf::new();
@@ -77,14 +77,14 @@ pub(super) fn normalize(path: &SystemPath) -> SystemPathBuf {
 }
 
 /// Whether the absolute `path` matches the absolute `pattern`.
-pub(super) fn matches_absolute(pattern: &SystemPath, path: &SystemPath) -> bool {
+pub(crate) fn matches_absolute(pattern: &SystemPath, path: &SystemPath) -> bool {
     let pattern: Vec<&str> = pattern.components().map(|part| part.as_str()).collect();
     let path: Vec<&str> = path.components().map(|part| part.as_str()).collect();
     matches_components(&pattern, &path)
 }
 
 /// The ancestors of `path` that match the absolute directory `pattern`, nearest first.
-pub(super) fn matching_ancestors<'a>(
+pub(crate) fn matching_ancestors<'a>(
     pattern: &'a SystemPath,
     path: &'a SystemPath,
 ) -> impl Iterator<Item = &'a SystemPath> {
@@ -95,7 +95,7 @@ pub(super) fn matching_ancestors<'a>(
 
 /// The path of `path` from `base`, with `/` separators and `..` where `path` is not under
 /// `base`. Both must be absolute and normalised.
-pub(super) fn relative_from(path: &SystemPath, base: &SystemPath) -> String {
+pub(crate) fn relative_from(path: &SystemPath, base: &SystemPath) -> String {
     let path: Vec<_> = path.components().collect();
     let base: Vec<_> = base.components().collect();
     let shared = path

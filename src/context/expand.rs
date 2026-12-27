@@ -7,9 +7,10 @@ use std::sync::Arc;
 use ruff_db::files::directory_listing;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
-use super::glob::{has_wildcard, matches_component};
-use super::{CONFIG_EXTENSION, Context, Override, OverrideKind, is_group_key};
-use crate::compose::{OpenDocuments, YML_EXTENSION};
+use crate::config::{
+    CONFIG_EXTENSION, Context, OpenDocuments, Override, OverrideKind, YML_EXTENSION, has_wildcard,
+    is_group_key, matches_component,
+};
 use crate::python::environment::PythonConfig;
 
 /// A wildcard option of an override, as a directory of the search path and a pattern for
@@ -170,15 +171,14 @@ pub(super) fn expand_wildcards(
     }
     launches
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compose::compose;
     use crate::compose::test_support::Fixture;
-    use crate::compose::{NoOpenDocuments, compose};
-    use crate::context::{
-        ContextOrigin, FileContexts, WildcardOptions, file_contexts, load_project_file,
-    };
+    use crate::config::NoOpenDocuments;
+    use crate::context::project::load_project_file;
+    use crate::context::{ContextOrigin, FileContexts, WildcardOptions, file_contexts};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::ContextDirectives;

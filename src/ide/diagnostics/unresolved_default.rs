@@ -3,7 +3,8 @@
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{DiagnosticSeverity, Range};
 
-use crate::compose::{Composition, OpenDocuments, Resolution, ResolvedSearchPath, resolve_default};
+use crate::compose::{Composition, Resolution, ResolvedSearchPath, resolve_default};
+use crate::config::OpenDocuments;
 use crate::yaml::{DefaultKind, DefaultsList};
 
 /// A defaults-list entry that selects a config no root of the search path has.
@@ -104,7 +105,6 @@ pub(super) fn is_selected(
             .iter()
             .any(|unknown| unknown.is_default_not_found(path, unresolved.range))
 }
-
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;
@@ -112,7 +112,7 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::{app_fixture, defaults, pairs, resolutions};
-    use crate::compose::{
+    use crate::config::{
         ConfigDocument, ConfigSearchPath, NoOpenDocuments, SearchPathRoot, VersionBase,
     };
     use crate::database::HydraDatabase;

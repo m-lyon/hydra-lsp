@@ -3,28 +3,12 @@
 use std::fmt;
 
 use ruff_db::files::File;
-use ruff_db::system::SystemPathBuf;
 
 use super::inferred::{ComposeCall, compose_calls};
 use super::main_decorator::{CONFIG_NAME, CONFIG_PATH, HydraMainError, hydra_main};
-use crate::compose::{SearchPathRoot, VersionBase};
+use crate::config::{EntryCode, EntryPoint, SearchPathRoot, VersionBase};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
-
-/// Where a launch starts. `ConfigStore` has the configs that this code and its imports store.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct EntryPoint {
-    pub path: SystemPathBuf,
-    pub code: EntryCode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EntryCode {
-    Main,
-    /// The function that calls `compose`, such as `TestModel.test_fit`. `None` for a call at
-    /// the module level.
-    Compose(Option<String>),
-}
 
 /// The code that a declaration names, and what it gives to the launch.
 #[derive(Debug, Clone, PartialEq, Eq)]

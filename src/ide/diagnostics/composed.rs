@@ -13,8 +13,8 @@ use super::interpolations::interpolation_diagnostics;
 use super::launch::{LaunchDiagnostic, rule_of};
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
-use crate::compose::{ComposedKind, ComposedMapping, ComposedNode, Composition, Source, compose};
-use crate::context::Context;
+use crate::compose::{Composition, compose};
+use crate::config::{ComposedKind, ComposedMapping, ComposedNode, Context, Source};
 use crate::python::call_check::check_calls;
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
@@ -292,7 +292,7 @@ impl<'a> ComposedObjects<'a> {
     fn object(
         &mut self,
         mapping: &ComposedMapping,
-        target: &crate::compose::ComposedEntry,
+        target: &crate::config::ComposedEntry,
         text: &crate::yaml::Scalar,
         options: InstantiateOptions,
     ) -> ConfigValue {

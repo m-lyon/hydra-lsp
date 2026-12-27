@@ -9,22 +9,21 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ruff_db::files::{File, directory_listing, system_path_to_file};
 use ruff_db::source::{SourceText, line_index, source_text};
 use ruff_db::system::{FileType, SystemPath, SystemPathBuf};
-use ruff_python_ast::visitor::{self, Visitor};
-use ruff_python_ast::{self as ast, Expr, Stmt};
+use ruff_python_ast as ast;
+use ruff_python_ast::visitor::Visitor;
+use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::Context;
 use super::config_store::{Stored, launch_store, workspace_store};
-use super::entry::{EntryCode, EntryPoint};
 use super::installed::installed_package;
-use super::launch::strip_extension;
 use super::main_decorator::{HydraMain, is_hydra_main, read_decorator};
-use super::overrides::Override;
 use super::python_names::{OVERRIDES, PythonNames, argument, has_unpacking};
 use super::reach::{Reach, reach};
-use crate::compose::{
-    ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase, compose, same_path,
+use crate::compose::compose;
+use crate::config::{
+    ConfigSearchPath, Context, EntryCode, EntryPoint, OpenDocuments, Override, SearchPathRoot,
+    VersionBase, same_path, strip_extension,
 };
 use crate::python::environment::PythonConfig;
 use crate::python::reachable::parsed_file_for_config;
@@ -663,14 +662,13 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use salsa::Setter;
 
     use super::*;
-    use crate::compose::NoOpenDocuments;
     use crate::compose::test_support::Fixture;
+    use crate::config::NoOpenDocuments;
     use crate::python::test_support::{test_db, write_file, write_venv};
 
     /// Each context that names `path`, as `root | primary | overrides`.

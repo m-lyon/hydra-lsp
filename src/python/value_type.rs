@@ -10,7 +10,8 @@ use ty_python_semantic::types::{Type, UnionType};
 
 use super::environment::{PythonConfig, resolver_environment};
 use super::modules::module_name;
-use crate::compose::{ClassRef, ResolverType, resolver_type};
+use crate::config::{ResolverType, resolver_type};
+use crate::python_location::ClassRef;
 use crate::yaml::{ConfigScalar, ConfigValue, ConvertMode, MISSING, whole_interpolation};
 
 /// The OmegaConf containers a list or mapping is passed as under `_convert_: none`.
@@ -171,7 +172,6 @@ fn scalar_type<'db>(
         ConfigScalar::Str(text) => str_literal(db, text),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use saphyr::ScalarStyle;

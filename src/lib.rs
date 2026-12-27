@@ -2,26 +2,31 @@
 
 mod backend;
 mod compose;
+mod config;
 mod context;
 mod database;
 mod ide;
 mod python;
+mod python_location;
 mod rules;
 mod yaml;
 
+pub use crate::compose::{
+    Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedTarget, Composition, ConfigFile,
+    ConfigLocation, Inclusion, NotComposed, OverrideFix, Resolution, ResolvedDefault,
+    ResolvedSearchPath, Unknown, UnknownKind, compose,
+};
+pub use crate::config::{
+    ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigDocument, ConfigId,
+    ConfigSearchPath, Context, NoOpenDocuments, OpenDocuments, OpenSet, Override, OverrideError,
+    OverrideKind, SearchPathRoot, Source,
+};
+pub use crate::context::{
+    ContextBlock, ContextOrigin, DirectiveError, FileContexts, FileStatus, HydraMain,
+    HydraMainError, Launch, LaunchError, ProjectFile, PythonCall, Reach, WildcardOptions,
+    is_override_argument, load_project_file, long_flag, reach,
+};
 pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
-pub use compose::{
-    Cause, ComposeError, ComposeErrorKind, ComposedConfig, ComposedEntry, ComposedKind,
-    ComposedMapping, ComposedNode, ComposedTarget, Composition, ConfigDocument, ConfigFile,
-    ConfigId, ConfigLocation, ConfigSearchPath, Inclusion, NoOpenDocuments, NotComposed,
-    OpenDocuments, OpenSet, OverrideFix, Resolution, ResolvedDefault, ResolvedSearchPath,
-    SearchPathRoot, Source, Unknown, UnknownKind, compose,
-};
-pub use context::{
-    Context, ContextBlock, ContextOrigin, DirectiveError, FileContexts, FileStatus, HydraMain,
-    HydraMainError, Launch, LaunchError, Override, OverrideError, OverrideKind, ProjectFile,
-    PythonCall, Reach, WildcardOptions, is_override_argument, load_project_file, long_flag, reach,
-};
 pub use database::HydraDatabase;
 pub use ide::diagnostics::{
     DocumentContexts, DocumentLaunches, LaunchCheck, LaunchDiagnostic, Place, UnresolvedDefault,
@@ -33,10 +38,9 @@ pub use python::call_check::DocumentCallChecks;
 pub use python::definition::{DefinitionResult, TargetString, resolved_definition};
 pub use python::environment::PythonConfig;
 pub use python::format::format_params_brief;
-pub use python::model::ResolvedDefinition;
 pub use python::model::{
     ClassInfo, DefaultStyle, DefinitionInfo, FunctionSignature, MethodInfo, ParameterInfo,
-    ParameterKind, ResolveError,
+    ParameterKind, ResolveError, ResolvedDefinition,
 };
 pub use rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 pub use yaml::document::{Document, ParsedYaml, parsed_yaml};

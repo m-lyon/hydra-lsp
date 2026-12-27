@@ -11,10 +11,9 @@ use tower_lsp::lsp_types::{Diagnostic, Range};
 use super::composed::{Place, composed_diagnostics, is_checked};
 use super::diagnostic_in;
 use super::unresolved_default::{is_selected, unresolved_defaults};
-use crate::compose::{
-    Cause, ComposeErrorKind, Composition, EditorOpen, Inclusion, NotComposed, compose, same_path,
-};
-use crate::context::{Context, ContextOrigin, PythonCall, parent_group};
+use crate::compose::{Cause, ComposeErrorKind, Composition, Inclusion, NotComposed, compose};
+use crate::config::{Context, EditorOpen, parent_group, same_path};
+use crate::context::{ContextOrigin, PythonCall};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};

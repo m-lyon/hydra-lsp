@@ -11,7 +11,7 @@ use tower_lsp::lsp_types::*;
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
-use crate::compose::OpenSet;
+use crate::config::OpenSet;
 use crate::context::{ProjectFile, load_project_file};
 use crate::database::HydraDatabase;
 use crate::ide::diagnostics::report::{
@@ -390,7 +390,6 @@ fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
         .ok(),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

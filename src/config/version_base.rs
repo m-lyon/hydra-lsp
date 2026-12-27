@@ -9,8 +9,6 @@
 
 use std::borrow::Cow;
 
-use crate::context::CONFIG_EXTENSION;
-
 /// The extension that Hydra accepts as written only below `version_base="1.2"`.
 pub const YML_EXTENSION: &str = ".yml";
 
@@ -80,6 +78,12 @@ fn major_minor(text: &str) -> Option<(u32, u32)> {
     })?;
     Some((major, minor))
 }
+
+pub(crate) fn strip_extension(name: &str) -> &str {
+    name.strip_suffix(CONFIG_EXTENSION).unwrap_or(name)
+}
+
+pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
 
 #[cfg(test)]
 mod tests {

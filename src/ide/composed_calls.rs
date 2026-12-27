@@ -6,12 +6,12 @@ use std::sync::Arc;
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{Position, Range};
 
-use crate::compose::{
-    ComposedKind, ComposedNode, Composition, ConfigDocument, ConfigId, EditorOpen, Inclusion,
-    OpenSet, Resolution, ResolvedSearchPath, Source, resolve_default, same_path,
+use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, resolve_default};
+use crate::config::{
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, OpenSet, Source,
+    parent_group, same_path,
 };
-use crate::context::config_store::StoredConfig;
-use crate::context::{Context, load_project_file, parent_group};
+use crate::context::{StoredConfig, load_project_file};
 use crate::ide::diagnostics::{OpenLaunches, composed_object, launch_label};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
@@ -337,7 +337,6 @@ fn joined(labels: &[String]) -> String {
     }
     text
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

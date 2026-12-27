@@ -14,12 +14,12 @@ use super::composition::{
 };
 use super::defaults::{in_hydra_group, is_dynamic};
 use super::search_path::ResolvedSearchPath;
-use super::source::{ConfigDocument, OpenDocuments};
-use super::tree::ConfigId;
 use super::unknown::{Unknown, UnknownKind};
-use super::value::split_top_level;
-use crate::context::config_store::{Stored, StoredConfig};
-use crate::context::{Override, OverrideKind, has_wildcard, is_group_key};
+use crate::config::{
+    ConfigDocument, ConfigId, OpenDocuments, Override, OverrideKind, has_wildcard, is_group_key,
+    option_list, parent_group, unquote,
+};
+use crate::context::{Stored, StoredConfig};
 use crate::yaml::document::ParsedYaml;
 use crate::yaml::{
     DefaultKind, DefaultOptions, DefaultsEntry, MISSING, PackageHeader, normalize_config_path,
@@ -46,30 +46,6 @@ impl Options {
             None => Self::One(unquote(value.trim()).to_string()),
         }
     }
-}
-
-/// The options of a `group=[option, ...]` override. `None` when `value` is not a list.
-pub(crate) fn option_list(value: &str) -> Option<Vec<String>> {
-    let items = value.trim().strip_prefix('[')?.strip_suffix(']')?;
-    Some(
-        split_top_level(items, ',')
-            .into_iter()
-            .map(|item| unquote(item.trim()).to_string())
-            .filter(|item| !item.is_empty())
-            .collect(),
-    )
-}
-
-fn unquote(text: &str) -> &str {
-    for quote in ['\'', '"'] {
-        if let Some(inner) = text
-            .strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-        {
-            return inner;
-        }
-    }
-    text
 }
 
 /// A choice that replaces the option of a group default: `group=option` on the command
@@ -133,7 +109,7 @@ impl Default {
             Target::Group { group, .. } => absolute(&self.parent_group, group),
             Target::Config { .. } => {
                 let config_path = self.config_path();
-                crate::context::parent_group(&config_path).to_string()
+                parent_group(&config_path).to_string()
             }
         }
     }
@@ -162,7 +138,7 @@ impl Default {
         let written = self.written_path().trim_start_matches('/');
         let group = match &self.target {
             Target::Group { .. } => written,
-            Target::Config { .. } => crate::context::parent_group(written),
+            Target::Config { .. } => parent_group(written),
         };
         dotted(group)
     }

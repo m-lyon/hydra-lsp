@@ -1,10 +1,11 @@
 //! What a parsed Hydra document holds: its objects, their parameters and values.
 
-use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
+
+use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::defaults::DefaultsList;
@@ -18,7 +19,7 @@ use super::package::PackageHeader;
 use super::position::{EntrySpan, target_segments, utf16_len};
 use super::scalar::{MISSING, Scalar};
 use super::tree::ConfigNode;
-use crate::compose::ClassRef;
+use crate::python_location::ClassRef;
 use crate::rules::DiagnosticRule;
 
 /// A YAML value paired with its source position, used for sequence elements.
