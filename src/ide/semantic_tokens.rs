@@ -15,8 +15,8 @@ use crate::python::model::{TargetShape, TargetSymbolKind};
 use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigEntry, ConfigNode, ConfigScalar, DEFAULTS_KEY,
-    HYDRA_KEYWORDS, HydraObject, HydraParameter, InterpolationKind, ParsedContent, Scalar,
-    TARGET_KEY, YamlValue, target_segments, utf16_len,
+    HYDRA_KEYWORDS, HydraObject, HydraParameter, InterpolationKind, KeywordValue, ParsedContent,
+    Scalar, TARGET_KEY, YamlValue, target_segments, utf16_len,
 };
 
 /// Represents a semantic token in the document (internal representation)
@@ -470,9 +470,9 @@ fn tokenize_hydra_keywords(
 }
 
 /// Emit key and optional value tokens for a hydra keyword.
-fn emit_keyword_tokens<T>(
+fn emit_keyword_tokens(
     keyword: &str,
-    hp: &HydraParameter<T>,
+    hp: &HydraParameter<KeywordValue<()>>,
     value_token_type: Option<SemanticTokenType>,
     tokens: &mut Vec<HydraSemanticToken>,
 ) {
@@ -485,7 +485,7 @@ fn emit_keyword_tokens<T>(
     });
     // Value token (if applicable and valid)
     if let Some(tt) = value_token_type
-        && !hp.invalid
+        && !hp.is_invalid()
     {
         let length = hp.value_end.saturating_sub(hp.value_start);
         if length > 0 {

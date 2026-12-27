@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::Range;
 
-use super::keywords::ConvertMode;
+use super::keywords::KeywordValue;
 use super::model::{ContextDirectives, HydraParameter, InstantiateDirectives, RunDirective};
 use super::position::{EntrySpan, line_range, utf16_len};
 use crate::rules::DiagnosticRule;
@@ -40,16 +40,13 @@ pub(super) fn header_directives(content: &str) -> HeaderDirectives {
             match directive.name {
                 IGNORE => header.suppressions.extend(ignored_rules(value.text)),
                 InstantiateDirectives::CONVERT => {
-                    header.instantiate.convert = Some(directive.parameter(
-                        value,
-                        line_number,
-                        |value| value.parse().ok(),
-                        ConvertMode::None,
-                    ));
+                    let parse = |value: &str| value.parse().ok();
+                    header.instantiate.convert =
+                        Some(directive.parameter(value, line_number, parse));
                 }
                 InstantiateDirectives::RECURSIVE => {
                     header.instantiate.recursive =
-                        Some(directive.parameter(value, line_number, parse_bool, true));
+                        Some(directive.parameter(value, line_number, parse_bool));
                 }
                 RUN => header.context.runs.push(RunDirective {
                     text: value.text.to_string(),
@@ -109,25 +106,21 @@ impl Directive<'_> {
         line_range(line_number, self.name_start, self.name_start + length)
     }
 
-    /// This directive as a Hydra parameter. `parse` reads the trimmed value; when it returns
-    /// `None` the parameter is marked invalid and carries `fallback` instead.
+    /// This directive as a Hydra keyword. `parse` reads the trimmed value, and returns `None`
+    /// if it is not valid.
     fn parameter<T>(
         &self,
         value: &DirectiveValue<'_>,
         line_number: u32,
         parse: impl FnOnce(&str) -> Option<T>,
-        fallback: T,
-    ) -> HydraParameter<T> {
+    ) -> HydraParameter<KeywordValue<T>> {
         let span = EntrySpan {
             line: line_number,
             key_start: self.name_start,
             value_start: value.start,
             value_end: value.start + utf16_len(value.text),
         };
-        match parse(value.text.trim()) {
-            Some(value) => HydraParameter::new(value, false, span),
-            None => HydraParameter::new(fallback, true, span),
-        }
+        HydraParameter::new(KeywordValue::new(parse(value.text.trim()), false), span)
     }
 }
 
@@ -213,6 +206,7 @@ mod tests {
     use tower_lsp::lsp_types::Position;
 
     use super::*;
+    use crate::yaml::keywords::ConvertMode;
 
     fn names_and_values(line: &str) -> Vec<(&str, Option<&str>)> {
         directives(line)
@@ -327,10 +321,10 @@ mod tests {
             HashSet::from([DiagnosticRule::MissingArgument])
         );
         let convert = header.instantiate.convert.unwrap();
-        assert_eq!((convert.value, convert.invalid), (ConvertMode::All, false));
+        assert_eq!(convert.value, KeywordValue::Known(ConvertMode::All));
         assert_eq!((convert.key_start, convert.value_start), (11, 19));
         let recursive = header.instantiate.recursive.unwrap();
-        assert_eq!((recursive.value, recursive.invalid), (false, false));
+        assert_eq!(recursive.value, KeywordValue::Known(false));
         assert_eq!((recursive.key_start, recursive.value_start), (25, 35));
     }
 

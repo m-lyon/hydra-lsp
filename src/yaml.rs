@@ -28,17 +28,17 @@ pub use detect::{is_hydra_text, is_yaml_path};
 pub use interpolation::{InterpolationKind, InterpolationPath, interpolations};
 pub(crate) use interpolation::{is_interpolation, is_key_character, whole_interpolation};
 pub use keywords::{
-    ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, RECURSIVE_KEY,
-    TARGET_KEY,
+    ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, KeywordValue,
+    RECURSIVE_KEY, TARGET_KEY,
 };
-pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY, Setting};
+pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
 pub(crate) use lookup::EntryArgument;
 pub use lookup::ResolvedParameterContext;
-pub(crate) use model::MissingValue;
 pub use model::{
     ArgKind, ConfigValue, ContextDirectives, HydraObject, HydraParameter, InstantiateDirectives,
     Parameter, ParsedContent, PositionedValue, RunDirective, YamlParseError, YamlValue,
 };
+pub(crate) use model::{InlineArgsText, MissingValue};
 pub use package::{PackageHeader, PackageSegment};
 pub use parse::parse;
 pub(crate) use position::{line_range, target_segments, utf16_col_to_byte_offset, utf16_len};

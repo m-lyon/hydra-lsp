@@ -230,7 +230,9 @@ mod test_support {
     use crate::database::HydraDatabase;
     use crate::python::environment::PythonConfig;
     use crate::python::test_support::{filesystem_root, system_path, test_db};
-    use crate::yaml::{ArgKind, ConfigValue, HydraObject, HydraParameter, Parameter, YamlValue};
+    use crate::yaml::{
+        ArgKind, ConfigValue, HydraObject, HydraParameter, KeywordValue, Parameter, YamlValue,
+    };
 
     /// Build a fresh salsa db + PythonConfig for tests. Uses `HydraDatabase`
     /// (not `TestDb`) so analyzer file reads can hit the real workspace files.
@@ -254,7 +256,6 @@ mod test_support {
             target: HydraParameter {
                 value: value.to_string(),
                 line,
-                invalid: false,
                 key_start,
                 value_start,
                 value_end: value_start + value.len() as u32,
@@ -263,9 +264,8 @@ mod test_support {
             suppressed_rules: HashSet::new(),
             partial: if is_partial {
                 Some(HydraParameter {
-                    value: true,
+                    value: KeywordValue::Known(true),
                     line: 0,
-                    invalid: false,
                     key_start: 0,
                     value_start: 0,
                     value_end: 0,
@@ -273,11 +273,9 @@ mod test_support {
             } else {
                 None
             },
-            partial_unknown: false,
             recursive: None,
             convert: None,
             args: None,
-            args_unknown: false,
             instantiate_options: Default::default(),
         }
     }
@@ -317,7 +315,7 @@ mod tests {
     use super::*;
     use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
     use crate::python::test_support::get_simple_test_dir;
-    use crate::yaml::{CONVERT_KEY, ConvertMode, HydraParameter, YamlValue};
+    use crate::yaml::{CONVERT_KEY, HydraParameter, KeywordValue, YamlValue};
 
     // ==================== validate_parsed_content tests ====================
 
@@ -452,9 +450,8 @@ mod tests {
         let vs = 10 + "_target_:".len() as u32 + 1;
         let mut target = build_hydra_object("my_module.SimpleClass", Vec::new(), 0, 10, vs, false);
         target.convert = Some(HydraParameter {
-            value: ConvertMode::None,
+            value: KeywordValue::Invalid,
             line: 1,
-            invalid: true,
             key_start: 2,
             value_start: 12,
             value_end: 20,

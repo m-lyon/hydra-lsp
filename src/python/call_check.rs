@@ -130,7 +130,7 @@ pub(crate) fn check_calls(
             .collect();
 
         // Unknown positional arguments leave parameters unbound, as `_partial_` does.
-        let check = if object.may_be_partial() || object.args_unknown {
+        let check = if object.may_be_partial() || object.args_are_unknown() {
             check_partial_call(db, &env, callable, &args)
         } else {
             check_call(db, &env, callable, &args)
@@ -180,7 +180,7 @@ pub(crate) fn check_calls(
                 }
             })
             .collect();
-        if !object.args_unknown && !object.partial_unknown {
+        if !object.args_are_unknown() && !object.partial_is_unknown() {
             built[index] = check.return_type;
         }
         checks[index] = Some(TargetCallCheck {

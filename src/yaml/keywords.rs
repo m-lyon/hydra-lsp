@@ -93,19 +93,60 @@ pub enum Setting<T> {
 }
 
 impl<T> Setting<T> {
-    /// `None` if the key is not valid: it has no `value` and is not `interpolated`.
-    pub(crate) fn new(value: Option<T>, interpolated: bool) -> Option<Self> {
-        match value {
-            Some(value) => Some(Setting::Known(value)),
-            None => interpolated.then_some(Setting::Unknown),
-        }
-    }
-
     pub(super) fn known(self) -> Option<T> {
         match self {
             Setting::Known(value) => Some(value),
             Setting::Unknown => None,
         }
+    }
+}
+
+/// The value of a Hydra keyword that is present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeywordValue<T> {
+    Known(T),
+    /// An interpolation.
+    Unknown,
+    /// A value that Hydra does not accept.
+    Invalid,
+}
+
+impl<T> KeywordValue<T> {
+    pub(crate) fn new(value: Option<T>, interpolated: bool) -> Self {
+        match value {
+            Some(value) => KeywordValue::Known(value),
+            None if interpolated => KeywordValue::Unknown,
+            None => KeywordValue::Invalid,
+        }
+    }
+
+    pub fn known(&self) -> Option<&T> {
+        match self {
+            KeywordValue::Known(value) => Some(value),
+            KeywordValue::Unknown | KeywordValue::Invalid => None,
+        }
+    }
+
+    /// `None` if the value is not valid.
+    pub(super) fn setting(self) -> Option<Setting<T>> {
+        match self {
+            KeywordValue::Known(value) => Some(Setting::Known(value)),
+            KeywordValue::Unknown => Some(Setting::Unknown),
+            KeywordValue::Invalid => None,
+        }
+    }
+}
+
+impl KeywordValue<bool> {
+    pub(super) fn bool_of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) -> Self {
+        Self::new(bool_of(node, scalars), is_interpolated(node))
+    }
+}
+
+impl KeywordValue<ConvertMode> {
+    pub(super) fn convert_of(node: &MarkedYamlOwned) -> Self {
+        let mode = node.data.as_str().and_then(|text| text.parse().ok());
+        Self::new(mode, is_interpolated(node))
     }
 }
 
@@ -116,6 +157,19 @@ pub struct InstantiateOptions {
 }
 
 impl InstantiateOptions {
+    /// These options, overridden by the valid values of the keywords.
+    pub(crate) fn overridden_by(
+        self,
+        convert: Option<KeywordValue<ConvertMode>>,
+        recursive: Option<KeywordValue<bool>>,
+    ) -> Self {
+        InstantiateOptions {
+            convert: convert.and_then(KeywordValue::setting),
+            recursive: recursive.and_then(KeywordValue::setting),
+        }
+        .or(self)
+    }
+
     /// These options, overridden by the valid `_convert_` and `_recursive_` keys of `map`.
     pub(super) fn with_keys_of(
         self,
@@ -123,14 +177,10 @@ impl InstantiateOptions {
         scalars: &HashMap<usize, Scalar>,
     ) -> Self {
         let value = |key| find_entry(map, key).map(|(_, value)| value);
-        InstantiateOptions {
-            convert: value(CONVERT_KEY)
-                .and_then(|value| Setting::new(convert_value(value), is_interpolated(value)))
-                .or(self.convert),
-            recursive: value(RECURSIVE_KEY)
-                .and_then(|value| Setting::new(bool_of(value, scalars), is_interpolated(value)))
-                .or(self.recursive),
-        }
+        self.overridden_by(
+            value(CONVERT_KEY).map(KeywordValue::convert_of),
+            value(RECURSIVE_KEY).map(|value| KeywordValue::bool_of(value, scalars)),
+        )
     }
 
     /// Each option that is unset here, taken from `fallback`.
@@ -155,9 +205,4 @@ impl Default for InstantiateDefaults {
             recursive: true,
         }
     }
-}
-
-/// A `_convert_` value, or `None` if it is not one Hydra accepts.
-fn convert_value(node: &MarkedYamlOwned) -> Option<ConvertMode> {
-    node.data.as_str()?.parse().ok()
 }

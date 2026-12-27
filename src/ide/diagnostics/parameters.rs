@@ -217,7 +217,7 @@ fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diag
         if param.is_required()
             && !accounted_for_by_keyword
             && !binding.is_positionally_covered(&param.name)
-            && !(binding.hydra_obj.args_unknown && param.binds_positionally())
+            && !(binding.hydra_obj.args_are_unknown() && param.binds_positionally())
         {
             let message = if positional_only {
                 format!(
@@ -288,7 +288,7 @@ mod tests {
     use super::*;
     use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param};
     use crate::python::test_support::{sig_for, sig_param};
-    use crate::yaml::{ConfigValue, HydraParameter, YamlValue};
+    use crate::yaml::{ConfigValue, HydraParameter, KeywordValue, YamlValue};
 
     // ==================== validate_parameters tests ====================
 
@@ -824,9 +824,8 @@ mod tests {
             false,
         );
         hydra_obj.args = Some(HydraParameter {
-            value: None,
+            value: KeywordValue::Known(None),
             line: 2,
-            invalid: false,
             key_start: 0,
             value_start: 0,
             value_end: 0,
