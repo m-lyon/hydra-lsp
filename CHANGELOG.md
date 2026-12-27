@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0]
 
 - A config can now be checked in the context it runs in.
 - Added `hydrust check call`, which checks a Hydra launch. It takes `-cp/--config-path`, `-cn/--config-name`, `-cd/--config-dir`, `--main`, `--compose` and Hydra overrides.
