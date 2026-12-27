@@ -279,7 +279,8 @@ impl OpenTokens {
         // Text that is not indented more than the line with the open token is not a part of that
         // token, so the token has no end yet.
         let closes = line.trim_start().starts_with(['}', ']']);
-        if !is_blank && !closes && indent_of(line) <= self.indent {
+        let is_comment = self.quote.is_none() && line.trim_start().starts_with('#');
+        if !is_blank && !is_comment && !closes && indent_of(line) <= self.indent {
             *self = Self::default();
         }
         if !self.is_open() {
@@ -667,6 +668,7 @@ mod tests {
             ("m: {a: 1,\n  _target_: m.X, b|: 2}", "key `b` `b` colon"),
             ("m: {\n  a: re|lu,\n}", "a = `re` `relu`"),
             ("m: {\n\n  # {\n  a: 1, # {\n  b: re|lu}", "b = `re` `relu`"),
+            ("m: {\n  a: 1,\n# x\n  b: re|lu}", "b = `re` `relu`"),
             ("m: {a: {b: 1,\n  c: 2}, d: re|}", "d = `re` `re`"),
             ("m: {a: 1, b: {\n  c: 2,\n}, d|}", "key `d` `d`"),
             ("m: {a: 'it''s {', b: \"\\\\\",\n  c: |}", "c = `` ``"),
