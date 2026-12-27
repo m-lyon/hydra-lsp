@@ -39,8 +39,18 @@ pub(crate) struct ComposedCall {
     pub(crate) label: String,
     /// The call with its merged arguments. Its positions are made up.
     pub(crate) object: HydraObject,
-    /// Whether the `_target_` is written in the mapping itself.
-    pub(crate) has_own_target: bool,
+    pub(crate) target_place: TargetPlace,
+}
+
+/// Where the `_target_` of a call is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetPlace {
+    /// In the mapping itself.
+    Here,
+    /// On this zero-based line of another mapping.
+    Elsewhere(SystemPathBuf, u32),
+    Override(String),
+    Unknown,
 }
 
 impl DocumentCompositions {
@@ -112,17 +122,31 @@ impl DocumentCompositions {
                 } else {
                     format!("`{}`", launch.label)
                 };
-                let has_own_target = self
-                    .range_here(composition, target_source)
-                    .is_some_and(|key| mapping.start <= key.start && key.end <= mapping.end);
                 calls.push(ComposedCall {
                     label,
                     object,
-                    has_own_target,
+                    target_place: self.target_place(launch, target_source, mapping),
                 });
             }
         }
         calls
+    }
+
+    fn target_place(&self, launch: &Launch, target: Source, mapping: Range) -> TargetPlace {
+        if let Source::Override(index) = target {
+            let overrides = &launch.context.overrides;
+            return overrides.get(index).map_or(TargetPlace::Unknown, |found| {
+                TargetPlace::Override(found.to_string())
+            });
+        }
+        let Some((path, key)) = launch.composition.location(target) else {
+            return TargetPlace::Unknown;
+        };
+        if same_path(path, &self.path) && mapping.start <= key.start && key.end <= mapping.end {
+            TargetPlace::Here
+        } else {
+            TargetPlace::Elsewhere(path.to_path_buf(), key.start.line)
+        }
     }
 
     /// Where each config that the defaults-list entry at `position` selects is: a file, or the

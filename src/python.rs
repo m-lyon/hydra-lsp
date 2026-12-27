@@ -1,5 +1,6 @@
 mod classify;
 pub(crate) mod definition;
+pub(crate) mod docstring;
 mod env;
 pub(crate) mod environment;
 pub(crate) mod extract;

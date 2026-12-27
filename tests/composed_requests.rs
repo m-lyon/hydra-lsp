@@ -19,7 +19,7 @@ const SMALL: &str = "width: 3\nnames: [a, 1]\n";
 fn context() -> TestContext {
     let ctx = TestContext::new(TestWorkspace::Simple);
     ctx.write("calls.py",
-        "class Small:\n    def __init__(self, width: int, names: list):\n        pass\n\n\nclass Large:\n    def __init__(self, depth: int, width: int):\n        pass\n",
+        "class Small:\n    def __init__(self, width: int, names: list):\n        \"\"\"Make it.\n\n        Args:\n            width: How wide it is.\n        \"\"\"\n\n\nclass Large:\n    def __init__(self, depth: int, width: int):\n        pass\n",
     );
     ctx.write("launch.py", LAUNCHER);
     ctx.write("conf/config.yaml", PRIMARY);
@@ -29,6 +29,15 @@ fn context() -> TestContext {
 
 async fn hover(ctx: &mut TestContext, path: &str, line: u32, character: u32) -> Option<String> {
     ctx.hover_text(path, Position::new(line, character)).await
+}
+
+/// The hover text on the parameter `label`, whose `_target_` is on the line `line` of
+/// `conf/config.yaml`.
+fn parameter(ctx: &TestContext, label: &str, line: u32) -> String {
+    let url = ctx.doc_uri("conf/config.yaml");
+    format!(
+        "```python\n(parameter) {label}\n```\n\n`_target_` from [conf/config.yaml:{line}]({url}#L{line})"
+    )
 }
 
 /// Each signature as `label [active parameter] documentation`.
@@ -90,7 +99,11 @@ async fn a_fragment_takes_the_target_of_the_config_that_loads_it() {
 
     ctx.open_document("conf/config.yaml", PRIMARY).await;
 
-    assert_eq!(hover(&mut ctx, "conf/model/small.yaml", 0, 2).await, None);
+    let width = parameter(&ctx, "width: int", 6).replace("```\n\n", "```\nHow wide it is.\n\n");
+    for character in [2, 7] {
+        let hovered = hover(&mut ctx, "conf/model/small.yaml", 0, character).await;
+        assert_eq!(hovered.as_ref(), Some(&width));
+    }
     assert_eq!(
         signatures(&mut ctx, "conf/model/small.yaml", 1, 8)
             .await
@@ -120,7 +133,20 @@ async fn contexts_that_disagree_are_named() {
     ctx.open_document("conf/config.yaml", primary).await;
     ctx.open_document("conf/model/small.yaml", SMALL).await;
 
-    assert_eq!(hover(&mut ctx, "conf/model/small.yaml", 0, 2).await, None);
+    let small = parameter(&ctx, "width: int", 7).replace("```\n\n", "```\nHow wide it is.\n\n");
+    assert_eq!(
+        hover(&mut ctx, "conf/model/small.yaml", 0, 2)
+            .await
+            .unwrap(),
+        format!(
+            "Runtime context: `config`\n\n{small}\n\n---\n\nRuntime context: `config model._target_=calls.Large`\n\n```python\n(parameter) width: int\n```\n\n`_target_` from the override `model._target_=calls.Large`"
+        )
+    );
+    // `Large` has no `names`. The second context replaces the `_target_` beside it.
+    assert_eq!(
+        hover(&mut ctx, "conf/config.yaml", 7, 4).await.unwrap(),
+        "Runtime context: `config`\n\n```python\n(parameter) names: list\n```\n\n---\n\nRuntime context: `config model._target_=calls.Large`\n\nThe `_target_` does not take this argument"
+    );
     assert_eq!(
         signatures(&mut ctx, "conf/model/small.yaml", 0, 7)
             .await
@@ -130,11 +156,25 @@ async fn contexts_that_disagree_are_named() {
             "Large(depth: int, width: int) [1] Runtime context: `config model._target_=calls.Large`",
         ]
     );
-    assert_eq!(hover(&mut ctx, "conf/config.yaml", 7, 4).await, None);
     // The hover on a `_target_` value describes that value.
+    let hovered = hover(&mut ctx, "conf/config.yaml", 6, 20).await.unwrap();
+    assert!(hovered.starts_with("```python\nclass Small:"), "{hovered}");
+    assert!(!hovered.contains("Large"), "{hovered}");
+}
+
+#[tokio::test]
+async fn contexts_that_agree_on_an_argument_are_not_named() {
+    let mut ctx = context();
+    ctx.initialize().await;
+    let primary = PRIMARY.replace(
+        "\ndefaults",
+        "\n# hydrust: run[--main launch:main -cp . -cn config +seed=1]\ndefaults",
+    );
+    ctx.open_document("conf/config.yaml", primary).await;
+    ctx.open_document("conf/model/small.yaml", SMALL).await;
     assert_eq!(
-        hover(&mut ctx, "conf/config.yaml", 6, 20).await.unwrap(),
-        "```python\nclass Small:\n\n    def __init__(self, width: int, names: list):\n```"
+        hover(&mut ctx, "conf/model/small.yaml", 1, 2).await,
+        Some(parameter(&ctx, "names: list", 7))
     );
 }
 
@@ -180,6 +220,20 @@ async fn a_file_loaded_at_two_packages_names_both() {
     ctx.open_document("conf/config.yaml", primary).await;
     ctx.open_document("conf/model/small.yaml", SMALL).await;
 
+    let hovered = hover(&mut ctx, "conf/model/small.yaml", 0, 2)
+        .await
+        .unwrap();
+    let (first, second) = hovered.split_once("\n\n---\n\n").unwrap();
+    assert!(
+        first.starts_with("Runtime context: `config` at `first`\n"),
+        "{first}"
+    );
+    assert!(first.contains("[conf/config.yaml:7]"), "{first}");
+    assert!(
+        second.starts_with("Runtime context: `config` at `second`\n"),
+        "{second}"
+    );
+    assert!(second.contains("[conf/config.yaml:9]"), "{second}");
     assert_eq!(
         signatures(&mut ctx, "conf/model/small.yaml", 0, 7)
             .await
@@ -205,6 +259,13 @@ async fn args_and_hydra_keywords_of_a_fragment_are_read() {
                 .await
                 .unwrap(),
             [format!("Small(width: int, names: list) [{active}]")]
+        );
+    }
+    let names = parameter(&ctx, "names: list", 6);
+    for (character, expected) in [(12, Some(names)), (10, None)] {
+        assert_eq!(
+            hover(&mut ctx, "conf/model/small.yaml", 0, character).await,
+            expected
         );
     }
     assert_eq!(

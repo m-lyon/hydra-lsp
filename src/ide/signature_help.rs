@@ -67,13 +67,7 @@ fn signature_help(
     param_context: &ResolvedParameterContext,
 ) -> SignatureHelp {
     let implicit_param = definition_info.implicit_param();
-    let label_prefix = match definition_info {
-        DefinitionInfo::Function(sig) => sig.name.clone(),
-        DefinitionInfo::Class(class_info) => class_info.name.clone(),
-        DefinitionInfo::Method(method_info) => {
-            format!("{}.{}", method_info.class_name, method_info.signature.name)
-        }
-    };
+    let label_prefix = definition_info.call_name();
     let (shown, active_signature): (Vec<Option<&FunctionSignature>>, usize) =
         match definition_info.call_signature() {
             Some(sig) if !sig.overloads.is_empty() => (
@@ -155,34 +149,47 @@ fn build_signature_params<'a>(
 /// Returns the index in `params` of the parameter that the cursor is on, or
 /// `params.len()` when no parameter should be highlighted.
 fn active_parameter(params: &[&ParameterInfo], param_context: &ResolvedParameterContext) -> u32 {
-    let position_of = |kind| params.iter().position(|p| p.kind == kind);
     let none = params.len();
     let active = match param_context {
-        ResolvedParameterContext::Keyword(key) => params
-            .iter()
-            .position(|p| p.name == *key && !p.is_variadic())
-            .or_else(|| position_of(ParameterKind::VarKeyword))
-            .unwrap_or(none),
+        ResolvedParameterContext::Keyword(key) => keyword_parameter(params, key).unwrap_or(none),
         ResolvedParameterContext::Positional { num_args: 0, .. } => none,
         ResolvedParameterContext::Positional {
             index,
             keyword_keys,
             ..
-        } => {
-            let pos = params
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.binds_positionally())
-                .nth(*index as usize)
-                .map(|(i, _)| i)
-                .or_else(|| position_of(ParameterKind::VarPositional));
-            match pos {
-                Some(i) if !keyword_keys.contains(&params[i].name) => i,
-                _ => none,
-            }
-        }
+        } => match positional_parameter(params, *index) {
+            Some(i) if !keyword_keys.contains(&params[i].name) => i,
+            _ => none,
+        },
     };
     active as u32
+}
+
+/// The index in `params` of the parameter that takes the keyword argument `key`.
+pub(super) fn keyword_parameter(params: &[&ParameterInfo], key: &str) -> Option<usize> {
+    let kwargs = position_of(params, ParameterKind::VarKeyword);
+    params
+        .iter()
+        .position(|p| {
+            let by_name = p.kind != ParameterKind::PositionalOnly || kwargs.is_none();
+            p.name == key && !p.is_variadic() && by_name
+        })
+        .or(kwargs)
+}
+
+/// The index in `params` of the parameter that takes the item `index` of `_args_`.
+pub(super) fn positional_parameter(params: &[&ParameterInfo], index: u32) -> Option<usize> {
+    params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.binds_positionally())
+        .nth(index as usize)
+        .map(|(i, _)| i)
+        .or_else(|| position_of(params, ParameterKind::VarPositional))
+}
+
+fn position_of(params: &[&ParameterInfo], kind: ParameterKind) -> Option<usize> {
+    params.iter().position(|p| p.kind == kind)
 }
 
 /// Build one signature-help entry: show `label_prefix(...)` with the active parameter
@@ -250,7 +257,8 @@ mod tests {
     fn test_active_parameter_keyword_falls_back_to_kwargs() {
         let params = full_signature();
         assert_eq!(active(&params, keyword("unknown")), 4);
-        // A key naming a variadic parameter is not that parameter.
+        // A key naming a variadic or a positional-only parameter is not that parameter.
+        assert_eq!(active(&params, keyword("a")), 4);
         assert_eq!(active(&params, keyword("args")), 4);
     }
 

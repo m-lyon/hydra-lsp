@@ -41,21 +41,155 @@ test:
     insta::assert_snapshot!("hover_on_function", text);
 }
 
+/// The hover text and its columns for each `|` of `node`, the lines of a mapping.
+async fn argument_hovers(ctx: &mut TestContext, node: &str) -> Vec<Option<(String, u32, u32)>> {
+    let content = format!("# @hydra\ntest:\n{node}");
+    ctx.open_document("arguments.yaml", content.replace('|', ""))
+        .await;
+    let mut found = Vec::new();
+    for (line, text) in content.lines().enumerate() {
+        for (index, _) in text.match_indices('|') {
+            let character = text[..index].replace('|', "").encode_utf16().count() as u32;
+            let position = Position::new(line as u32, character);
+            found.push(ctx.hover("arguments.yaml", position).await.map(|hover| {
+                let HoverContents::Markup(markup) = hover.contents else {
+                    panic!("expected markup");
+                };
+                let range = hover.range.expect("a range");
+                assert_eq!(
+                    (range.start.line, range.end.line),
+                    (position.line, position.line)
+                );
+                (markup.value, range.start.character, range.end.character)
+            }));
+        }
+    }
+    ctx.close_document("arguments.yaml").await;
+    found
+}
+
+fn parameter(label: &str, rest: &str) -> String {
+    format!("```python\n(parameter) {label}\n```{rest}")
+}
+
 #[tokio::test]
-async fn test_no_hover_outside_target() {
+async fn test_hover_on_a_keyword_argument() {
     let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
-    let content = r#"# @hydra
-test:
-  _target_: my_module.DataLoader
-  batch_size: 32
-"#;
-    ctx.open_document("test.yaml", content).await;
+    let node = "  _target_: my_module.create_model\n|  |input_dim: |10|  # |note\n";
+    let text = parameter("input_dim: int", "\nInput dimension");
+    let hover = Some((text, 2, 15));
+    assert_eq!(
+        argument_hovers(&mut ctx, node).await,
+        [None, hover.clone(), hover, None, None]
+    );
+}
 
-    // Try hovering on a parameter line (not _target_)
-    let res = ctx.hover("test.yaml", Position::new(3, 5)).await;
+#[tokio::test]
+async fn test_hover_on_an_argument_finds_its_description() {
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
-    assert!(res.is_none(), "Should not get hover on non-target line");
+    for (node, expected) in [
+        (
+            "  _target_: my_module.DataLoader\n  |shuffle: true\n",
+            Some(parameter(
+                "shuffle: bool = False",
+                "\nWhether to shuffle the data (default: False)",
+            )),
+        ),
+        // The docstring of the class describes the parameters of `Config.__init__`.
+        (
+            "  _target_: my_module.Config\n  |name: a\n",
+            Some(parameter("name: str", "\nConfiguration name")),
+        ),
+        (
+            "  _target_: my_module.ChildWithoutInit\n  |value: 1\n",
+            Some(parameter("value: int = 0", "\nOptional value (default: 0)")),
+        ),
+        (
+            "  _target_: my_module.function_with_return\n  |x: 1\n",
+            Some(parameter("x: int", "")),
+        ),
+        (
+            "  _target_: my_module.variadic_function\n  |other: 1\n",
+            Some(parameter("other", "\npassed via `**kwargs`")),
+        ),
+        ("  _target_: my_module.create_model\n  |other: 1\n", None),
+        // The second overload is the one that has `binary`.
+        (
+            "  _target_: overloaded.load\n  |binary: true\n",
+            Some(parameter("binary: bool", "")),
+        ),
+        ("  _target_: my_module.Missing\n  |other: 1\n", None),
+        (
+            "  _target_: my_module.DataLoader\n  |_partial_: true\n",
+            None,
+        ),
+        ("  other: 1\n  |name: 1\n", None),
+    ] {
+        let found = argument_hovers(&mut ctx, node).await.remove(0);
+        assert_eq!(found.map(|(text, ..)| text), expected, "{node}");
+    }
+}
+
+#[tokio::test]
+async fn test_hover_on_the_items_of_args() {
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
+    let labels = async |ctx: &mut TestContext, node: &str| -> Vec<Option<String>> {
+        let found = argument_hovers(ctx, node).await.into_iter();
+        found
+            .map(|hover| {
+                let (text, ..) = hover?;
+                let label = text.lines().nth(1).unwrap();
+                Some(label.trim_start_matches("(parameter) ").to_string())
+            })
+            .collect()
+    };
+    let some = |label: &str| Some(label.to_string());
+
+    // `cls` takes no item.
+    let node =
+        "  _target_: class_methods.ModelFactory.with_defaults\n  _args_:\n    - |3\n    - |4\n";
+    assert_eq!(
+        labels(&mut ctx, node).await,
+        [some("output_dim: int = 10"), None]
+    );
+    // An argument that is given twice still has a hover.
+    let node = "  _target_: my_module.create_model\n  _args_: [|'é😀',| |2]\n  input_dim: 1\n";
+    assert_eq!(
+        labels(&mut ctx, node).await,
+        [some("input_dim: int"), None, some("output_dim: int")]
+    );
+    let node = "  _target_: my_module.complex_function\n  _args_: [|1, |2, |3, |4]\n";
+    assert_eq!(
+        labels(&mut ctx, node).await,
+        [
+            some("pos_only"),
+            some("regular"),
+            some("*args"),
+            some("*args")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_hover_on_a_nested_argument() {
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
+
+    let node = "  _target_: my_module.function_with_params\n  |arg1: {_target_: my_module.Config, |name: a}\n  |arg2:\n    - |1\n";
+    let found = argument_hovers(&mut ctx, node).await.into_iter();
+    let found: Vec<_> = found
+        .map(|hover| hover.map(|(text, ..)| text.lines().nth(1).unwrap().to_string()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Some("(parameter) arg1".to_string()),
+            Some("(parameter) name: str".to_string()),
+            Some("(parameter) arg2: int".to_string()),
+            None,
+        ]
+    );
 }
 
 #[tokio::test]
