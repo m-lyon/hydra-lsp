@@ -148,12 +148,10 @@ pub(crate) fn validate_parameters(
     suppressions: &HashSet<DiagnosticRule>,
 ) -> Vec<Diagnostic> {
     let problems_with = |signature| {
-        problems(&ArgumentBinding::new(
-            hydra_obj,
-            signature,
-            display_name,
-            implicit_param,
-        ))
+        let binding = ArgumentBinding::new(hydra_obj, signature, display_name, implicit_param);
+        let mut found = problems(&binding);
+        found.retain(|it| !it.ignored && !hydra_obj.rule_suppressed(it.rule, suppressions));
+        found
     };
     let found = if signature.is_overloaded {
         let by_overload = signature.overloads.iter().map(problems_with).collect();
@@ -163,7 +161,6 @@ pub(crate) fn validate_parameters(
     };
     found
         .into_iter()
-        .filter(|found| !found.ignored && !hydra_obj.rule_suppressed(found.rule, suppressions))
         .map(|found| rule_diagnostic(found.range, found.rule, found.message))
         .collect()
 }
@@ -238,7 +235,6 @@ fn no_overload_accepts<'a>(
     let mut rejected: Vec<&str> = Vec::new();
     let mut rejection = DiagnosticRule::UnknownArgument;
     let mut rank = 0;
-    let mut ignored = false;
     for problems in by_overload {
         let mut missing = Vec::new();
         let mut is_missing_only = true;
@@ -252,7 +248,6 @@ fn no_overload_accepts<'a>(
                 Subject::PositionalArguments => ARGS_KEY,
             };
             is_missing_only = false;
-            ignored |= found.ignored;
             if !rejected.contains(&argument) {
                 rejected.push(argument);
             }
@@ -281,7 +276,6 @@ fn no_overload_accepts<'a>(
         );
         (rejection, message)
     } else {
-        ignored = false;
         // An overload that needs more than another one is not worth a mention.
         let all = needed.clone();
         needed.retain(|names| {
@@ -314,7 +308,7 @@ fn no_overload_accepts<'a>(
         range: hydra_obj.target_range(),
         message,
         rank: 0,
-        ignored,
+        ignored: false,
     }
 }
 
@@ -1054,6 +1048,15 @@ mod tests {
     fn an_ignored_key_does_not_change_the_other_reports() {
         let ignored = "  a: 1\n  z: 1  # hydrust: ignore[unknown-argument]\n";
         assert!(reports(&["a: int", "a: int, b: int"], ignored).is_empty());
+    }
+
+    #[test]
+    fn a_suppressed_problem_does_not_hide_a_missing_argument() {
+        let ignored = "  z: 1  # hydrust: ignore[unknown-argument]\n";
+        assert_eq!(
+            reports(&["a: int", "b: int"], ignored),
+            ["missing-argument: Missing required parameters for 'f': 'a', or 'b'"]
+        );
     }
 
     #[test]
