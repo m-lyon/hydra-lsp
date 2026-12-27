@@ -14,7 +14,7 @@ use super::launch_diagnostic::{LaunchDiagnostic, Place, rule_of};
 use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::{Cause, ComposeErrorKind, Composition, Inclusion, NotComposed, compose};
 use crate::config::{Context, EditorOpen, parent_group, same_path};
-use crate::context::ContextOrigin;
+use crate::context::FileContext;
 use crate::ide::launches::launch_label;
 use crate::launch_code::PythonCall;
 use crate::python::environment::PythonConfig;
@@ -24,7 +24,7 @@ use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};
 /// One composed launch and its diagnostics.
 pub struct LaunchCheck {
     pub context: Context,
-    /// See [`ContextOrigin::python_call`].
+    /// See [`crate::context::ContextOrigin::python_call`].
     pub python_call: Option<PythonCall>,
     pub composition: Arc<Composition>,
     pub diagnostics: Vec<LaunchDiagnostic>,
@@ -71,18 +71,18 @@ impl LaunchCheck {
     }
 }
 
-/// Compose `context` and find its diagnostics. A diagnostic that an `ignore` comment or a
+/// Compose `launch` and find its diagnostics. A diagnostic that an `ignore` comment or a
 /// file header turns off in the file that causes it is left out.
 pub fn check_launch(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-    context: &Context,
-    origin: Option<&ContextOrigin>,
+    launch: &FileContext,
     defaults: InstantiateDefaults,
     rule_levels: &RuleSeverities,
 ) -> LaunchCheck {
+    let FileContext { context, origin } = launch;
     let composition = compose(db, python, context);
-    let python_call = origin.and_then(|origin| origin.python_call.clone());
+    let python_call = origin.python_call.clone();
     let mut diagnostics = Vec::new();
     let mut report = |place: Place, rule: DiagnosticRule, message: String| {
         let range = match &place {
@@ -98,9 +98,7 @@ pub fn check_launch(
 
     // The launches of a wildcard option get one message, with the override as the project
     // file writes it.
-    let overrides = origin
-        .and_then(|origin| origin.pattern.as_deref())
-        .unwrap_or(&context.overrides);
+    let overrides = origin.pattern.as_deref().unwrap_or(&context.overrides);
     if let Some(NotComposed::SweepFunction { index, function }) = &composition.not_composed {
         report(
             Place::Launch,

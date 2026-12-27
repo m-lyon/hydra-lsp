@@ -2,7 +2,7 @@
 
 use ruff_db::system::SystemPath;
 
-use super::search_path::{ConfigFile, ResolvedSearchPath};
+use super::search_path::{ConfigFile, FoundConfig, ResolvedSearchPath};
 use crate::config::{Context, OpenDocuments, parent_group, searchpath_override};
 use crate::launch_code::{Stored, launch_store};
 use crate::python::environment::PythonConfig;
@@ -26,23 +26,22 @@ impl Context {
             .resolve(db, python, &self.base_directory)
             .with_version_base(self.version_base)
             .with_store(store.clone());
-        let file = self.primary_file(db, open, &declared);
-        let stored = match self.primary_config.as_deref() {
-            Some(primary) if file.is_none() => declared.find_stored(primary),
-            _ => None,
-        };
-        if file.is_none() && stored.is_none() {
+        let primary = self.primary_config.as_deref();
+        let Some(primary) = primary.and_then(|primary| declared.find(db, open, primary)) else {
             return declared;
-        }
+        };
         let mut search_path = self.search_path.clone();
         if let Some(roots) = searchpath_override(&self.overrides) {
             search_path.extend(roots);
         } else {
-            let parsed = file.map(|file| file.document.parsed(db));
-            let tree = match (&parsed, &stored) {
-                (Some(parsed), _) => parsed.result().ok().and_then(|parsed| parsed.tree.as_ref()),
-                (None, Some(Stored::Config(stored))) => stored.tree.as_ref(),
-                _ => None,
+            let parsed;
+            let tree = match &primary {
+                FoundConfig::File(file) => {
+                    parsed = file.document.parsed(db);
+                    parsed.result().ok().and_then(|parsed| parsed.tree.as_ref())
+                }
+                FoundConfig::Stored(Stored::Config(stored)) => stored.tree.as_ref(),
+                FoundConfig::Stored(_) => None,
             };
             let Some(tree) = tree else {
                 return declared;

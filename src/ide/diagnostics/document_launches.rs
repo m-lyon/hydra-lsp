@@ -78,23 +78,19 @@ impl EditorLaunches<'_> {
         let Some(path) = doc.path(db) else {
             return found;
         };
-        let check = |context, origin| {
-            check_launch(db, python, context, origin, self.defaults, self.rule_levels)
-        };
         let own = contexts.filter(|contexts| contexts.is_runnable());
         let launches = self.known.launches(db, python, doc, own);
         found.can_change = self.known.can_find_launch(db, python)
             || launches
                 .iter()
-                .any(|(context, _)| compose(db, python, context).waits_for_packages());
+                .any(|launch| compose(db, python, &launch.context).waits_for_packages());
         let (mut checks, declared): (Vec<LaunchCheck>, Vec<Range>) = launches
             .iter()
-            .filter(|(context, _)| own.is_some() || compose(db, python, context).loads(path))
-            .map(|(context, origin)| {
-                let declared_at = origin.as_ref().and_then(|origin| origin.directive);
+            .filter(|launch| own.is_some() || compose(db, python, &launch.context).loads(path))
+            .map(|launch| {
                 (
-                    check(context, origin.as_ref()),
-                    declared_at.unwrap_or_default(),
+                    check_launch(db, python, launch, self.defaults, self.rule_levels),
+                    launch.origin.directive.unwrap_or_default(),
                 )
             })
             .unzip();

@@ -18,6 +18,7 @@ pub(crate) use defaults::resolve_default;
 pub use defaults::{Resolution, ResolvedDefault};
 pub use error::{Cause, ComposeError, ComposeErrorKind, OverrideFix};
 pub use loaded_config::{ComposedConfig, Inclusion};
+pub(crate) use search_path::FoundConfig;
 pub use search_path::{ConfigFile, ConfigLocation, ResolvedSearchPath};
 pub use unknown::{Unknown, UnknownKind};
 pub(crate) use view::NamedKey;

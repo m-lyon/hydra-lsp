@@ -8,7 +8,7 @@ use super::diagnostic::diagnostic_in;
 use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::compose;
 use crate::config::OpenSet;
-use crate::context::FileContexts;
+use crate::context::{FileContext, FileContexts};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::Document;
@@ -64,8 +64,7 @@ pub(super) fn context_diagnostics(
             .is_some_and(|line| inline_suppressions(line).contains(&rule))
     };
     let mut reported: HashSet<(u32, u32, String)> = HashSet::new();
-    let contexts = document.contexts.contexts.iter();
-    for (context, origin) in contexts.zip(&document.contexts.origins) {
+    for FileContext { context, origin } in &document.contexts.contexts {
         let call = origin.python_call.as_ref();
         if call.is_some_and(|call| call.ignored.contains(&rule)) {
             continue;

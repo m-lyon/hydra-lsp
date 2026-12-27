@@ -55,8 +55,7 @@ pub struct DirectiveError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileContexts {
     pub status: FileStatus,
-    pub contexts: Vec<Context>,
-    pub origins: Vec<ContextOrigin>,
+    pub contexts: Vec<FileContext>,
     pub errors: Vec<DirectiveError>,
     /// Why each Python call that names the file as its primary config, and that hydrust cannot
     /// read, gives no context.
@@ -66,6 +65,13 @@ pub struct FileContexts {
     pub has_rejected_call: bool,
     /// Whether the search of the installed packages decides if a `run` directive is valid.
     pub can_change: bool,
+}
+
+/// One context of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileContext {
+    pub context: Context,
+    pub origin: ContextOrigin,
 }
 
 /// Where a context of a file comes from.
@@ -85,7 +91,6 @@ impl FileContexts {
         Self {
             status: FileStatus::Unknown,
             contexts: Vec::new(),
-            origins: Vec::new(),
             errors: Vec::new(),
             skipped_calls: Vec::new(),
             has_rejected_call: false,
@@ -97,8 +102,13 @@ impl FileContexts {
     pub fn explicit(contexts: Vec<Context>) -> Self {
         Self {
             status: FileStatus::Runnable,
-            origins: vec![ContextOrigin::default(); contexts.len()],
-            contexts,
+            contexts: contexts
+                .into_iter()
+                .map(|context| FileContext {
+                    context,
+                    origin: ContextOrigin::default(),
+                })
+                .collect(),
             ..Self::unknown()
         }
     }
@@ -164,19 +174,18 @@ pub fn file_contexts(
             Ok(None) => found.can_change = true,
             Ok(Some(contexts)) => {
                 for context in contexts {
-                    match found.contexts.iter().position(|known| *known == context) {
-                        Some(index) => {
-                            found.origins[index]
-                                .directive
-                                .get_or_insert(directive.range);
+                    let mut known = found.contexts.iter_mut();
+                    match known.find(|known| known.context == context) {
+                        Some(known) => {
+                            known.origin.directive.get_or_insert(directive.range);
                         }
-                        None => {
-                            found.contexts.push(context);
-                            found.origins.push(ContextOrigin {
+                        None => found.contexts.push(FileContext {
+                            context,
+                            origin: ContextOrigin {
                                 directive: Some(directive.range),
                                 ..ContextOrigin::default()
-                            });
-                        }
+                            },
+                        }),
                     }
                 }
             }
@@ -193,8 +202,8 @@ pub fn file_contexts(
         // is a launch of its own.
         launches.retain(|launch| {
             let is_declared = found.contexts.iter().any(|declared| match launch.problem {
-                None => declares(db, python, declared, &launch.context),
-                Some(Problem::Skipped(_)) => names_call(declared, &launch.context),
+                None => declares(db, python, &declared.context, &launch.context),
+                Some(Problem::Skipped(_)) => names_call(&declared.context, &launch.context),
                 Some(Problem::Rejected(_)) => false,
             });
             !launch.call.is_main && !is_declared
@@ -242,13 +251,13 @@ fn add_python_launches(found: &mut FileContexts, launches: Vec<PythonLaunch>) {
     for launch in launches {
         let call = launch.call;
         match launch.problem {
-            None => {
-                found.contexts.push(launch.context);
-                found.origins.push(ContextOrigin {
+            None => found.contexts.push(FileContext {
+                context: launch.context,
+                origin: ContextOrigin {
                     python_call: Some(call),
                     ..ContextOrigin::default()
-                });
-            }
+                },
+            }),
             Some(Problem::Skipped(reason)) => found.skipped_calls.push(format!(
                 "The `compose` call at {call} is skipped, because hydrust cannot read its overrides: {reason}"
             )),
@@ -408,9 +417,9 @@ mod tests {
         assert_eq!(found.contexts.len(), 2);
         assert_eq!(
             found
-                .origins
+                .contexts
                 .iter()
-                .map(|origin| origin.directive)
+                .map(|found| found.origin.directive)
                 .collect::<Vec<_>>(),
             [
                 Some(Range::new(Position::new(0, 11), Position::new(0, 80))),
@@ -418,27 +427,27 @@ mod tests {
             ]
         );
         assert_eq!(
-            found.contexts[0].primary_config.as_deref(),
+            found.contexts[0].context.primary_config.as_deref(),
             Some("../full/benchmark/sbc")
         );
         assert_eq!(
-            found.contexts[0].search_path.roots(),
+            found.contexts[0].context.search_path.roots(),
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/benchmark")
             )]
         );
         assert_eq!(
-            found.contexts[1].primary_config.as_deref(),
+            found.contexts[1].context.primary_config.as_deref(),
             Some("benchmark/sbc")
         );
         assert_eq!(
-            found.contexts[1].search_path.roots(),
+            found.contexts[1].context.search_path.roots(),
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/full")
             )]
         );
         assert_eq!(
-            found.contexts[1].overrides[0].to_string(),
+            found.contexts[1].context.overrides[0].to_string(),
             "predictor=baseline"
         );
     }
@@ -474,7 +483,7 @@ mod tests {
         let from_project = contexts("conf/plain.yaml");
         assert_eq!(from_project.contexts.len(), 1);
         assert_eq!(
-            from_project.contexts[0].overrides[0].to_string(),
+            from_project.contexts[0].context.overrides[0].to_string(),
             "db=mysql"
         );
 
@@ -483,12 +492,12 @@ mod tests {
         let overrides: Vec<String> = both
             .contexts
             .iter()
-            .map(|context| context.overrides[0].to_string())
+            .map(|found| found.context.overrides[0].to_string())
             .collect();
         assert_eq!(overrides, ["db=mysql", "db=postgres"]);
-        assert_eq!(both.origins[0], ContextOrigin::default());
+        assert_eq!(both.contexts[0].origin, ContextOrigin::default());
         assert_eq!(
-            both.origins[1].directive.map(|range| range.start),
+            both.contexts[1].origin.directive.map(|range| range.start),
             Some(Position::new(0, 11))
         );
     }
@@ -756,9 +765,12 @@ mod tests {
         let found = contexts_of(&fixture, "app/conf/db/mysql.yaml");
 
         assert_eq!(messages(&found), Vec::<&str>::new());
-        assert_eq!(found.contexts[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
-            found.contexts[0].search_path.roots(),
+            found.contexts[0].context.primary_config.as_deref(),
+            Some("config")
+        );
+        assert_eq!(
+            found.contexts[0].context.search_path.roots(),
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("app/conf")
             )]
@@ -800,7 +812,7 @@ mod tests {
         fixture.write("shared/db/mysql.yaml", "");
         let (db, python) = env(&fixture);
         let found = contexts_of(&fixture, "conf/config.yaml");
-        let context = &found.contexts[0];
+        let context = &found.contexts[0].context;
 
         let resolved = context.resolve(&db, python, &NoOpenDocuments);
 
@@ -865,9 +877,12 @@ mod tests {
 
         for found in [directive, command_line] {
             assert_eq!(found.contexts.len(), 1);
-            assert_eq!(found.contexts[0].overrides[0].to_string(), "+experiment=*");
-            assert!(!found.contexts[0].unexpanded_wildcards);
-            let composition = compose(&db, python, &found.contexts[0]);
+            assert_eq!(
+                found.contexts[0].context.overrides[0].to_string(),
+                "+experiment=*"
+            );
+            assert!(!found.contexts[0].context.unexpanded_wildcards);
+            let composition = compose(&db, python, &found.contexts[0].context);
             assert_eq!(composition.errors, []);
             assert!(!composition.is_complete());
         }

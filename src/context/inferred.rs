@@ -3,7 +3,7 @@
 use ruff_db::system::SystemPath;
 
 use super::reach::{Reach, reach};
-use crate::compose::compose;
+use crate::compose::{FoundConfig, compose};
 use crate::config::{Context, OpenDocuments, same_path};
 use crate::launch_code::{PythonLaunch, Stored, launch_store, workspace_launches};
 use crate::python::environment::PythonConfig;
@@ -90,8 +90,8 @@ pub(super) fn is_loaded_by_stored(
         return false;
     }
     let search_path = context.resolve(db, python, open);
-    context.primary_file(db, open, &search_path).is_none()
-        && matches!(search_path.find_stored(primary), Some(Stored::Config(_)))
+    let found = search_path.find(db, open, primary);
+    matches!(found, Some(FoundConfig::Stored(Stored::Config(_))))
         && reach(db, python, open, context, path) == Reach::Reached
         && !leaves_out(db, python, context, path)
 }

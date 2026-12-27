@@ -12,7 +12,7 @@ use serde::Deserialize;
 use super::expand::expand_wildcards;
 use super::inferred::{can_find_primary_of, is_loaded_by_stored, leaves_out};
 use super::launch::root_directory;
-use super::{ContextOrigin, FileContexts, FileStatus, WildcardOptions};
+use super::{ContextOrigin, FileContext, FileContexts, FileStatus, WildcardOptions};
 use crate::config::{
     CONFIG_EXTENSION, ConfigSearchPath, Context, EntryPoint, OpenDocuments, Override,
     SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, is_group_key,
@@ -283,8 +283,7 @@ impl ProjectFile {
     ) -> FileContexts {
         let mut inside = false;
         let mut can_change = false;
-        let mut contexts: Vec<Context> = Vec::new();
-        let mut origins: Vec<ContextOrigin> = Vec::new();
+        let mut contexts: Vec<FileContext> = Vec::new();
         let mut seen: HashSet<Context> = HashSet::new();
         for block in &self.blocks {
             let found = block.match_file(db, python, open, self.directory(), path);
@@ -302,10 +301,12 @@ impl ProjectFile {
                         continue;
                     }
                     if seen.insert(launch.clone()) {
-                        contexts.push(launch);
-                        origins.push(ContextOrigin {
-                            pattern: expanded.then(|| written.clone()),
-                            ..ContextOrigin::default()
+                        contexts.push(FileContext {
+                            context: launch,
+                            origin: ContextOrigin {
+                                pattern: expanded.then(|| written.clone()),
+                                ..ContextOrigin::default()
+                            },
                         });
                     }
                 }
@@ -320,7 +321,6 @@ impl ProjectFile {
         };
         FileContexts {
             status,
-            origins,
             contexts,
             can_change,
             ..FileContexts::unknown()
@@ -1052,7 +1052,7 @@ overrides = [[], ["predictor=baseline"]]
         let described = found
             .contexts
             .iter()
-            .map(|context| {
+            .map(|FileContext { context, .. }| {
                 let roots: Vec<String> = context
                     .search_path
                     .roots()
@@ -1218,7 +1218,7 @@ overrides = [[], ["predictor=baseline"]]
         let (db, python) = env(&fixture);
         let project = load(&fixture, &db).unwrap().unwrap();
         let primary = skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
-        let composition = compose(&db, python, &primary.contexts[0]);
+        let composition = compose(&db, python, &primary.contexts[0].context);
         assert!(composition.is_composed());
         assert!(!composition.is_complete());
         assert_eq!(composition.errors, []);
@@ -1247,7 +1247,7 @@ overrides = [[], ["predictor=baseline"]]
             let primary =
                 skipped_wildcards(&project, &db, python, &fixture.path("conf/config.yaml"));
             assert_eq!(
-                primary.contexts[0].unexpanded_wildcards, is_pattern,
+                primary.contexts[0].context.unexpanded_wildcards, is_pattern,
                 "{item}"
             );
         }

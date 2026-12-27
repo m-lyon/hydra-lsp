@@ -8,8 +8,8 @@ use ruff_db::system::SystemPath;
 use crate::compose::{Composition, compose};
 use crate::config::{Context, OpenDocuments, OpenSet, path_key, same_path};
 use crate::context::{
-    ContextOrigin, FileContexts, ProjectFile, WildcardOptions, can_find_primary, file_contexts,
-    load_project_file,
+    ContextOrigin, FileContext, FileContexts, ProjectFile, WildcardOptions, can_find_primary,
+    file_contexts, load_project_file,
 };
 use crate::python::environment::PythonConfig;
 use crate::yaml::ContextDirectives;
@@ -68,7 +68,7 @@ impl<'a> OpenLaunches<'a> {
         let own = self.runnable_contexts(db, python, doc);
         self.launches(db, python, doc, own.as_ref())
             .into_iter()
-            .map(|(context, _)| {
+            .map(|FileContext { context, .. }| {
                 let composition = compose(db, python, &context);
                 (context, composition)
             })
@@ -83,25 +83,23 @@ impl<'a> OpenLaunches<'a> {
         python: PythonConfig,
         doc: Document,
         own: Option<&FileContexts>,
-    ) -> Vec<(Context, Option<ContextOrigin>)> {
+    ) -> Vec<FileContext> {
         if let Some(contexts) = own {
-            let origins = contexts.origins.iter().cloned().map(Some);
-            return contexts.contexts.iter().cloned().zip(origins).collect();
+            return contexts.contexts.clone();
         }
-        let mut launches: Vec<(Context, Option<ContextOrigin>)> = Vec::new();
+        let mut launches: Vec<FileContext> = Vec::new();
         for other in self.open.documents().filter(|other| *other != doc) {
             let contexts = self.runnable_contexts(db, python, other);
             let Some(contexts) = contexts else {
                 continue;
             };
-            for (context, origin) in contexts.contexts.into_iter().zip(contexts.origins) {
-                let launch = (
-                    context,
-                    origin.python_call.is_some().then(|| ContextOrigin {
-                        python_call: origin.python_call,
-                        ..ContextOrigin::default()
-                    }),
-                );
+            for FileContext { context, origin } in contexts.contexts {
+                // The directive and the pattern are of the other document.
+                let origin = ContextOrigin {
+                    python_call: origin.python_call,
+                    ..ContextOrigin::default()
+                };
+                let launch = FileContext { context, origin };
                 if !launches.contains(&launch) {
                     launches.push(launch);
                 }
@@ -125,7 +123,11 @@ impl<'a> OpenLaunches<'a> {
             return own
                 .contexts
                 .iter()
-                .flat_map(|context| compose(db, python, context).read_keys().collect::<Vec<_>>())
+                .flat_map(|found| {
+                    compose(db, python, &found.context)
+                        .read_keys()
+                        .collect::<Vec<_>>()
+                })
                 .collect();
         }
         let mut files = HashSet::new();
@@ -133,7 +135,7 @@ impl<'a> OpenLaunches<'a> {
             let Some(contexts) = self.runnable_contexts(db, python, other) else {
                 continue;
             };
-            for context in &contexts.contexts {
+            for FileContext { context, .. } in &contexts.contexts {
                 let composition = compose(db, python, context);
                 if composition.loads(path) {
                     files.extend(composition.read_keys());
@@ -168,7 +170,7 @@ impl<'a> OpenLaunches<'a> {
                 continue;
             }
             let declared_here = doc.path(db).is_some_and(|own| same_path(own, path));
-            for context in &contexts.contexts {
+            for FileContext { context, .. } in &contexts.contexts {
                 let composition = compose(db, python, context);
                 let reads = composition.reads(path);
                 if reads {
@@ -210,7 +212,7 @@ impl<'a> OpenLaunches<'a> {
                         found
                             .contexts
                             .iter()
-                            .any(|context| context.can_change(db, python))
+                            .any(|found| found.context.can_change(db, python))
                     })
                 }))
     }

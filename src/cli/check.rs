@@ -13,11 +13,11 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 use tracing::{debug, error, info, warn};
 
 use hydrust::{
-    Document, DocumentContexts, DocumentLaunches, FileContexts, HydraDatabase, InstantiateDefaults,
-    Launch, LaunchCheck, NoOpenDocuments, OpenSet, Place, ProjectFile, PythonConfig, ResolveError,
-    RuleSeverities, WildcardOptions, check_launch, document_file_contexts, format_params_brief,
-    is_hydra_text, label_disagreements, load_project_file, parsed_yaml, sort_and_deduplicate,
-    validate_document_in_contexts,
+    Document, DocumentContexts, DocumentLaunches, FileContext, FileContexts, HydraDatabase,
+    InstantiateDefaults, Launch, LaunchCheck, NoOpenDocuments, OpenSet, Place, ProjectFile,
+    PythonConfig, ResolveError, RuleSeverities, WildcardOptions, check_launch,
+    document_file_contexts, format_params_brief, is_hydra_text, label_disagreements,
+    load_project_file, parsed_yaml, sort_and_deduplicate, validate_document_in_contexts,
 };
 
 use crate::args::CheckOptions;
@@ -66,7 +66,7 @@ enum Primary {
     File(CheckTarget),
     /// Only `ConfigStore` has it. The path and range are those of the `store` call.
     Stored {
-        contexts: Vec<hydrust::Context>,
+        contexts: FileContexts,
         path: SystemPathBuf,
         range: Range,
     },
@@ -92,7 +92,7 @@ fn primary_target(
     let Some(file) = context.primary_file(db, &NoOpenDocuments, &search_path) else {
         if let Some((path, range)) = search_path.stored_at(primary) {
             return Ok(Primary::Stored {
-                contexts,
+                contexts: FileContexts::explicit(contexts),
                 path,
                 range,
             });
@@ -202,6 +202,7 @@ pub(crate) fn run(
                     range,
                 } => stored.extend(
                     contexts
+                        .contexts
                         .into_iter()
                         .map(|context| (context, path.clone(), range)),
                 ),
@@ -398,16 +399,15 @@ fn launch_diagnostics(
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     files: &[ReadFile<'_>],
-    stored: &[(hydrust::Context, SystemPathBuf, Range)],
+    stored: &[(FileContext, SystemPathBuf, Range)],
 ) -> HashMap<String, DocumentLaunches> {
     let mut checks = Vec::new();
     let mut declared: Vec<Vec<(Option<Document>, SystemPathBuf, Range)>> = Vec::new();
-    for (context, path, range) in stored {
+    for (launch, path, range) in stored {
         checks.push(check_launch(
             db,
             python_config,
-            context,
-            None,
+            launch,
             defaults,
             rule_levels,
         ));
@@ -417,14 +417,14 @@ fn launch_diagnostics(
         let Some(contexts) = file.contexts.as_ref().filter(|c| c.is_runnable()) else {
             continue;
         };
-        for (context, origin) in contexts.contexts.iter().zip(&contexts.origins) {
+        for launch in &contexts.contexts {
             let Some(path) = file.doc.path(db) else {
                 continue;
             };
-            let directive = origin.directive.unwrap_or_default();
+            let directive = launch.origin.directive.unwrap_or_default();
             let declaration = (Some(file.doc), path.to_path_buf(), directive);
             if let Some(index) = checks.iter().position(|check: &LaunchCheck| {
-                check.context == *context && check.python_call == origin.python_call
+                check.context == launch.context && check.python_call == launch.origin.python_call
             }) {
                 declared[index].push(declaration);
                 continue;
@@ -432,8 +432,7 @@ fn launch_diagnostics(
             checks.push(check_launch(
                 db,
                 python_config,
-                context,
-                Some(origin),
+                launch,
                 defaults,
                 rule_levels,
             ));

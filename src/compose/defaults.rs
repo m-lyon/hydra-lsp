@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tower_lsp::lsp_types::Range;
 
-use super::search_path::{ConfigFile, ResolvedSearchPath};
+use super::search_path::{ConfigFile, FoundConfig, ResolvedSearchPath};
 use crate::config::OpenDocuments;
 use crate::launch_code::{Stored, StoredConfig};
 use crate::yaml::{DefaultKind, DefaultsEntry, MISSING, RangedText, normalize_config_path};
@@ -89,12 +89,11 @@ pub fn resolve_default(
                 Resolution::Dynamic
             } else if in_hydra_group(&group_path) {
                 Resolution::Opaque
-            } else if let Some(file) = search_path.find_config(db, open, &config_path) {
-                Resolution::Found(file)
-            } else if let Some(stored) = search_path.find_stored(&config_path) {
-                match stored {
-                    Stored::Config(config) => Resolution::Stored(config),
-                    stored => Resolution::MaybeStored(stored.into_configs()),
+            } else if let Some(found) = search_path.find(db, open, &config_path) {
+                match found {
+                    FoundConfig::File(file) => Resolution::Found(file),
+                    FoundConfig::Stored(Stored::Config(config)) => Resolution::Stored(config),
+                    FoundConfig::Stored(stored) => Resolution::MaybeStored(stored.into_configs()),
                 }
             } else if !group_path.is_empty() && search_path.has_group(db, &group_path) {
                 Resolution::MissingOption

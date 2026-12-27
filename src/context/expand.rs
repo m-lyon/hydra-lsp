@@ -178,7 +178,9 @@ mod tests {
     use crate::compose::test_support::Fixture;
     use crate::config::NoOpenDocuments;
     use crate::context::project::load_project_file;
-    use crate::context::{ContextOrigin, FileContexts, WildcardOptions, file_contexts};
+    use crate::context::{
+        ContextOrigin, FileContext, FileContexts, WildcardOptions, file_contexts,
+    };
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
     use crate::yaml::ContextDirectives;
@@ -235,9 +237,13 @@ mod tests {
         found(fixture, db, python, path)
             .contexts
             .iter()
-            .map(|context| {
-                let items: Vec<String> =
-                    context.overrides.iter().map(Override::to_string).collect();
+            .map(|found| {
+                let items: Vec<String> = found
+                    .context
+                    .overrides
+                    .iter()
+                    .map(Override::to_string)
+                    .collect();
                 items.join(" ")
             })
             .collect()
@@ -269,16 +275,14 @@ mod tests {
             Override::parse("+experiment=*").unwrap(),
             Override::parse("db.port=1").unwrap(),
         ];
-        assert_eq!(
-            primary.origins,
-            vec![
-                ContextOrigin {
-                    pattern: Some(pattern),
-                    ..ContextOrigin::default()
-                };
-                2
-            ]
-        );
+        assert_eq!(primary.contexts.len(), 2);
+        for found in &primary.contexts {
+            let origin = ContextOrigin {
+                pattern: Some(pattern.clone()),
+                ..ContextOrigin::default()
+            };
+            assert_eq!(found.origin, origin);
+        }
         // The file that the override selects has its own launch only.
         assert_eq!(
             launches(&fixture, "conf/experiment/large.yaml"),
@@ -286,8 +290,8 @@ mod tests {
         );
         // The launch of an experiment file is one of the launches of the primary config.
         let experiment = found(&fixture, &db, python, "conf/experiment/large.yaml");
-        assert_eq!(experiment.contexts[0], primary.contexts[1]);
-        assert_eq!(experiment.origins[0].pattern, None);
+        assert_eq!(experiment.contexts[0].context, primary.contexts[1].context);
+        assert_eq!(experiment.contexts[0].origin.pattern, None);
     }
 
     #[test]
@@ -424,10 +428,13 @@ mod tests {
                 launches_in(fixture, &db, python, "conf/config.yaml"),
                 [expected]
             );
-            assert_eq!(primary.origins, [ContextOrigin::default()], "{expected}");
-            assert!(primary.contexts[0].unexpanded_wildcards, "{expected}");
+            let [only] = primary.contexts.as_slice() else {
+                panic!("{expected}");
+            };
+            assert_eq!(only.origin, ContextOrigin::default(), "{expected}");
+            assert!(only.context.unexpanded_wildcards, "{expected}");
 
-            let composition = compose(&db, python, &primary.contexts[0]);
+            let composition = compose(&db, python, &only.context);
             assert_eq!(composition.errors, [], "{expected}");
             assert!(!composition.is_complete(), "{expected}");
             assert!(composition.is_composed(), "{expected}");
@@ -449,7 +456,7 @@ mod tests {
                 "+experiment=large data.glob=*.csv db.prot=1"
             ]
         );
-        for context in &primary.contexts {
+        for FileContext { context, .. } in &primary.contexts {
             assert!(!context.unexpanded_wildcards);
             let composition = compose(&db, python, context);
             assert_ne!(composition.errors, []);
@@ -469,7 +476,7 @@ mod tests {
             primary
                 .contexts
                 .iter()
-                .all(|context| context.unexpanded_wildcards)
+                .all(|found| found.context.unexpanded_wildcards)
         );
     }
 
@@ -487,7 +494,7 @@ mod tests {
             launches_in(&fixture, &db, python, "conf/config.yaml"),
             ["+experiment=baseline", "+experiment=large"]
         );
-        for context in &primary.contexts {
+        for FileContext { context, .. } in &primary.contexts {
             assert!(!compose(&db, python, context).is_complete());
         }
     }

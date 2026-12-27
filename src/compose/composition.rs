@@ -357,9 +357,7 @@ fn compose_on(
     let Some(primary) = &context.primary_config else {
         return Composition::not_composed(NotComposed::NoPrimary);
     };
-    if search_path.find_config(db, open, primary).is_none()
-        && search_path.find_stored(primary).is_none()
-    {
+    if search_path.find(db, open, primary).is_none() {
         return Composition::not_composed(NotComposed::PrimaryNotFound);
     }
 

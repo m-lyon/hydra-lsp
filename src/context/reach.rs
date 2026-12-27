@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 
-use crate::compose::{ConfigFile, Resolution, resolve_default};
+use crate::compose::{ConfigFile, FoundConfig, Resolution, resolve_default};
 use crate::config::{Context, OpenDocuments, Override, parent_group};
 use crate::launch_code::{Stored, StoredConfig};
 use crate::python::environment::PythonConfig;
@@ -46,26 +46,24 @@ pub fn reach(
     let mut uncertain = !search_path.is_complete();
     let mut pending: Vec<(Loaded, String)> = Vec::new();
 
-    if let Some(primary) = &context.primary_config {
-        let group = parent_group(primary).to_string();
-        let file = search_path.find_config(db, open, primary);
-        match (file, search_path.find_stored(primary)) {
-            (Some(file), _) => pending.push((Loaded::File(file), group)),
-            (None, Some(Stored::Config(config))) => pending.push((Loaded::Stored(config), group)),
-            (None, Some(_)) => uncertain = true,
-            (None, None) if uncertain => return Reach::Uncertain,
-            (None, None) => return Reach::PrimaryNotFound(primary.clone()),
-        }
+    let primary = context.primary_config.as_ref();
+    if let Some(primary) = primary
+        && search_path.find(db, open, primary).is_none()
+    {
+        return match uncertain {
+            true => Reach::Uncertain,
+            false => Reach::PrimaryNotFound(primary.clone()),
+        };
     }
-    for config_path in context.overrides.iter().flat_map(Override::config_paths) {
+    let selected = context.overrides.iter().flat_map(Override::config_paths);
+    for config_path in primary.cloned().into_iter().chain(selected) {
         let group = parent_group(&config_path).to_string();
-        if let Some(file) = search_path.find_config(db, open, &config_path) {
-            pending.push((Loaded::File(file), group));
-            continue;
-        }
-        match search_path.find_stored(&config_path) {
-            Some(Stored::Config(config)) => pending.push((Loaded::Stored(config), group)),
-            Some(_) => uncertain = true,
+        match search_path.find(db, open, &config_path) {
+            Some(FoundConfig::File(file)) => pending.push((Loaded::File(file), group)),
+            Some(FoundConfig::Stored(Stored::Config(config))) => {
+                pending.push((Loaded::Stored(config), group));
+            }
+            Some(FoundConfig::Stored(_)) => uncertain = true,
             None => {}
         }
     }

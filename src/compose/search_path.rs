@@ -120,7 +120,15 @@ pub struct ConfigLocation {
     pub name: String,
 }
 
-/// A config found on a search path.
+/// The config that Hydra loads for a config path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FoundConfig {
+    File(ConfigFile),
+    /// No root has the file, and `ConfigStore` has or can have the config.
+    Stored(Stored),
+}
+
+/// A config file found on a search path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigFile {
     pub path: SystemPathBuf,
@@ -224,6 +232,19 @@ impl ResolvedSearchPath {
                 document,
             })
         })
+    }
+
+    /// The config at `config_path`: a file, else what `ConfigStore` has.
+    pub(crate) fn find(
+        &self,
+        db: &dyn ruff_db::Db,
+        open: &dyn OpenDocuments,
+        config_path: &str,
+    ) -> Option<FoundConfig> {
+        match self.find_config(db, open, config_path) {
+            Some(file) => Some(FoundConfig::File(file)),
+            None => self.find_stored(config_path).map(FoundConfig::Stored),
+        }
     }
 
     /// Whether a root has a directory for the group `group_path`, such as `db` or
