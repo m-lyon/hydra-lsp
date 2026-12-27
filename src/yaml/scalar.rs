@@ -130,6 +130,28 @@ fn int_value(text: &str) -> Option<i64> {
     magnitude.checked_mul(sign)
 }
 
+/// Whether `text` is a single interpolation, such as `${model.width}` or
+/// `${oc.env:HOME,${x}}`, whose value can have any type.
+pub(crate) fn is_interpolation(text: &str) -> bool {
+    let Some(body) = text.strip_prefix("${") else {
+        return false;
+    };
+    let mut depth = 1;
+    for (index, ch) in body.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return index == body.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +238,15 @@ mod tests {
             };
             assert_eq!(scalar.config_value(), ConfigScalar::Str("yes"));
         }
+    }
+
+    #[test]
+    fn interpolations() {
+        assert!(is_interpolation("${a}"));
+        assert!(is_interpolation("${oc.env:A,${b}}"));
+        assert!(!is_interpolation("${a}${b}"));
+        assert!(!is_interpolation("x${a}"));
+        assert!(!is_interpolation("${a"));
+        assert!(!is_interpolation("$a"));
     }
 }

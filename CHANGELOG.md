@@ -7,10 +7,12 @@
 - `hydrust check` and the editor take contexts from the `run` directives of a file and from the project file.
 - `hydrust check` and the editor also take contexts from the `@hydra.main`, `initialize*` and `compose` calls in the Python files of the workspace. A declared context wins over `@hydra.main`, but not over a `compose` call. A `# hydrust: ignore[...]` comment on the call turns off rules for its context. The server starts the search of the Python files when it starts, before a config is opened.
 - The arguments of `@hydra.main` can now be module-level string constants, also for `--main` and the `main` key.
-- Added the `unresolved-default` diagnostic, a warning for a defaults-list entry that selects an option no root of the config search path has.
+- Added the `unresolved-default` diagnostic, an error for a defaults-list entry that selects a config no root of the config search path has. `hydrust` does not read `ConfigStore`, so a config that is only there is also reported.
 - A wildcard option in the `overrides` of the project file, such as `+experiment=*`, gives each config file of the group its own runtime context. `hydrust check` also checks the primary config, and any other file that the block launches, once for each match. The editor, and `hydrust check --no-expand`, check those files once, without the wildcard override.
 - Added the `invalid-runtime-context` diagnostic, an error for a runtime context that Hydra rejects, also when a config it loads is not valid YAML.
 - In a runtime context, the `_target_` and argument rules check the composed config, and report each problem in the file that causes it.
+- Added the `incomplete-runtime-context` diagnostic, a hint that says why the composed config of a runtime context is not fully checked.
+- A mapping that merges onto an interpolation, such as `${train}` or `${.x}`, now merges onto a copy of its target, as in Hydra. If `hydrust` cannot resolve the interpolation, only that value is not checked.
 - In a runtime context, signature help and semantic tokens use the composed config, so they work on an argument whose `_target_` is in another config.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.
 - Added the `# hydrust: fragment` header directive, which marks a config that other configs source and that never runs alone. A missing argument or a `???` value in a fragment is reported only in a runtime context that loads it.
@@ -35,6 +37,9 @@
 - Fix: A `# hydrust: ignore[...]` comment now applies to every `_target_` and parameter that starts on its line, not only to one of them.
 - Fix: Methods decorated with the deprecated `abc.abstractclassmethod` and `abc.abstractstaticmethod` are now read as class and static methods.
 - Fix: `staticmethod`, `classmethod`, `overload` and `type_check_only` are now recognised however they are bound, such as `import builtins as b`, `from typing import overload as ov`, `sm = staticmethod` or an import from a module that re-exports them.
+- Fix: `_args_` can now be an interpolation, such as `_args_: ${a}`. Before, `hydrust` reported that it must be a list, and that arguments were missing.
+- Fix: `_recursive_` and `_convert_` can now be interpolations. The arguments whose type depends on them are then not type-checked.
+- Fix: `_partial_` can now be an interpolation, such as `_partial_: ${f}`. A missing argument is then not reported.
 - Fix: `_partial_` and `_recursive_` now accept the YAML 1.1 booleans OmegaConf reads, such as `yes`, `no`, `on` and `off`.
 - Fix: Definitions under `if sys.version_info` and `if sys.platform` branches now resolve, and imports under them are followed, according to the environment's Python version and the host platform.
 - Fix: A method or nested class no longer stands in for a name that the module binds itself, such as through `from x import Name`. Before, `pkg.Name` could resolve to a method `Name` in some class of `pkg`.

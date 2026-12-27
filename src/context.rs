@@ -906,7 +906,7 @@ mod tests {
             assert!(!found.contexts[0].unexpanded_wildcards);
             let composition = compose(&db, python, &found.contexts[0]);
             assert_eq!(composition.errors, []);
-            assert!(!composition.complete);
+            assert!(!composition.is_complete());
         }
     }
 }

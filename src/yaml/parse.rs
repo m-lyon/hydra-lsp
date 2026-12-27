@@ -11,7 +11,7 @@ use super::keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, HYDRA_KEYWORDS, InstantiateFlag, InstantiateOptions,
     PARTIAL_KEY, RECURSIVE_KEY, TARGET_KEY,
 };
-use super::load::{bool_of, find_entry, load_documents, scalar_of};
+use super::load::{bool_of, find_entry, is_interpolated, load_documents, scalar_of};
 use super::model::{
     ArgKind, ConfigValue, EntryKind, HydraObject, HydraParameter, InlineArgsText, LineEntry,
     MissingValue, Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,
@@ -184,7 +184,7 @@ fn attach_suppressions(content: &str, hydra_objects: &mut [HydraObject]) {
 /// Extract the Hydra keyword `keyword` from a mapping, or `None` if absent.
 ///
 /// `parse` reads the value; when it returns `None` the keyword is marked
-/// invalid and carries `fallback` instead.
+/// invalid, unless it is an interpolation, and carries `fallback` instead.
 fn extract_keyword<T>(
     map: &LinkedHashMap<MarkedYamlOwned, MarkedYamlOwned>,
     keyword: &str,
@@ -196,7 +196,7 @@ fn extract_keyword<T>(
     let span = entry_span(key_node, val_node, lines);
     Some(match parse(val_node) {
         Some(value) => HydraParameter::new(value, false, span),
-        None => HydraParameter::new(fallback, true, span),
+        None => HydraParameter::new(fallback, !is_interpolated(val_node), span),
     })
 }
 
@@ -305,7 +305,8 @@ fn extract_args_keyword(
     let span = entry_span(key_node, val_node, lines);
     let line = span.line;
     let Some(seq) = val_node.data.as_sequence() else {
-        return (HydraParameter::new(None, true, span), Vec::new());
+        let invalid = !is_interpolated(val_node);
+        return (HydraParameter::new(None, invalid, span), Vec::new());
     };
     let positional_params: Vec<Parameter> = seq
         .iter()
@@ -359,6 +360,8 @@ fn extract_hydra_objects(
 
         let bool_value = |node: &MarkedYamlOwned| bool_of(node, scalars);
         let partial = extract_keyword(map, PARTIAL_KEY, lines, bool_value, false);
+        let partial_unknown =
+            find_entry(map, PARTIAL_KEY).is_some_and(|(_, value)| is_interpolated(value));
         let recursive = extract_keyword(map, RECURSIVE_KEY, lines, bool_value, false);
         let convert = extract_keyword(
             map,
@@ -387,9 +390,11 @@ fn extract_hydra_objects(
             parameters: Vec::new(),
             suppressed_rules: HashSet::new(),
             partial,
+            partial_unknown,
             recursive,
             convert,
             args: None,
+            args_unknown: false,
             instantiate_options: options,
         });
         let ExtractedParameters {
@@ -399,6 +404,8 @@ fn extract_hydra_objects(
         } = extract_parameters(map, lines, scalars, options, hydra_objects);
         hydra_objects[obj_index].parameters = parameters;
         hydra_objects[obj_index].args = args;
+        hydra_objects[obj_index].args_unknown =
+            find_entry(map, ARGS_KEY).is_some_and(|(_, value)| is_interpolated(value));
 
         ConfigValue::Mapping {
             entries: entries.into(),
@@ -580,7 +587,7 @@ mod tests {
 
     use crate::rules::DiagnosticRule;
     use crate::yaml::detect::is_hydra_text;
-    use crate::yaml::keywords::InstantiateDefaults;
+    use crate::yaml::keywords::{InstantiateDefaults, Setting};
     use crate::yaml::scalar::Scalar;
 
     /// The line of each `_target_` entry, with its object's index.
@@ -606,8 +613,11 @@ mod tests {
             .map(|object| {
                 (
                     object.target.value,
-                    object.instantiate_options.convert,
-                    object.instantiate_options.recursive,
+                    object.instantiate_options.convert.and_then(Setting::known),
+                    object
+                        .instantiate_options
+                        .recursive
+                        .and_then(Setting::known),
                 )
             })
             .collect()
@@ -1803,6 +1813,71 @@ model:
         );
     }
 
+    #[test]
+    fn test_partial_interpolation() {
+        for (value, unknown) in [("${a}", true), ("x-${a}", false), ("1", false)] {
+            let parsed = parse(&format!("_target_: pkg.f\n_partial_: {value}\n")).unwrap();
+            let object = &parsed.hydra_objects[0];
+            assert_eq!(object.partial_unknown, unknown, "{value}");
+            assert_eq!(
+                object.partial.as_ref().unwrap().invalid,
+                !unknown,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_convert_and_recursive_interpolation() {
+        let content = "\
+_target_: pkg.A
+_convert_: ${c}
+_recursive_: ${f}
+inherits: {_target_: pkg.B}
+sets: {_target_: pkg.C, _convert_: all, _recursive_: false}
+invalid: {_target_: pkg.D, _convert_: 'x-${c}', _recursive_: 'x-${f}'}
+";
+        let modes: Vec<_> = parse(content)
+            .unwrap()
+            .hydra_objects
+            .iter()
+            .map(|object| {
+                let defaults = InstantiateDefaults::default();
+                let invalid = |hp: Option<bool>| hp.unwrap_or_default();
+                (
+                    object.convert_mode(defaults),
+                    object.is_recursive(defaults),
+                    invalid(object.convert.as_ref().map(|hp| hp.invalid)),
+                    invalid(object.recursive.as_ref().map(|hp| hp.invalid)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                (None, None, false, false),
+                (None, None, false, false),
+                (Some(ConvertMode::All), Some(false), false, false),
+                (None, None, true, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_args_interpolation() {
+        for (value, unknown) in [
+            ("${a}", true),
+            ("'${a}'", true),
+            ("x-${a}", false),
+            ("1", false),
+        ] {
+            let parsed = parse(&format!("_target_: pkg.f\n_args_: {value}\n")).unwrap();
+            let object = &parsed.hydra_objects[0];
+            assert_eq!(object.args_unknown, unknown, "{value}");
+            assert_eq!(object.args.as_ref().unwrap().invalid, !unknown, "{value}");
+        }
+    }
+
     /// A list nested inside `_args_` is positioned bracket to bracket. Passing a
     /// list as a single positional argument is exactly what
     /// `_target_: builtins.len` with `_args_: [[1, 2, 3]]` needs.
@@ -2378,15 +2453,18 @@ a:
         let object = &parsed.hydra_objects[0];
         assert_eq!(
             object.convert_mode(InstantiateDefaults::default()),
-            ConvertMode::None
+            Some(ConvertMode::None)
         );
-        assert!(object.is_recursive(InstantiateDefaults::default()));
+        assert_eq!(
+            object.is_recursive(InstantiateDefaults::default()),
+            Some(true)
+        );
         let defaults = InstantiateDefaults {
             convert: ConvertMode::All,
             recursive: false,
         };
-        assert_eq!(object.convert_mode(defaults), ConvertMode::All);
-        assert!(!object.is_recursive(defaults));
+        assert_eq!(object.convert_mode(defaults), Some(ConvertMode::All));
+        assert_eq!(object.is_recursive(defaults), Some(false));
     }
 
     #[test]

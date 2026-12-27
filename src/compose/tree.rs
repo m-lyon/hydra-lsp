@@ -4,6 +4,7 @@
 use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::Range;
 
+use super::interpolation::Interpolation;
 use crate::yaml::{ConfigEntry, ConfigNode, ConfigScalar, NodeKind, Scalar, TARGET_KEY};
 
 /// One config that a composition loaded: an index into [`Composition::configs`].
@@ -210,36 +211,8 @@ impl ComposedNode {
         self.scalar().is_some_and(Scalar::is_missing)
     }
 
-    /// Whether the whole value is `${...}`, which can name a mapping.
-    pub(super) fn is_interpolation(&self) -> bool {
-        self.scalar()
-            .is_some_and(|scalar| scalar.text.starts_with("${") && scalar.text.ends_with('}'))
-    }
-
-    /// Merge `other` into this node, as `OmegaConf.merge` does: mappings merge key by
-    /// key, and any other value replaces what is there. A `???` replaces nothing.
-    ///
-    /// Return `false` if the result is only partly known: OmegaConf merges a mapping into
-    /// the target of an interpolation, and hydrust does not resolve interpolations.
-    pub(super) fn merge(&mut self, other: ComposedNode) -> bool {
-        match (&mut self.kind, other.kind) {
-            (ComposedKind::Mapping(mapping), ComposedKind::Mapping(other)) => {
-                mapping.sources.extend(other.sources);
-                let mut known = true;
-                for entry in other.entries {
-                    known &= mapping.merge_entry(entry);
-                }
-                known
-            }
-            (_, kind) => {
-                let known = !(self.is_interpolation() && matches!(kind, ComposedKind::Mapping(_)));
-                *self = ComposedNode {
-                    source: other.source,
-                    kind,
-                };
-                known
-            }
-        }
+    pub(super) fn interpolation(&self) -> Option<Interpolation> {
+        Interpolation::parse(&self.scalar()?.text)
     }
 }
 
@@ -269,7 +242,7 @@ impl ComposedMapping {
     }
 
     /// Add `entry`. A key that is there keeps its place and gets the new value, as in PyYAML.
-    fn put(&mut self, entry: ComposedEntry) {
+    pub(super) fn put(&mut self, entry: ComposedEntry) {
         match self.entry_mut(&entry.key) {
             Some(existing) => *existing = entry,
             None => self.entries.push(entry),
@@ -294,20 +267,5 @@ impl ComposedMapping {
     pub(super) fn remove(&mut self, key: &str) -> Option<ComposedEntry> {
         let index = self.entries.iter().position(|entry| entry.key == key)?;
         Some(self.entries.remove(index))
-    }
-
-    pub(super) fn merge_entry(&mut self, entry: ComposedEntry) -> bool {
-        let Some(existing) = self.entry_mut(&entry.key) else {
-            self.entries.push(entry);
-            return true;
-        };
-        if entry.value.is_missing() {
-            return true;
-        }
-        let both_mappings = existing.value.mapping().is_some() && entry.value.mapping().is_some();
-        if !both_mappings {
-            existing.key_source = entry.key_source;
-        }
-        existing.value.merge(entry.value)
     }
 }

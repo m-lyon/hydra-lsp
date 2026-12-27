@@ -71,7 +71,8 @@ fn test_capability_block_shape_with_all_features() {
                 "unsupported-override",
                 "no-runtime-context",
                 "conflicting-fragment",
-                "missing-default"
+                "missing-default",
+                "incomplete-runtime-context"
             ],
             "features": [
                 "pullDiagnostics",

@@ -6,7 +6,7 @@ use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
 use saphyr_parser::{Event, Marker, Parser, Span, SpannedEventReceiver};
 use std::collections::HashMap;
 
-use super::scalar::{ConfigScalar, Scalar};
+use super::scalar::{ConfigScalar, Scalar, is_interpolation};
 
 /// Load the documents in `content`, as `MarkedYamlOwned::load_from_str` does, along with
 /// each untagged scalar as it is written, by the codepoint index it starts at.
@@ -212,4 +212,8 @@ pub(super) fn bool_of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) 
         ConfigScalar::Bool(value) => Some(value),
         _ => None,
     }
+}
+
+pub(super) fn is_interpolated(node: &MarkedYamlOwned) -> bool {
+    node.data.as_str().is_some_and(is_interpolation)
 }

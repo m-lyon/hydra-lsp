@@ -27,7 +27,7 @@ pub use keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, RECURSIVE_KEY,
     TARGET_KEY,
 };
-pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
+pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY, Setting};
 pub(crate) use lookup::EntryArgument;
 pub use lookup::ResolvedParameterContext;
 pub(crate) use model::MissingValue;
@@ -38,6 +38,7 @@ pub use model::{
 pub use package::{PackageHeader, PackageSegment};
 pub use parse::parse;
 pub(crate) use position::{target_segments, utf16_len};
+pub(crate) use scalar::is_interpolation;
 pub use scalar::{ConfigScalar, MISSING, Scalar};
 pub use tree::{ConfigEntry, ConfigNode, NodeKind};
 

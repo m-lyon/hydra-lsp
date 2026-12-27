@@ -1,8 +1,9 @@
 //! The check for a defaults-list entry that selects a config no root of the search path has.
 
+use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{DiagnosticSeverity, Range};
 
-use crate::compose::{OpenDocuments, Resolution, ResolvedSearchPath, resolve_default};
+use crate::compose::{Composition, OpenDocuments, Resolution, ResolvedSearchPath, resolve_default};
 use crate::yaml::{DefaultKind, DefaultsList};
 
 /// A defaults-list entry that selects a config no root of the search path has.
@@ -14,6 +15,8 @@ pub struct UnresolvedDefault {
     pub config_path: String,
     /// The path of its group from the root. Empty for a config at the root.
     pub group_path: String,
+    /// Whether a root has a directory for the group.
+    pub group_exists: bool,
     /// Why the config is not found.
     pub hint: Option<&'static str>,
 }
@@ -21,33 +24,32 @@ pub struct UnresolvedDefault {
 impl UnresolvedDefault {
     /// The code of the rule this is reported under.
     pub const CODE: &str = "unresolved-default";
-    /// A warning, because a config that `ConfigStore` adds to a group that has a
-    /// directory is reported too.
-    pub const DEFAULT_SEVERITY: DiagnosticSeverity = DiagnosticSeverity::WARNING;
+    pub const DEFAULT_SEVERITY: DiagnosticSeverity = DiagnosticSeverity::ERROR;
 
     pub fn message(&self) -> String {
         let Self {
             config_path,
             group_path,
+            group_exists,
             hint,
             ..
         } = self;
-        let message = format!(
-            "Could not find the config `{config_path}`: the config group `{group_path}` has no such option"
+        let reason = if *group_exists {
+            format!("the config group `{group_path}` has no such option")
+        } else {
+            "it is not in the config search path".to_string()
+        };
+        let hint = hint.unwrap_or(
+            "If it is only in `ConfigStore`, which hydrust does not read, this is a false error",
         );
-        match hint {
-            Some(hint) => format!("{message}. {hint}"),
-            None => message,
-        }
+        format!("Could not find the config `{config_path}`: {reason}. {hint}")
     }
 }
 
 /// The entries of `defaults` that resolve to no file, for a config of the group
 /// `parent_group`.
 ///
-/// An entry is reported only when a root has a directory for its group and no root has
-/// the file. It is not reported when no root has the group, or when the config is at the
-/// root, because the config can come from `ConfigStore`; when it is in the `hydra` group; when it is `optional`; or when a
+/// An entry is not reported when it is in the `hydra` group; when it is `optional`; or when a
 /// root of the search path has no known directory, because the file can be there.
 pub fn unresolved_defaults(
     db: &dyn ruff_db::Db,
@@ -66,8 +68,14 @@ pub fn unresolved_defaults(
             |entry| !matches!(&entry.kind, DefaultKind::Group(group) if group.optional.is_some()),
         )
         .flat_map(|entry| resolve_default(db, search_path, open, parent_group, entry))
-        .filter(|resolved| resolved.resolution == Resolution::MissingOption)
+        .filter(|resolved| {
+            matches!(
+                resolved.resolution,
+                Resolution::MissingOption | Resolution::UnknownGroup
+            )
+        })
         .map(|resolved| UnresolvedDefault {
+            group_exists: resolved.resolution == Resolution::MissingOption,
             hint: search_path.version_base().yml_hint(&resolved.config_path),
             range: resolved.range,
             config_path: resolved.config_path,
@@ -76,10 +84,24 @@ pub fn unresolved_defaults(
         .collect()
 }
 
+/// Whether the launch loads the config of the entry `unresolved` of the file `path`. It does
+/// not if an override or an `override` entry selects another option.
+pub(super) fn is_selected(
+    composition: &Composition,
+    path: &SystemPath,
+    unresolved: &UnresolvedDefault,
+) -> bool {
+    !composition.is_composed()
+        || !composition.loads(path)
+        || composition
+            .unknown
+            .iter()
+            .any(|unknown| unknown.is_default_not_found(path, unresolved.range))
+}
+
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;
-    use ruff_db::system::SystemPath;
     use tower_lsp::lsp_types::Position;
 
     use super::*;
@@ -127,6 +149,7 @@ mod tests {
                 ("db/oracle".to_string(), range(1, 8, 14)),
                 ("db/sqlite".to_string(), range(2, 16, 22)),
                 ("server/nginx".to_string(), range(3, 21, 26)),
+                ("missing_base".to_string(), range(4, 4, 16)),
                 ("db/typo".to_string(), range(5, 4, 12)),
             ]
         );
@@ -135,7 +158,11 @@ mod tests {
             unresolved_defaults(&db, &search_path, &NoOpenDocuments, "", &defaults(content));
         assert_eq!(
             found[0].message(),
-            "Could not find the config `db/oracle`: the config group `db` has no such option"
+            "Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+        );
+        assert_eq!(
+            found[3].message(),
+            "Could not find the config `missing_base`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
         );
         let rule = crate::rules::DiagnosticRule::UnresolvedDefault;
         assert_eq!(UnresolvedDefault::CODE, rule.as_code());
@@ -178,18 +205,25 @@ mod tests {
         );
         assert_eq!(
             found[1].message(),
-            "Could not find the config `db/sqlite`: the config group `db` has no such option"
+            "Could not find the config `db/sqlite`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
         );
     }
 
     #[test]
-    fn stays_silent_for_a_group_that_exists_nowhere() {
+    fn reports_a_group_that_exists_nowhere() {
         let fixture = app_fixture();
         let db = test_db();
         let search_path = fixture.search_path(&["conf"]);
         let content = "defaults:\n  - model: resnet\n  - /optimizer/adam\n  - override scheduler@pkg: cosine\n";
 
-        assert_eq!(unresolved(&db, &search_path, "", content), []);
+        assert_eq!(
+            unresolved(&db, &search_path, "", content),
+            [
+                ("model/resnet".to_string(), range(1, 11, 17)),
+                ("optimizer/adam".to_string(), range(2, 4, 19)),
+                ("scheduler/cosine".to_string(), range(3, 28, 34)),
+            ]
+        );
         assert_eq!(
             resolutions(&fixture, &db, &search_path, "", content),
             pairs(&[

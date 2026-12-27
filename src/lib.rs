@@ -15,7 +15,7 @@ pub use compose::{
     ComposedMapping, ComposedNode, ComposedTarget, Composition, ConfigDocument, ConfigFile,
     ConfigId, ConfigLocation, ConfigSearchPath, Inclusion, NoOpenDocuments, NotComposed,
     OpenDocuments, OpenSet, OverrideFix, Resolution, ResolvedDefault, ResolvedSearchPath,
-    SearchPathRoot, Source, compose,
+    SearchPathRoot, Source, Unknown, UnknownKind, compose,
 };
 pub use context::{
     Context, ContextBlock, ContextOrigin, DirectiveError, FileContexts, FileStatus, HydraMain,

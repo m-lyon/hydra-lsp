@@ -84,7 +84,7 @@ pub(super) fn parse_value(text: &str, source: Source) -> ComposedNode {
                 continue;
             }
             let value = item[parts[0].len() + 1..].trim();
-            mapping.merge_entry(ComposedEntry {
+            mapping.put(ComposedEntry {
                 key: unquoted(key).unwrap_or_else(|| key.to_string()),
                 key_source: source,
                 value: parse_value(value, source),

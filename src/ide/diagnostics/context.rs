@@ -9,7 +9,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticRelatedInformation, Location, R
 use super::composed::Place;
 use super::diagnostic_in;
 use super::launch::{LaunchCheck, check_launch, label_disagreements, rule_of};
-use super::unresolved_default::unresolved_defaults;
+use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::{Composition, OpenDocuments, OpenSet, compose, path_key, same_path};
 use crate::context::{
     Context, ContextOrigin, FileContexts, ProjectFile, WildcardOptions, file_contexts,
@@ -100,10 +100,14 @@ pub(super) fn context_diagnostics(
         let Some(group) = context.group_of(db, document.open, &search_path, path) else {
             continue;
         };
+        let composition = compose(db, python, context);
         for unresolved in unresolved_defaults(db, &search_path, document.open, &group, defaults) {
             let start = unresolved.range.start;
             let key = (start.line, start.character, unresolved.config_path.clone());
-            if ignored_on_line(unresolved.range) || !reported.insert(key) {
+            if ignored_on_line(unresolved.range)
+                || !is_selected(&composition, path, &unresolved)
+                || !reported.insert(key)
+            {
                 continue;
             }
             diagnostics.push(diagnostic_in(

@@ -81,7 +81,7 @@ fn described(diagnostics: &[Diagnostic]) -> Vec<String> {
 const NO_CONTEXT: &str =
     "0: no-runtime-context: No runtime context: the defaults list is not checked";
 
-const ORACLE: &str = "2: unresolved-default: Could not find the config `db/oracle`: the config group `db` has no such option";
+const ORACLE: &str = "2: unresolved-default: Could not find the config `db/oracle`: the config group `db` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error";
 
 async fn notify_watched(ctx: &mut TestContext, path: &str, typ: FileChangeType) {
     ctx.notify::<DidChangeWatchedFiles>(DidChangeWatchedFilesParams {
@@ -132,7 +132,7 @@ async fn test_project_file_context_reports_unresolved_default() {
 }
 
 #[tokio::test]
-async fn test_unresolved_default_is_a_warning_that_can_be_suppressed() {
+async fn test_unresolved_default_is_an_error_that_can_be_suppressed() {
     let mut ctx = context();
     write(ctx.workspace.path(), "hydrust.toml", PROJECT);
     ctx.initialize().await;
@@ -143,7 +143,7 @@ async fn test_unresolved_default_is_a_warning_that_can_be_suppressed() {
     assert_eq!(described(&published.diagnostics), [ORACLE]);
     assert_eq!(
         published.diagnostics[0].severity,
-        Some(DiagnosticSeverity::WARNING)
+        Some(DiagnosticSeverity::ERROR)
     );
     assert_eq!(
         published.diagnostics[0].range,
@@ -507,8 +507,7 @@ async fn test_a_config_created_on_disk_resolves_a_default() {
     );
 }
 
-/// A new group directory: the entry is silent while no root has the group, and is
-/// reported once a file in the group exists.
+/// A new group directory: the message changes once a file in the group exists.
 #[tokio::test]
 async fn test_a_group_created_on_disk_is_seen() {
     let mut ctx = context();
@@ -517,14 +516,19 @@ async fn test_a_group_created_on_disk_is_seen() {
     let primary = "defaults:\n  - model: resnet\n";
     ctx.open_document("conf/config.yaml", primary.to_string())
         .await;
-    assert_eq!(next_publish(&mut ctx).await.diagnostics, []);
+    assert_eq!(
+        described(&next_publish(&mut ctx).await.diagnostics),
+        [
+            "1: unresolved-default: Could not find the config `model/resnet`: it is not in the config search path. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
+        ]
+    );
 
     write(ctx.workspace.path(), "conf/model/vit.yaml", "depth: 12\n");
     notify_watched(&mut ctx, "conf/model/vit.yaml", FileChangeType::CREATED).await;
     assert_eq!(
         described(&next_publish(&mut ctx).await.diagnostics),
         [
-            "1: unresolved-default: Could not find the config `model/resnet`: the config group `model` has no such option"
+            "1: unresolved-default: Could not find the config `model/resnet`: the config group `model` has no such option. If it is only in `ConfigStore`, which hydrust does not read, this is a false error"
         ]
     );
 }

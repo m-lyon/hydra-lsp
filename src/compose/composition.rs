@@ -1,24 +1,21 @@
 //! The config that Hydra builds for a launch
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Position, Range};
 
-use super::order::{is_hydra_key, merge_order};
+use super::merge::{HYDRA_KEY, Merged, select_mut};
+use super::order::merge_order;
 use super::search_path::ResolvedSearchPath;
 use super::source::{ConfigDocument, EditorOpen, OpenDocuments, path_key, same_path};
 use super::tree::{ComposedEntry, ComposedKind, ComposedNode, ConfigId, Source};
-use super::value::{
-    as_override_value, equal_in_python, parse_value, split_top_level, sweep_function,
-};
-use crate::context::{Context, Override, OverrideKind};
+use super::unknown::{Unknown, UnknownKind};
+use super::value::sweep_function;
+use crate::context::{Context, Override};
 use crate::python::environment::PythonConfig;
-use crate::yaml::{ConfigScalar, DEFAULTS_KEY, TARGET_KEY};
-
-/// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
-/// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
-const HYDRA_KEY: &str = "hydra";
+use crate::yaml::{DEFAULTS_KEY, HYDRA_KEYWORDS, TARGET_KEY};
 
 /// One config that a launch loads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,7 +256,8 @@ pub struct Composition {
     pub configs: Vec<ComposedConfig>,
     pub merge_order: Vec<ConfigId>,
     pub errors: Vec<ComposeError>,
-    pub complete: bool,
+    /// What hydrust does not know about the launch. Empty if it knows the whole config.
+    pub unknown: Vec<Unknown>,
     pub not_composed: Option<NotComposed>,
     /// The `_target_` keys of every loaded config, also those that a later config or an
     /// override replaces or deletes.
@@ -280,13 +278,13 @@ pub struct ComposedTarget<'a> {
 }
 
 impl Composition {
-    fn not_composed(reason: NotComposed, complete: bool) -> Self {
+    fn not_composed(reason: NotComposed) -> Self {
         Self {
             root: empty_root(),
             configs: Vec::new(),
             merge_order: Vec::new(),
             errors: Vec::new(),
-            complete,
+            unknown: Vec::new(),
             not_composed: Some(reason),
             loaded_targets: Vec::new(),
             read: Vec::new(),
@@ -295,6 +293,31 @@ impl Composition {
 
     pub fn is_composed(&self) -> bool {
         self.not_composed.is_none()
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.unknown.is_empty()
+    }
+
+    /// Whether every unknown part is the value at one path.
+    pub fn is_mostly_known(&self) -> bool {
+        self.unknown.iter().all(|unknown| unknown.path().is_some())
+    }
+
+    /// The composed config, with [`ComposedKind::Other`] for each value that is not known.
+    pub fn known_root(&self) -> Cow<'_, ComposedNode> {
+        let mut root = Cow::Borrowed(&self.root);
+        for path in self.unknown.iter().filter_map(Unknown::path) {
+            // With an unknown `_args_` or `_target_`, nothing about the call is known.
+            let path = match path.split_last() {
+                Some((key, parent)) if HYDRA_KEYWORDS.contains(&key.as_str()) => parent,
+                _ => path,
+            };
+            if let Some(node) = select_mut(root.to_mut(), path) {
+                node.kind = ComposedKind::Other;
+            }
+        }
+        root
     }
 
     pub fn config(&self, id: ConfigId) -> &ComposedConfig {
@@ -458,7 +481,6 @@ fn compose_on(
     open: &dyn OpenDocuments,
     context: &Context,
 ) -> Composition {
-    let complete = search_path.is_complete();
     let sweep = context
         .overrides
         .iter()
@@ -471,16 +493,16 @@ fn compose_on(
             })
         });
     if let Some(sweep) = sweep {
-        return Composition::not_composed(sweep, complete);
+        return Composition::not_composed(sweep);
     }
     let Some(primary) = &context.primary_config else {
-        return Composition::not_composed(NotComposed::NoPrimary, complete);
+        return Composition::not_composed(NotComposed::NoPrimary);
     };
     if search_path.find_config(db, open, primary).is_none() {
-        return Composition::not_composed(NotComposed::PrimaryNotFound, complete);
+        return Composition::not_composed(NotComposed::PrimaryNotFound);
     }
 
-    let mut merged = merge_order(
+    let order = merge_order(
         db,
         search_path,
         open,
@@ -488,11 +510,11 @@ fn compose_on(
         &context.overrides,
         context.unexpanded_wildcards,
     );
-    let mut root = empty_root();
+    let mut merged = Merged::new(empty_root(), order.unknown, &order.configs);
     let mut loaded_targets = Vec::new();
-    for id in &merged.order {
-        let config = &merged.configs[id.index()];
-        let parsed = &merged.parsed[id.index()];
+    for id in &order.order {
+        let config = &order.configs[id.index()];
+        let parsed = &order.parsed[id.index()];
         let tree = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref());
         let start = Source::File {
             config: *id,
@@ -504,7 +526,12 @@ fn compose_on(
         };
         let Some(mapping) = node.mapping_mut() else {
             // Hydra rejects a config that is not a mapping.
-            merged.complete = false;
+            merged.unknown.push(Unknown {
+                cause: loaded_by(config, &order.configs),
+                kind: UnknownKind::NotAMapping {
+                    config_path: config.config_path.clone(),
+                },
+            });
             continue;
         };
         mapping.remove(DEFAULTS_KEY);
@@ -523,197 +550,51 @@ fn compose_on(
                 .iter()
                 .map(|target| target.target.key_source),
         );
-        merged.complete &= root.merge(node);
+        merged.merge(node);
     }
 
-    let mut errors = merged.errors;
-    for index in merged.config_overrides {
+    let mut errors = order.errors;
+    for index in order.config_overrides {
         let item = &context.overrides[index];
-        let Some(kind) = apply_override(&mut root, item, index, &mut merged.complete) else {
+        let Some(kind) = merged.apply_override(item, index) else {
             continue;
         };
-        // Hydra deletes the key from the target of the interpolation.
-        if item.kind == OverrideKind::Delete && has_interpolated_parent(&root, &item.key) {
-            merged.complete = false;
-        }
-        if merged.complete {
+        let path: Vec<&str> = item.key.split('.').collect();
+        let can_be_valid = merged
+            .unknown
+            .iter()
+            .any(|unknown| unknown.path().is_none())
+            || merged.is_hidden(&path);
+        if !can_be_valid {
             errors.push(ComposeError {
                 cause: Cause::Override(index),
                 kind,
             });
         }
     }
+    let Merged { root, unknown, .. } = merged;
     Composition {
         root,
-        configs: merged.configs,
-        merge_order: merged.order,
+        configs: order.configs,
+        merge_order: order.order,
         errors,
-        complete: merged.complete,
+        unknown,
         not_composed: None,
         loaded_targets,
         read: Vec::new(),
     }
 }
 
-/// Apply the `key=value` override `item` to `root`, as Hydra does. The value is set also
-/// when Hydra rejects the override; the reason is returned. `complete` becomes `false`
-/// if the result is only partly known.
-fn apply_override(
-    root: &mut ComposedNode,
-    item: &Override,
-    index: usize,
-    complete: &mut bool,
-) -> Option<ComposeErrorKind> {
-    let key = item.key.clone();
-    if is_hydra_key(&key) || key.contains(['[', ']', '/']) {
-        return None;
+/// What makes the launch load `config`, one of `configs`.
+fn loaded_by(config: &ComposedConfig, configs: &[ComposedConfig]) -> Cause {
+    match &config.included_by {
+        Inclusion::Primary => Cause::Primary,
+        Inclusion::Entry { config, entry, .. } => Cause::Entry {
+            path: configs[config.index()].path.clone(),
+            range: *entry,
+        },
+        Inclusion::Override(index) => Cause::Override(*index),
     }
-    let source = Source::Override(index);
-    let path: Vec<&str> = item.key.split('.').collect();
-    let (last, parents) = path.split_last()?;
-    if path.iter().any(|segment| segment.is_empty()) {
-        return None;
-    }
-    // What OmegaConf's `select` gives: a `null` or a `???` counts as absent.
-    let existing = select(root, &path);
-    let exists = existing.is_some_and(|node| !node.is_null() && !node.is_missing());
-    let has_key = existing.is_some();
-
-    if item.kind == OverrideKind::Delete {
-        let Some(existing) = existing.filter(|_| exists) else {
-            return Some(ComposeErrorKind::DeleteKeyNotFound { key });
-        };
-        if let Some(text) = &item.value
-            && let Some((written, value)) = different_values(text, existing)
-        {
-            return Some(ComposeErrorKind::DeleteOtherValue {
-                key,
-                written,
-                value,
-            });
-        }
-        if let Some(parent) = select_mut(root, parents) {
-            match &mut parent.kind {
-                ComposedKind::Mapping(mapping) => {
-                    mapping.remove(last);
-                }
-                ComposedKind::Sequence(items) => {
-                    if let Some(position) = last.parse().ok().filter(|index| *index < items.len()) {
-                        items.remove(position);
-                    }
-                }
-                _ => {}
-            }
-        }
-        return None;
-    }
-
-    let value = parse_value(item.value.as_deref().unwrap_or_default(), source);
-    let is_container = matches!(
-        value.kind,
-        ComposedKind::Mapping(_) | ComposedKind::Sequence(_)
-    );
-    let rejected = match item.kind {
-        OverrideKind::Change if !has_key => Some(ComposeErrorKind::KeyNotFound { key }),
-        OverrideKind::Add if exists && !is_container => Some(ComposeErrorKind::KeyExists { key }),
-        _ => None,
-    };
-    *complete &= set(root, &path, value, source);
-    rejected
-}
-
-/// The value of a `~key=value` override and the value of the key, when Hydra finds that
-/// they differ. `None` also when hydrust cannot compare them.
-fn different_values(text: &str, existing: &ComposedNode) -> Option<(String, String)> {
-    let is_sweep = split_top_level(text, ',').len() > 1;
-    if is_sweep {
-        return None;
-    }
-    let written = parse_value(text, existing.source);
-    let (written, existing) = (written.scalar()?, existing.scalar()?);
-    let is_null = written.config_value() == ConfigScalar::Null;
-    // `parse_value` does not resolve every escape.
-    let is_unresolved = [written, existing]
-        .iter()
-        .any(|scalar| scalar.text.contains("${") || scalar.text.contains('\\'));
-    if is_null || is_unresolved || equal_in_python(written, existing)? {
-        return None;
-    }
-    Some((as_override_value(written), as_override_value(existing)))
-}
-
-/// The node at `path`, through mapping keys and list indexes.
-fn select<'a>(root: &'a ComposedNode, path: &[&str]) -> Option<&'a ComposedNode> {
-    path.iter().try_fold(root, |node, key| match &node.kind {
-        ComposedKind::Mapping(mapping) => mapping.entry(key).map(|entry| &entry.value),
-        ComposedKind::Sequence(items) => items.get(key.parse::<usize>().ok()?),
-        _ => None,
-    })
-}
-
-/// Whether a node above the end of the dotted `key` is an interpolation.
-fn has_interpolated_parent(root: &ComposedNode, key: &str) -> bool {
-    let path: Vec<&str> = key.split('.').collect();
-    (1..path.len())
-        .any(|end| select(root, &path[..end]).is_some_and(ComposedNode::is_interpolation))
-}
-
-fn select_mut<'a>(root: &'a mut ComposedNode, path: &[&str]) -> Option<&'a mut ComposedNode> {
-    path.iter()
-        .try_fold(root, |node, key| match &mut node.kind {
-            ComposedKind::Mapping(mapping) => mapping.entry_mut(key).map(|entry| &mut entry.value),
-            ComposedKind::Sequence(items) => items.get_mut(key.parse::<usize>().ok()?),
-            _ => None,
-        })
-}
-
-/// Set the node at `path` to `value`, as `OmegaConf.update(merge=True)` does: a mapping
-/// merges into a mapping, any other value replaces what is there, and a parent that is
-/// not a container becomes a mapping.
-///
-/// Return `false` if the result is only partly known, as [`ComposedNode::merge`] does.
-fn set(root: &mut ComposedNode, path: &[&str], value: ComposedNode, source: Source) -> bool {
-    let Some((key, rest)) = path.split_first() else {
-        // `update` replaces an interpolation at `path` itself.
-        let replaces = root.mapping().is_none();
-        return root.merge(value) || replaces;
-    };
-    if let ComposedKind::Sequence(items) = &mut root.kind {
-        if let Some(item) = key
-            .parse::<usize>()
-            .ok()
-            .and_then(|index| items.get_mut(index))
-        {
-            return set(item, rest, value, source);
-        }
-        return true;
-    }
-    if root.mapping().is_none() {
-        *root = ComposedNode::empty_mapping(source);
-    }
-    let mapping = root.mapping_mut().expect("a mapping");
-    if mapping.entry(key).is_none() {
-        mapping.sources.push(source);
-        mapping.entries.push(ComposedEntry {
-            key: (*key).to_string(),
-            key_source: source,
-            value: ComposedNode::empty_mapping(source),
-        });
-        let entry = mapping.entries.last_mut().expect("the new entry");
-        if rest.is_empty() {
-            entry.value = value;
-            return true;
-        }
-        return set(&mut entry.value, rest, value, source);
-    }
-    let entry = mapping.entry_mut(key).expect("the entry");
-    if rest.is_empty() {
-        let both_mappings = entry.value.mapping().is_some() && value.mapping().is_some();
-        if !both_mappings {
-            entry.key_source = source;
-        }
-    }
-    set(&mut entry.value, rest, value, source)
 }
 
 #[cfg(test)]
@@ -723,6 +604,7 @@ pub(crate) mod test_support {
     use crate::compose::{ConfigSearchPath, SearchPathRoot, VersionBase};
     use crate::database::HydraDatabase;
     use crate::python::test_support::test_db;
+    use crate::yaml::ConfigScalar;
 
     pub(crate) fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
         let db = test_db();

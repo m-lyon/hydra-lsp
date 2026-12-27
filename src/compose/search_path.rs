@@ -6,6 +6,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::source::{ConfigDocument, OpenDocuments};
 use super::tree::Source;
+use super::unknown::UnknownKind;
 use super::value::parse_value;
 use super::version_base::VersionBase;
 use crate::context::{CONFIG_EXTENSION, Override, OverrideKind};
@@ -159,12 +160,31 @@ impl ConfigSearchPath {
         python: PythonConfig,
         base: &SystemPath,
     ) -> ResolvedSearchPath {
+        let directories: Vec<_> = self
+            .roots
+            .iter()
+            .map(|root| root.directory(db, python, base))
+            .collect();
+        let unknown_roots = self
+            .roots
+            .iter()
+            .zip(&directories)
+            .filter(|(_, directory)| directory.is_none())
+            .map(|(root, _)| match root {
+                SearchPathRoot::Package(package) => UnknownKind::RootNotFound {
+                    root: format!("pkg://{package}"),
+                },
+                SearchPathRoot::Unsupported(text) => {
+                    UnknownKind::UnreadableRoot { root: text.clone() }
+                }
+                SearchPathRoot::Directory(path) => UnknownKind::RootNotFound {
+                    root: path.to_string(),
+                },
+            })
+            .collect();
         ResolvedSearchPath {
-            directories: self
-                .roots
-                .iter()
-                .map(|root| root.directory(db, python, base))
-                .collect(),
+            directories,
+            unknown_roots,
             version_base: VersionBase::default(),
         }
     }
@@ -175,6 +195,8 @@ impl ConfigSearchPath {
 pub struct ResolvedSearchPath {
     /// One per root, in order. `None` for a root whose directory is unknown.
     directories: Vec<Option<SystemPathBuf>>,
+    /// Why each unknown directory is not known.
+    unknown_roots: Vec<UnknownKind>,
     /// Which extensions Hydra keeps on a config name.
     version_base: VersionBase,
 }
@@ -205,6 +227,7 @@ impl ResolvedSearchPath {
     pub fn from_directories(directories: impl IntoIterator<Item = SystemPathBuf>) -> Self {
         Self {
             directories: directories.into_iter().map(Some).collect(),
+            unknown_roots: Vec::new(),
             version_base: VersionBase::default(),
         }
     }
@@ -228,7 +251,11 @@ impl ResolvedSearchPath {
     /// Whether the directory of every root is known. When it is not, a config that is not
     /// found can still be in the unknown root.
     pub fn is_complete(&self) -> bool {
-        self.directories.iter().all(Option::is_some)
+        self.unknown_roots.is_empty()
+    }
+
+    pub(super) fn unknown_roots(&self) -> &[UnknownKind] {
+        &self.unknown_roots
     }
 
     fn known_directories(&self) -> impl Iterator<Item = (usize, &SystemPath)> {

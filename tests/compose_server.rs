@@ -282,7 +282,36 @@ async fn test_a_wildcard_option_checks_the_experiment_file_that_is_opened() {
     );
     assert_eq!(
         pull(&mut ctx, "conf/config.yaml").await,
-        Vec::<String>::new()
+        [
+            "0: incomplete-runtime-context: The composed config is not fully checked: the override '+experiment=*' is not expanded. To check the config files that it matches together with this config, open them"
+        ]
+    );
+}
+
+/// The composed config of an opened experiment file has the primary config, also when that
+/// is open too.
+#[tokio::test]
+async fn test_an_opened_experiment_file_is_checked_together_with_the_primary_config() {
+    const PRIMARY: &str = "model:\n  _target_: my_module.ClassWithInit\n  value: 1\n  name: main\n";
+    const ADDS: &str = "# @package _global_\nmodel:\n  size: 2\n";
+
+    let mut ctx = context();
+    write(
+        ctx.workspace.path(),
+        "hydrust.toml",
+        "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"config\"\noverrides = [\"+experiment=*\"]\n",
+    );
+    write(ctx.workspace.path(), "conf/config.yaml", PRIMARY);
+    write(ctx.workspace.path(), "conf/experiment/adds.yaml", ADDS);
+    ctx.initialize_with_pull_support().await;
+    ctx.open_document("conf/config.yaml", PRIMARY.to_string())
+        .await;
+    ctx.open_document("conf/experiment/adds.yaml", ADDS.to_string())
+        .await;
+
+    assert_eq!(
+        pull(&mut ctx, "conf/experiment/adds.yaml").await,
+        [format!("2: {UNKNOWN_SIZE}")]
     );
 }
 
@@ -571,4 +600,36 @@ async fn test_a_fragment_is_refreshed_when_another_fragment_drops_the_launch() {
 
     change(&mut ctx, "conf/side.yaml", 2, "side: 1\n").await;
     wait_for_fragment(&mut ctx, &alone).await;
+}
+
+/// The hint of a closed fragment is on the defaults-list entry that loads it.
+#[tokio::test]
+async fn test_the_incomplete_hint_moves_to_the_fragment_when_it_is_opened() {
+    const HINT: &str = "incomplete-runtime-context: 'val' is not checked in the composed config: it merges onto '${my_resolver:1}', which hydrust does not resolve";
+    const FRAGMENT: &str = "# @package _global_\nval: {n: 1}\n";
+
+    let mut ctx = context();
+    write(ctx.workspace.path(), "conf/exp/fast.yaml", FRAGMENT);
+    ctx.initialize_with_pull_support().await;
+    ctx.open_document(
+        "conf/config.yaml",
+        "# hydrust: run[-cp . -cn config]\ndefaults:\n  - _self_\n  - exp: fast\nval: ${my_resolver:1}\n"
+            .to_string(),
+    )
+    .await;
+    assert_eq!(
+        pull(&mut ctx, "conf/config.yaml").await,
+        [format!("3: {HINT} (in conf/exp/fast.yaml:2)")]
+    );
+
+    ctx.open_document("conf/exp/fast.yaml", FRAGMENT.to_string())
+        .await;
+    assert_eq!(
+        pull(&mut ctx, "conf/exp/fast.yaml").await,
+        [format!("1: {HINT}")]
+    );
+    assert_eq!(
+        pull(&mut ctx, "conf/config.yaml").await,
+        Vec::<String>::new()
+    );
 }

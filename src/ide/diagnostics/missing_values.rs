@@ -42,7 +42,7 @@ pub(super) fn missing_value_diagnostics(
         }
         for missing in &param.missing_values {
             let skipped_by_partial =
-                hydra_obj.is_partial() && !param.is_positional() && missing.path.is_empty();
+                hydra_obj.may_be_partial() && !param.is_positional() && missing.path.is_empty();
             if missing.suppressed || skipped_by_partial {
                 continue;
             }

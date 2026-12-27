@@ -9,7 +9,8 @@ use tower_lsp::lsp_types::{Position, Range};
 
 use super::defaults::DefaultsList;
 use super::keywords::{
-    ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, TARGET_KEY,
+    ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, Setting,
+    TARGET_KEY,
 };
 use super::load::scalar_of;
 use super::package::PackageHeader;
@@ -232,6 +233,8 @@ pub struct HydraObject {
     pub suppressed_rules: HashSet<DiagnosticRule>,
     /// The `_partial_` keyword (if present)
     pub partial: Option<HydraParameter<bool>>,
+    /// Whether `_partial_` is an interpolation, so its value is not known.
+    pub partial_unknown: bool,
     /// The `_recursive_` keyword (if present)
     pub recursive: Option<HydraParameter<bool>>,
     /// The `_convert_` keyword (if present)
@@ -240,6 +243,8 @@ pub struct HydraObject {
     /// The value is `Some(InlineArgsText)` for inline flow sequences,
     /// `None` for block sequences or invalid values.
     pub args: Option<HydraParameter<Option<InlineArgsText>>>,
+    /// Whether `_args_` is an interpolation, so its positional arguments are not known.
+    pub args_unknown: bool,
     /// The `_convert_` and `_recursive_` Hydra applies to this node's arguments
     pub instantiate_options: InstantiateOptions,
 }
@@ -284,19 +289,27 @@ impl HydraObject {
         suppressions.contains(&rule) || self.suppressed_rules.contains(&rule)
     }
 
-    pub fn convert_mode(&self, defaults: InstantiateDefaults) -> ConvertMode {
-        self.instantiate_options.convert.unwrap_or(defaults.convert)
+    /// The `_convert_` of this node, or `None` if it is not known.
+    pub fn convert_mode(&self, defaults: InstantiateDefaults) -> Option<ConvertMode> {
+        self.instantiate_options
+            .convert
+            .map_or(Some(defaults.convert), Setting::known)
     }
 
-    pub fn is_recursive(&self, defaults: InstantiateDefaults) -> bool {
+    /// The `_recursive_` of this node, or `None` if it is not known.
+    pub fn is_recursive(&self, defaults: InstantiateDefaults) -> Option<bool> {
         self.instantiate_options
             .recursive
-            .unwrap_or(defaults.recursive)
+            .map_or(Some(defaults.recursive), Setting::known)
     }
 
     /// Check if this HydraObject is marked as partial
     pub fn is_partial(&self) -> bool {
         self.partial.as_ref().is_some_and(|p| !p.invalid && p.value)
+    }
+
+    pub(crate) fn may_be_partial(&self) -> bool {
+        self.partial_unknown || self.is_partial()
     }
 
     /// The optional Hydra keywords (`_partial_`, `_recursive_`, `_convert_`,
@@ -348,12 +361,12 @@ impl InstantiateDirectives {
                 .convert
                 .as_ref()
                 .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
+                .map(|hp| Setting::Known(hp.value)),
             recursive: self
                 .recursive
                 .as_ref()
                 .filter(|hp| !hp.invalid)
-                .map(|hp| hp.value),
+                .map(|hp| Setting::Known(hp.value)),
         }
     }
 }
