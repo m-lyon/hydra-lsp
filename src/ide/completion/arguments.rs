@@ -170,7 +170,7 @@ impl Lookup<'_> {
             .enumerate()
             .map(|(index, (label, kind, new_text))| CompletionItem {
                 sort_text: Some(format!("{index:04}")),
-                ..item(label, kind, text.range, spaced(text, &new_text))
+                ..item(label, kind, text.range, spaced(text, text.range, &new_text))
             })
             .collect()
     }

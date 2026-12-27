@@ -84,8 +84,13 @@ fn item(
     }
 }
 
-/// `new_text` in place of `text`, with the space that must be before it.
-fn spaced(text: &CompletedText, new_text: &str) -> String {
-    let space = if text.needs_space { " " } else { "" };
+/// `new_text` for `range` of `text`, with the space that must be before it.
+fn spaced(text: &CompletedText, range: Range, new_text: &str) -> String {
+    let is_at_start = range.start == text.range.start;
+    let space = if text.needs_space && is_at_start {
+        " "
+    } else {
+        ""
+    };
     format!("{space}{new_text}")
 }

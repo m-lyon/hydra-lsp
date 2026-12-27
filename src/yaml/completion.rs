@@ -282,10 +282,10 @@ impl<'a> Written<'a> {
         let written = &self.line[start..self.cursor];
         let blank = written.len() - written.trim_start().len();
         let start = start + blank;
-        let needs_space = blank == 0 && self.line[..start].ends_with(':');
         let written = written.trim_start();
         let after = &self.line[self.cursor..];
         let quote = written.chars().next().filter(|ch| ['"', '\''].contains(ch));
+        let needs_space = blank == 0 && quote.is_none() && self.line[..start].ends_with(':');
         let (partial, start, end) = match quote {
             Some(quote) => {
                 let partial = &written[1..];
@@ -520,6 +520,7 @@ mod tests {
             ("  a: re|lu # x", "a = `re` `relu`"),
             ("  a: 're|lu'", "a = `re` `relu` quoted"),
             ("  a: \"re|", "a = `re` `re` quoted"),
+            ("m: {\"a\":\"re|\"}", "a = `re` `re` quoted"),
             ("  _target_: m.li|near.X", "_target_ = `m.li` `m.linear.X`"),
             ("  - _target_: m.|", "_target_ = `m.` `m.`"),
             ("m: {_target_: m.X, l|}", "key `l` `l`"),
