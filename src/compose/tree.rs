@@ -4,7 +4,7 @@
 use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::Range;
 
-use crate::yaml::{ConfigEntry, ConfigNode, NodeKind, Scalar};
+use crate::yaml::{ConfigEntry, ConfigNode, ConfigScalar, NodeKind, Scalar, TARGET_KEY};
 
 /// One config that a composition loaded: an index into [`Composition::configs`].
 ///
@@ -203,7 +203,7 @@ impl ComposedNode {
     /// Whether OmegaConf reads this node as `None`.
     pub(super) fn is_null(&self) -> bool {
         self.scalar()
-            .is_some_and(|scalar| matches!(scalar.config_value(), crate::yaml::ConfigScalar::Null))
+            .is_some_and(|scalar| matches!(scalar.config_value(), ConfigScalar::Null))
     }
 
     pub(super) fn is_missing(&self) -> bool {
@@ -278,6 +278,13 @@ impl ComposedMapping {
 
     pub fn entry(&self, key: &str) -> Option<&ComposedEntry> {
         self.entries.iter().find(|entry| entry.key == key)
+    }
+
+    /// The `_target_` entry and its value, if the value is a string.
+    pub fn target(&self) -> Option<(&ComposedEntry, &Scalar)> {
+        let entry = self.entry(TARGET_KEY)?;
+        let scalar = entry.value.scalar()?;
+        matches!(scalar.config_value(), ConfigScalar::Str(_)).then_some((entry, scalar))
     }
 
     pub(super) fn entry_mut(&mut self, key: &str) -> Option<&mut ComposedEntry> {

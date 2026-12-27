@@ -28,6 +28,7 @@ pub use keywords::{
     TARGET_KEY,
 };
 pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
+pub(crate) use lookup::EntryArgument;
 pub use lookup::ResolvedParameterContext;
 pub(crate) use model::MissingValue;
 pub use model::{

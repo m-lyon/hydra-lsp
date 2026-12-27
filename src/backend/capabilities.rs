@@ -180,7 +180,7 @@ pub struct NegotiatedFeatures {
     /// re-pull after a watched Python file changes.
     pub diagnostic_refresh: bool,
     /// The client accepts `workspace/semanticTokens/refresh`, so we can ask it
-    /// to re-request tokens after a watched Python file changes.
+    /// to re-request tokens after a watched file or an open config changes.
     pub semantic_tokens_refresh: bool,
 }
 
@@ -269,8 +269,8 @@ type FeatureGate = (&'static str, fn(&NegotiatedFeatures) -> bool);
 ///   watched Python file changes. Absent when the client did not advertise
 ///   refresh support, in which case it would need to re-pull on its own.
 /// - `semanticTokensRefresh` — we send `workspace/semanticTokens/refresh` after
-///   a watched Python file changes, since a `_target_`'s token type comes from
-///   the Python it resolves to. Absent when the client did not advertise
+///   a watched file or an open config changes, since a `_target_`'s token type
+///   comes from the Python it resolves to, and can be in another config. Absent when the client did not advertise
 ///   refresh support, in which case tokens update on the next edit.
 const SUPPORTED_FEATURES: &[FeatureGate] = &[
     ("pullDiagnostics", |f| f.pull_diagnostics),

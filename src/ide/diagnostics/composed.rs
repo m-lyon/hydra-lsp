@@ -41,6 +41,17 @@ pub(crate) fn is_checked(composition: &Composition) -> bool {
     composition.is_composed() && composition.complete && composition.errors.is_empty()
 }
 
+/// The call that `node`, a node of `composition`, describes. Its positions are made up.
+pub(crate) fn composed_object(
+    db: &dyn ty_python_semantic::Db,
+    composition: &Composition,
+    node: &ComposedNode,
+) -> Option<HydraObject> {
+    node.mapping()?.target()?;
+    let objects = ComposedObjects::of(db, composition, node).objects;
+    objects.into_iter().next()
+}
+
 #[salsa::interned(debug)]
 struct LaunchKey<'db> {
     #[returns(ref)]
@@ -120,13 +131,21 @@ struct ComposedObjects<'a> {
 
 impl<'a> ComposedObjects<'a> {
     fn new(db: &'a dyn ty_python_semantic::Db, composition: &'a Composition) -> Self {
+        Self::of(db, composition, &composition.root)
+    }
+
+    fn of(
+        db: &'a dyn ty_python_semantic::Db,
+        composition: &'a Composition,
+        node: &ComposedNode,
+    ) -> Self {
         let mut objects = Self {
             db,
             composition,
             objects: Vec::new(),
             positions: RefCell::default(),
         };
-        objects.value(&composition.root, InstantiateOptions::default());
+        objects.value(node, InstantiateOptions::default());
         objects
     }
 
@@ -194,11 +213,7 @@ impl<'a> ComposedObjects<'a> {
         match &node.kind {
             ComposedKind::Mapping(mapping) => {
                 let options = with_keys_of(mapping, options);
-                if let Some(target) = mapping.entry(TARGET_KEY)
-                    && let Some(text) = target.value.scalar().and_then(|scalar| {
-                        matches!(scalar.config_value(), ConfigScalar::Str(_)).then_some(scalar)
-                    })
-                {
+                if let Some((target, text)) = mapping.target() {
                     let text = text.clone();
                     return self.object(mapping, target, &text, options);
                 }

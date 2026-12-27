@@ -2,6 +2,7 @@
 
 use tower_lsp::lsp_types::*;
 
+use crate::ide::composed_calls::by_result;
 use crate::ide::diagnostics::matching_overloads;
 use crate::python::format::render_params;
 use crate::python::model::{
@@ -50,6 +51,29 @@ pub(crate) fn signature_help(
         active_signature: Some(active_signature as u32),
         active_parameter,
     }
+}
+
+/// The signature help that each launch gives, as one. The signatures name their launches if
+/// the launches disagree, and those of the first launch are active.
+pub(crate) fn launches_signature_help(
+    helps: Vec<(String, SignatureHelp)>,
+) -> Option<SignatureHelp> {
+    let mut groups = by_result(helps).into_iter().map(|(launches, mut help)| {
+        if let Some(launches) = launches {
+            for signature in &mut help.signatures {
+                signature.documentation = Some(Documentation::MarkupContent(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: format!("Runtime context: {launches}"),
+                }));
+            }
+        }
+        help
+    });
+    let mut merged = groups.next()?;
+    merged
+        .signatures
+        .extend(groups.flat_map(|help| help.signatures));
+    Some(merged)
 }
 
 /// Convert a ParameterInfo to LSP ParameterInformation

@@ -303,7 +303,7 @@ pub fn label_disagreements(checks: &mut [LaunchCheck]) {
 }
 
 /// The launch as a command line: its primary config and overrides.
-fn launch_label(context: &Context) -> String {
+pub(crate) fn launch_label(context: &Context) -> String {
     let mut parts: Vec<String> = context.primary_config.iter().cloned().collect();
     parts.extend(context.overrides.iter().map(ToString::to_string));
     parts.join(" ")

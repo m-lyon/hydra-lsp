@@ -12,8 +12,9 @@ use super::content_modified_error;
 use crate::backend::HydraLspBackend;
 use crate::backend::capabilities::FeatureToggles;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
-use crate::backend::session::SessionSnapshot;
+use crate::backend::session::{SessionSnapshot, open_set};
 use crate::database::HydraDatabase;
+use crate::ide::composed_calls::{ComposedCall, DocumentCompositions};
 use crate::ide::goto_definition::path_to_open;
 use crate::python::definition::{TargetString, resolved_definition};
 use crate::python::environment::PythonConfig;
@@ -53,13 +54,67 @@ impl HydraLspBackend {
                 },
             )
             .await?;
-        match outcome {
-            Some(Err(err)) => {
+        Ok(self.resolved_answer(outcome, failure_context))
+    }
+
+    /// Like [`Self::cursor_lookup`], with the launches that load the document. The document
+    /// must be a Hydra file, or a file that a launch loads.
+    pub(super) async fn composed_lookup<T: Send + 'static>(
+        &self,
+        params: &TextDocumentPositionParams,
+        feature: fn(&FeatureToggles) -> bool,
+        request: &'static str,
+        failure_context: Option<&'static str>,
+        job: impl FnOnce(
+            &HydraDatabase,
+            PythonConfig,
+            &ParsedContent,
+            Position,
+            Option<&DocumentCompositions>,
+        ) -> std::result::Result<Option<T>, ResolveError>
+        + Send
+        + 'static,
+    ) -> Result<Option<T>> {
+        if !feature(&self.settings.read().features) {
+            return Ok(None);
+        }
+        let Some(doc) = self.document(&params.text_document.uri) else {
+            return Ok(None);
+        };
+        let Some(snapshot) = self.snapshot() else {
+            return Ok(None);
+        };
+        let docs = self.documents();
+        let position = params.position;
+        let cursor = Cursor { doc, position };
+        let outcome = self
+            .run_cursor_job(snapshot, cursor, request, move |db, python_config, _| {
+                let open = open_set(&docs, db);
+                let launches = DocumentCompositions::find(db, python_config, &open, doc);
+                if launches.is_none() && !document::is_hydra_file(db, doc) {
+                    return Ok(None);
+                }
+                let parsed = document::parsed_yaml(db, doc);
+                let Ok(content) = parsed.result() else {
+                    return Ok(None);
+                };
+                job(db, python_config, content, position, launches.as_ref())
+            })
+            .await?;
+        Ok(self.resolved_answer(outcome, failure_context))
+    }
+
+    fn resolved_answer<T>(
+        &self,
+        outcome: Option<std::result::Result<Option<T>, ResolveError>>,
+        failure_context: Option<&str>,
+    ) -> Option<T> {
+        match outcome? {
+            Ok(answer) => answer,
+            Err(err) => {
                 self.log_resolve_failure(&err, failure_context);
-                Ok(None)
+                None
             }
-            Some(Ok(answer)) => Ok(answer),
-            None => Ok(None),
         }
     }
 
@@ -79,14 +134,23 @@ impl HydraLspBackend {
         let Some(doc) = self.document(&params.text_document.uri) else {
             return Ok(None);
         };
-        let Some(SessionSnapshot { db, python_config }) = self.hydra_snapshot(doc, request) else {
+        let Some(snapshot) = self.hydra_snapshot(doc, request) else {
             return Ok(None);
         };
         let cursor = Cursor {
             doc,
             position: params.position,
         };
+        self.run_cursor_job(snapshot, cursor, request, job).await
+    }
 
+    async fn run_cursor_job<T: Send + 'static>(
+        &self,
+        SessionSnapshot { db, python_config }: SessionSnapshot,
+        cursor: Cursor,
+        request: &'static str,
+        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Send + 'static,
+    ) -> Result<Option<T>> {
         let received = spawn_on_pool(&self.latency_pool, db, move |db| {
             job(db, python_config, cursor)
         })
@@ -144,6 +208,29 @@ pub(super) fn definition<T>(
         "definition lookup"
     );
     result
+}
+
+/// What `project` takes from the definition of each call, with the launch that gives it. A
+/// target that does not resolve is an error only if no other target resolves.
+pub(super) fn call_definitions<T>(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    calls: &[ComposedCall],
+    project: impl Fn(&ResolvedDefinition, &ComposedCall) -> T,
+) -> std::result::Result<Vec<(String, T)>, ResolveError> {
+    let mut found = Vec::new();
+    let mut failure = None;
+    for call in calls {
+        let target = &call.object.target.value;
+        match definition(db, python_config, target, |def| project(def, call)) {
+            Ok(result) => found.push((call.label.clone(), result)),
+            Err(err) => failure = failure.or(Some(err)),
+        }
+    }
+    match failure {
+        Some(err) if found.is_empty() => Err(err),
+        _ => Ok(found),
+    }
 }
 
 /// The file to open for the module named `module`, or `None` when there is no

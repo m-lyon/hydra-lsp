@@ -16,39 +16,24 @@ pub(super) const WATCHED_PY_GLOB: &str = "**/*.{py,pyi,pth}";
 /// Glob for the config files in the workspace folders. A config that is not open is
 /// read from disk, to resolve a defaults list in a context. An open config is not
 /// affected: its text comes from document sync. The extensions must stay aligned
-/// with `is_yaml_path`, which `WatchedKind::of` uses.
+/// with `is_yaml_path`, which `is_analysis_input` uses.
 pub(super) const WATCHED_YAML_GLOB: &str = "**/*.{yaml,yml}";
 
-/// What a watched file is to the analysis.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WatchedKind {
-    Python,
-    ProjectFile,
-    Config,
-}
-
-impl WatchedKind {
-    fn of(path: &std::path::Path) -> Option<Self> {
-        if path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(is_project_file_name)
-        {
-            return Some(Self::ProjectFile);
-        }
-        if is_yaml_path(path) {
-            return Some(Self::Config);
-        }
-        match path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("py") | Some("pyi") | Some("pth") => Some(Self::Python),
-            _ => None,
-        }
-    }
+/// Whether the analysis reads the file `path`: a Python file, a project file or a config.
+fn is_analysis_input(path: &std::path::Path) -> bool {
+    let is_project_file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_project_file_name);
+    let is_python = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["py", "pyi", "pth"]
+                .iter()
+                .any(|python| ext.eq_ignore_ascii_case(python))
+        });
+    is_project_file || is_yaml_path(path) || is_python
 }
 
 /// The glob for the project file names in the workspace folders. The client matches
@@ -91,14 +76,9 @@ impl HydraLspBackend {
             .iter()
             .filter_map(|change| {
                 let path = change.uri.to_file_path().ok()?;
-                WatchedKind::of(&path)?;
-                Some((path, change.typ))
+                is_analysis_input(&path).then_some((path, change.typ))
             })
             .collect();
-        // Tokens depend on Python definitions, and not on another config.
-        let python_changed = tracked_paths
-            .iter()
-            .any(|(path, _)| WatchedKind::of(path) == Some(WatchedKind::Python));
         if tracked_paths.is_empty() {
             tracing::debug!(
                 changed = params.changes.len(),
@@ -136,7 +116,7 @@ impl HydraLspBackend {
             return;
         }
         let negotiated = self.negotiated();
-        if python_changed && negotiated.semantic_tokens_refresh {
+        if negotiated.semantic_tokens_refresh {
             self.outbox.semantic_tokens_refresh();
         }
         if !self.settings.read().features.diagnostics {
