@@ -172,6 +172,7 @@ fn scalar_type<'db>(
         ConfigScalar::Str(text) => str_literal(db, text),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use saphyr::ScalarStyle;

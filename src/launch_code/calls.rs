@@ -418,6 +418,7 @@ impl<'a> Visitor<'a> for LaunchFinder<'a> {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -37,18 +37,11 @@ impl LaunchDiagnostic {
         let parsed = parsed_yaml(db, doc);
         let header = parsed.result().map(|parsed| &parsed.file_suppressions);
         let is_ignored = header.is_ok_and(|header| {
-            rule_of(&self.diagnostic).is_some_and(|rule| header.contains(&rule))
+            DiagnosticRule::of(&self.diagnostic).is_some_and(|rule| header.contains(&rule))
         });
         (!is_ignored).then(|| Diagnostic {
             range,
             ..self.diagnostic.clone()
         })
-    }
-}
-
-pub(crate) fn rule_of(diagnostic: &Diagnostic) -> Option<DiagnosticRule> {
-    match &diagnostic.code {
-        Some(tower_lsp::lsp_types::NumberOrString::String(code)) => DiagnosticRule::from_code(code),
-        _ => None,
     }
 }

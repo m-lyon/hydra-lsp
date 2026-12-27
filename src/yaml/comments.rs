@@ -7,11 +7,11 @@
 
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use super::keywords::ConvertMode;
 use super::model::{ContextDirectives, HydraParameter, InstantiateDirectives, RunDirective};
-use super::position::{EntrySpan, utf16_len};
+use super::position::{EntrySpan, line_range, utf16_len};
 use crate::rules::DiagnosticRule;
 
 const IGNORE: &str = "ignore";
@@ -106,10 +106,7 @@ struct DirectiveValue<'a> {
 
 impl Directive<'_> {
     fn range(&self, line_number: u32, length: u32) -> Range {
-        Range::new(
-            Position::new(line_number, self.name_start),
-            Position::new(line_number, self.name_start + length),
-        )
+        line_range(line_number, self.name_start, self.name_start + length)
     }
 
     /// This directive as a Hydra parameter. `parse` reads the trimmed value; when it returns
@@ -213,6 +210,8 @@ fn parse_bool(value: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::Position;
+
     use super::*;
 
     fn names_and_values(line: &str) -> Vec<(&str, Option<&str>)> {

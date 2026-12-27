@@ -188,6 +188,7 @@ impl HydraDatabase {
         }
     }
 }
+
 #[cfg(test)]
 pub mod tests {
     use super::*;

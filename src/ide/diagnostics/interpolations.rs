@@ -4,13 +4,15 @@
 use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
-use super::diagnostic::diagnostic_in;
-use super::launch_diagnostic::{LaunchDiagnostic, Place, rule_of};
+use super::diagnostic::rule_diagnostic;
+use super::launch_diagnostic::{LaunchDiagnostic, Place};
 use crate::compose::{Composition, NamedKey, UnknownKind};
-use crate::config::{ComposedKind, ComposedNode, HYDRA_KEY, Override, Source, resolver_type};
+use crate::config::{
+    ComposedKind, ComposedNode, ConfigDocument, HYDRA_KEY, Override, Source, resolver_type,
+};
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{InterpolationKind, inline_suppressions, interpolations};
+use crate::yaml::{InterpolationKind, interpolations};
 
 pub(super) fn interpolation_diagnostics(
     db: &dyn ty_python_semantic::Db,
@@ -53,16 +55,12 @@ pub(super) fn unsupported_resolvers(
         mapping.remove(HYDRA_KEY);
     }
     let rule = DiagnosticRule::UnsupportedResolver;
-    let lines: Vec<&str> = doc.text(db).lines().collect();
     interpolation_diagnostics(db, &alone, &[])
         .into_iter()
         .map(|found| found.diagnostic)
         // The keys can be in another config.
-        .filter(|found| rule_of(found) == Some(rule))
-        .filter(|found| {
-            let line = lines.get(found.range.start.line as usize);
-            !line.is_some_and(|line| inline_suppressions(line).contains(&rule))
-        })
+        .filter(|found| DiagnosticRule::of(found) == Some(rule))
+        .filter(|found| !ConfigDocument::Open(doc).ignores(db, found.range.start.line, rule))
         .collect()
 }
 
@@ -157,7 +155,7 @@ fn check_node(
         };
         found.push(LaunchDiagnostic {
             place,
-            diagnostic: diagnostic_in(range, rule.default_severity(), Some(rule), message),
+            diagnostic: rule_diagnostic(range, rule, message),
             argument: rule == DiagnosticRule::UnresolvedInterpolation,
         });
     }

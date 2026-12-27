@@ -2,10 +2,9 @@
 
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::DiagnosticSeverity;
-
 use crate::ide::diagnostics::parameters::validate_parameters;
 use crate::python::model::{DefinitionInfo, FunctionSignature};
+use crate::rules::DiagnosticRule;
 use crate::yaml::HydraObject;
 
 /// Whether `signature` accepts the arguments `hydra_obj` passes: its keys,
@@ -17,7 +16,7 @@ fn accepts_arguments(
 ) -> bool {
     validate_parameters(hydra_obj, signature, "", implicit_param, &HashSet::new())
         .iter()
-        .all(|d| d.severity != Some(DiagnosticSeverity::ERROR))
+        .all(|found| DiagnosticRule::of(found) == Some(DiagnosticRule::KwargsArgument))
 }
 
 /// The indices into `signature.overloads` of the overloads `hydra_obj`'s

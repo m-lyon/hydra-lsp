@@ -121,6 +121,7 @@ pub fn reach(
         Reach::NotReached
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

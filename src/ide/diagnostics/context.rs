@@ -2,17 +2,17 @@
 
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, Range};
+use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::diagnostic_in;
+use super::diagnostic::rule_diagnostic;
 use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::compose;
-use crate::config::OpenSet;
+use crate::config::{ConfigDocument, OpenSet};
 use crate::context::{FileContext, FileContexts};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
+use crate::yaml::ParsedContent;
 use crate::yaml::document::Document;
-use crate::yaml::{ParsedContent, inline_suppressions};
 
 /// A document as the contexts see it: among the documents that are `open` in the editor.
 pub struct DocumentContexts<'a> {
@@ -36,20 +36,12 @@ pub(super) fn context_diagnostics(
     diagnostics.extend(
         errors
             .filter(|error| !suppressions.contains(&error.rule))
-            .map(|error| {
-                diagnostic_in(
-                    error.range,
-                    error.rule.default_severity(),
-                    Some(error.rule),
-                    error.message.clone(),
-                )
-            }),
+            .map(|error| rule_diagnostic(error.range, error.rule, error.message.clone())),
     );
 
     let Some(path) = doc.path(db) else {
         return diagnostics;
     };
-    let text = doc.text(db);
 
     let rule = DiagnosticRule::UnresolvedDefault;
     let Some(defaults) = &parsed.defaults else {
@@ -58,11 +50,6 @@ pub(super) fn context_diagnostics(
     if suppressions.contains(&rule) {
         return diagnostics;
     }
-    let ignored_on_line = |range: Range| {
-        text.lines()
-            .nth(range.start.line as usize)
-            .is_some_and(|line| inline_suppressions(line).contains(&rule))
-    };
     let mut reported: HashSet<(u32, u32, String)> = HashSet::new();
     for FileContext { context, origin } in &document.contexts.contexts {
         let call = origin.python_call.as_ref();
@@ -77,16 +64,15 @@ pub(super) fn context_diagnostics(
         for unresolved in unresolved_defaults(db, &search_path, document.open, &group, defaults) {
             let start = unresolved.range.start;
             let key = (start.line, start.character, unresolved.config_path.clone());
-            if ignored_on_line(unresolved.range)
+            if ConfigDocument::Open(doc).ignores(db, start.line, rule)
                 || !is_selected(&composition, path, &unresolved)
                 || !reported.insert(key)
             {
                 continue;
             }
-            diagnostics.push(diagnostic_in(
+            diagnostics.push(rule_diagnostic(
                 unresolved.range,
-                rule.default_severity(),
-                Some(rule),
+                rule,
                 unresolved.message(),
             ));
         }

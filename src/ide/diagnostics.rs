@@ -27,20 +27,18 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::Diagnostic;
 
+use crate::config::ConfigDocument;
 use crate::context::FileStatus;
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{
-    ContextDirectives, HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions,
-};
+use crate::yaml::{ContextDirectives, HydraObject, InstantiateDefaults, ParsedContent};
 use arguments::argument_diagnostics;
 use context::context_diagnostics;
-use diagnostic::{diagnostic_in, sort_by_position};
+use diagnostic::{rule_diagnostic, sort_by_position};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
 use interpolations::unsupported_resolvers;
-use launch_diagnostic::rule_of;
 use missing_values::missing_value_diagnostics;
 use target::validate_target;
 
@@ -99,7 +97,7 @@ pub fn validate_document_in_contexts(
     if is_fragment || launches.rejected || has_rejected_call {
         diagnostics.retain(|found| {
             !matches!(
-                rule_of(found),
+                DiagnosticRule::of(found),
                 Some(DiagnosticRule::MissingArgument | DiagnosticRule::MissingValue)
             )
         });
@@ -133,12 +131,7 @@ pub fn validate_document_in_contexts(
         && let Some(defaults) = &parsed_content.defaults
     {
         let range = defaults.key_range;
-        let ignored = doc
-            .text(db)
-            .lines()
-            .nth(range.start.line as usize)
-            .is_some_and(|line| inline_suppressions(line).contains(&rule));
-        if !ignored {
+        if !ConfigDocument::Open(doc).ignores(db, range.start.line, rule) {
             let mut message = "No runtime context: the defaults list is not checked".to_string();
             if let Some(document) = document
                 && let [skipped, others @ ..] = document.contexts.skipped_calls.as_slice()
@@ -150,12 +143,7 @@ pub fn validate_document_in_contexts(
                     count => message.push_str(&format!(". {count} other calls are skipped")),
                 }
             }
-            diagnostics.push(diagnostic_in(
-                range,
-                rule.default_severity(),
-                Some(rule),
-                message,
-            ));
+            diagnostics.push(rule_diagnostic(range, rule, message));
         }
     }
     sort_and_deduplicate(&mut diagnostics);
@@ -321,6 +309,7 @@ mod test_support {
             .collect()
     }
 }
+
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::DiagnosticSeverity;

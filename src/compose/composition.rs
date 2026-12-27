@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ruff_db::files::File;
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use super::error::{Cause, ComposeError};
 use super::loaded_config::{ComposedConfig, Inclusion};
@@ -384,7 +384,7 @@ fn compose_on(
             },
             _ => Source::File {
                 config: *id,
-                range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                range: Range::default(),
             },
         };
         let mut schema = config
@@ -574,6 +574,7 @@ fn loaded_by(config: &ComposedConfig, configs: &[ComposedConfig]) -> Cause {
         Inclusion::Override(index) => Cause::Override(*index),
     }
 }
+
 #[cfg(test)]
 mod tests {
     //! The expected configs were checked against Hydra 1.3.2 (`hydra.compose`), with the key

@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use saphyr::{MarkedYamlOwned, YamlDataOwned};
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use super::defaults::DefaultsList;
 use super::interpolation::ConfigInterpolation;
@@ -16,7 +16,7 @@ use super::keywords::{
 };
 use super::load::scalar_of;
 use super::package::PackageHeader;
-use super::position::{EntrySpan, target_segments, utf16_len};
+use super::position::{EntrySpan, line_range, target_segments, utf16_len};
 use super::scalar::{MISSING, Scalar};
 use super::tree::ConfigNode;
 use crate::python_location::ClassRef;
@@ -266,9 +266,10 @@ impl HydraObject {
 
     /// The range of the target value.
     pub(crate) fn target_range(&self) -> Range {
-        Range::new(
-            Position::new(self.target.line, self.target.value_start),
-            Position::new(self.target.line, self.target_value_end()),
+        line_range(
+            self.target.line,
+            self.target.value_start,
+            self.target_value_end(),
         )
     }
 

@@ -625,6 +625,7 @@ impl BlockLaunch<'_> {
         contexts
     }
 }
+
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;

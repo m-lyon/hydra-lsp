@@ -171,6 +171,7 @@ pub(super) fn expand_wildcards(
     }
     launches
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

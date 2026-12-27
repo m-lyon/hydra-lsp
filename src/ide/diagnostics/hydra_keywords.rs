@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::create_diagnostic;
+use super::diagnostic::rule_diagnostic;
 use crate::rules::DiagnosticRule;
 use crate::yaml::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, HydraObject, HydraParameter, InstantiateDirectives,
-    RECURSIVE_KEY,
+    RECURSIVE_KEY, line_range,
 };
 
 /// Validate Hydra keyword values (_partial_, _recursive_, _convert_, _args_).
@@ -23,12 +23,9 @@ pub(super) fn validate_hydra_keywords(
         .into_iter()
         .filter_map(|(keyword, hp)| Some((keyword, hp.filter(|hp| hp.invalid)?)))
         .map(|(keyword, hp)| {
-            create_diagnostic(
-                hp.line,
-                hp.key_start,
-                hp.key_start + keyword.len() as u32,
-                DiagnosticSeverity::ERROR,
-                Some(DiagnosticRule::InvalidHydraParameter),
+            rule_diagnostic(
+                line_range(hp.line, hp.key_start, hp.key_start + keyword.len() as u32),
+                DiagnosticRule::InvalidHydraParameter,
                 format!(
                     "Invalid value for '{}': must be {}",
                     keyword,
@@ -79,12 +76,9 @@ pub(super) fn validate_instantiate_directives(
     .into_iter()
     .filter_map(|(name, keyword, hp)| Some((name, keyword, hp.filter(|hp| hp.invalid)?)))
     .map(|(name, keyword, hp)| {
-        create_diagnostic(
-            hp.line,
-            hp.value_start,
-            hp.value_end,
-            DiagnosticSeverity::ERROR,
-            Some(rule),
+        rule_diagnostic(
+            line_range(hp.line, hp.value_start, hp.value_end),
+            rule,
             format!(
                 "Invalid value for the '{name}' directive: must be {}",
                 expected_hydra_keyword_value(keyword)
@@ -93,6 +87,7 @@ pub(super) fn validate_instantiate_directives(
     })
     .collect()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

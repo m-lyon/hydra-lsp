@@ -200,6 +200,7 @@ impl HydraLspBackend {
         Ok(())
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::fs;

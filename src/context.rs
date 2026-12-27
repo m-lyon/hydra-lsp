@@ -320,6 +320,7 @@ fn directive_contexts(
     }
     Ok(Some(contexts))
 }
+
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::Position;

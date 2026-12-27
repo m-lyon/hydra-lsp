@@ -280,6 +280,7 @@ impl ResolvedSearchPath {
         })
     }
 }
+
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;

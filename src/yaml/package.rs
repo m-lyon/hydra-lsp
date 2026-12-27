@@ -1,8 +1,8 @@
 //! The `# @package` header and the package paths Hydra accepts.
 
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
-use super::position::utf16_len;
+use super::position::{line_range, utf16_len};
 
 /// The `# @package` header of a config: the package its content is placed at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,10 +84,7 @@ pub(super) fn package_header(content: &str) -> Option<PackageHeader> {
         let line_number = index as u32;
         found = Some(PackageHeader {
             package: package.to_string(),
-            range: Range::new(
-                Position::new(line_number, start),
-                Position::new(line_number, start + utf16_len(package)),
-            ),
+            range: line_range(line_number, start, start + utf16_len(package)),
         });
     }
     found
@@ -95,6 +92,8 @@ pub(super) fn package_header(content: &str) -> Option<PackageHeader> {
 
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::Position;
+
     use super::*;
 
     fn header(content: &str) -> Option<(String, Range)> {

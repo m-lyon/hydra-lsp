@@ -3,7 +3,7 @@
 use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Position, Range};
 
-use super::position::utf16_len;
+use super::position::{line_range, utf16_len};
 use super::scalar::{ConfigScalar, Scalar};
 use super::tree::{ConfigNode, NodeKind};
 
@@ -261,10 +261,7 @@ fn part_range(node: &ConfigNode, scalar: &Scalar, start: usize, end: usize) -> R
         return range;
     }
     let column = |byte: usize| range.start.character + quote + utf16_len(&scalar.text[..byte]);
-    Range::new(
-        Position::new(range.start.line, column(start)),
-        Position::new(range.start.line, column(end)),
-    )
+    line_range(range.start.line, column(start), column(end))
 }
 
 #[cfg(test)]

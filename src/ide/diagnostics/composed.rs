@@ -7,7 +7,7 @@ use tower_lsp::lsp_types::Diagnostic;
 
 use super::arguments::argument_diagnostics;
 use super::interpolations::interpolation_diagnostics;
-use super::launch_diagnostic::{LaunchDiagnostic, Place, rule_of};
+use super::launch_diagnostic::{LaunchDiagnostic, Place};
 use super::missing_values::missing_value_diagnostics;
 use super::target::validate_target;
 use crate::compose::compose;
@@ -106,7 +106,7 @@ fn launch_argument_diagnostics<'db>(
 fn is_final(objects: &ComposedObjects<'_>, object: &HydraObject, diagnostic: &Diagnostic) -> bool {
     objects.is_in_last_config(object.target.line)
         && objects.is_in_last_config(diagnostic.range.start.line)
-        && !rule_of(diagnostic).is_some_and(|rule| CHANGED_BY_SCHEMA.contains(&rule))
+        && !DiagnosticRule::of(diagnostic).is_some_and(|rule| CHANGED_BY_SCHEMA.contains(&rule))
 }
 
 /// `diagnostic`, which has a made-up range, in the file that supplied what it reports.

@@ -36,6 +36,7 @@ pub(crate) fn search_python_files(db: &dyn ty_python_semantic::Db, python: Pytho
     }
     !unsearched.is_empty()
 }
+
 #[cfg(test)]
 mod tests {
     use salsa::Setter;

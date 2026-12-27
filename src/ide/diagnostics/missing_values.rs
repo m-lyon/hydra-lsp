@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::diagnostic_in;
+use super::diagnostic::rule_diagnostic;
 use crate::rules::DiagnosticRule;
 use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, MISSING, TARGET_KEY};
 
@@ -17,10 +17,9 @@ pub(super) fn missing_value_diagnostics(
     }
     let mut diagnostics = Vec::new();
     if hydra_obj.has_missing_target() {
-        diagnostics.push(diagnostic_in(
+        diagnostics.push(rule_diagnostic(
             hydra_obj.target_range(),
-            rule.default_severity(),
-            Some(rule),
+            rule,
             format!(
                 "'{TARGET_KEY}' is MISSING ('{MISSING}'); an override must supply it. \
                  hydrust does not check the arguments of this node"
@@ -52,10 +51,9 @@ pub(super) fn missing_value_diagnostics(
                 }
                 None => (String::new(), "it".to_string()),
             };
-            diagnostics.push(diagnostic_in(
+            diagnostics.push(rule_diagnostic(
                 missing.range,
-                rule.default_severity(),
-                Some(rule),
+                rule,
                 format!(
                     "'{argument}{}' is MISSING ('{MISSING}'){through}; an override must supply \
                      {supplied} before 'instantiate'",
@@ -66,6 +64,7 @@ pub(super) fn missing_value_diagnostics(
     }
     diagnostics
 }
+
 #[cfg(test)]
 mod tests {
     use tower_lsp::lsp_types::DiagnosticSeverity;

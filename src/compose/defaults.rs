@@ -117,6 +117,7 @@ pub(super) fn is_dynamic(text: &str) -> bool {
 pub(super) fn in_hydra_group(group_path: &str) -> bool {
     group_path.split('/').next() == Some(HYDRA_GROUP)
 }
+
 #[cfg(test)]
 mod tests {
     use crate::compose::test_support::{app_fixture, pairs, resolutions};

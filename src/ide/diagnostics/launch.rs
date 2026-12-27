@@ -9,8 +9,8 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Diagnostic, Range};
 
 use super::composed::composed_diagnostics;
-use super::diagnostic::diagnostic_in;
-use super::launch_diagnostic::{LaunchDiagnostic, Place, rule_of};
+use super::diagnostic::rule_diagnostic;
+use super::launch_diagnostic::{LaunchDiagnostic, Place};
 use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::{Cause, ComposeErrorKind, Composition, Inclusion, NotComposed, compose};
 use crate::config::{Context, EditorOpen, parent_group, same_path};
@@ -19,7 +19,7 @@ use crate::ide::launches::launch_label;
 use crate::launch_code::PythonCall;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
-use crate::yaml::{DefaultsList, InstantiateDefaults, inline_suppressions};
+use crate::yaml::{DefaultsList, InstantiateDefaults};
 
 /// One composed launch and its diagnostics.
 pub struct LaunchCheck {
@@ -91,7 +91,7 @@ pub fn check_launch(
         };
         diagnostics.push(LaunchDiagnostic {
             place,
-            diagnostic: diagnostic_in(range, rule.default_severity(), Some(rule), message),
+            diagnostic: rule_diagnostic(range, rule, message),
             argument: false,
         });
     };
@@ -195,7 +195,7 @@ pub fn check_launch(
     diagnostics.retain(|found| !ignored_where_caused(db, &composition, found));
     if let Some(call) = &python_call {
         diagnostics.retain(|found| {
-            !rule_of(&found.diagnostic).is_some_and(|rule| call.ignored.contains(&rule))
+            !DiagnosticRule::of(&found.diagnostic).is_some_and(|rule| call.ignored.contains(&rule))
         });
         for found in &mut diagnostics {
             if found.place == Place::Launch {
@@ -230,7 +230,7 @@ fn ignored_where_caused(
     let Place::File { path, range } = &found.place else {
         return false;
     };
-    let Some(rule) = rule_of(&found.diagnostic) else {
+    let Some(rule) = DiagnosticRule::of(&found.diagnostic) else {
         return false;
     };
     let Some(document) = composition.document_at(path) else {
@@ -240,10 +240,7 @@ fn ignored_where_caused(
     let in_header = parsed
         .result()
         .is_ok_and(|parsed| parsed.file_suppressions.contains(&rule));
-    in_header
-        || document
-            .line(db, range.start.line)
-            .is_some_and(|line| inline_suppressions(&line).contains(&rule))
+    in_header || document.ignores(db, range.start.line, rule)
 }
 
 /// Name the launch in each argument diagnostic that another checked launch of the same

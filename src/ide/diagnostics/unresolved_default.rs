@@ -105,6 +105,7 @@ pub(super) fn is_selected(
             .iter()
             .any(|unknown| unknown.is_default_not_found(path, unresolved.range))
 }
+
 #[cfg(test)]
 mod tests {
     use ruff_db::files::File;

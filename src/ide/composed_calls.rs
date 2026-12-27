@@ -333,6 +333,7 @@ fn joined(labels: &[String]) -> String {
     }
     text
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

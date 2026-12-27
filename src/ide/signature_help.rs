@@ -214,6 +214,7 @@ fn signature_information(
         active_parameter: Some(active_parameter),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,7 +15,8 @@ use crate::ide::launches::shown_path;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{
-    ConfigScalar, ParsedContent, Scalar, is_key_character, utf16_col_to_byte_offset, utf16_len,
+    ConfigScalar, ParsedContent, Scalar, is_key_character, line_range, utf16_col_to_byte_offset,
+    utf16_len,
 };
 
 /// A hover shows this many lines of a value.
@@ -285,10 +286,7 @@ pub(crate) fn unfinished_interpolation(
     Some(UnfinishedInterpolation {
         dots: written.len() - path.len(),
         keys,
-        range: Range::new(
-            Position::new(position.line, position.character - utf16_len(last)),
-            Position::new(position.line, end),
-        ),
+        range: line_range(position.line, position.character - utf16_len(last), end),
     })
 }
 
@@ -337,6 +335,7 @@ pub(crate) fn key_completions(
     }
     Some(CompletionResponse::Array(items))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

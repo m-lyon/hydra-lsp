@@ -41,7 +41,7 @@ pub use model::{
 };
 pub use package::{PackageHeader, PackageSegment};
 pub use parse::parse;
-pub(crate) use position::{target_segments, utf16_col_to_byte_offset, utf16_len};
+pub(crate) use position::{line_range, target_segments, utf16_col_to_byte_offset, utf16_len};
 pub use scalar::{ConfigScalar, MISSING, Scalar};
 pub use tree::{ConfigEntry, ConfigNode, NodeKind};
 
@@ -50,8 +50,8 @@ pub use tree::{ConfigEntry, ConfigNode, NodeKind};
 mod test_support {
     use tower_lsp::lsp_types::Position;
 
-    use super::lookup::ResolvedParameterContext;
-    use super::model::ParsedContent;
+    use crate::yaml::lookup::ResolvedParameterContext;
+    use crate::yaml::model::ParsedContent;
 
     pub(crate) fn positional(
         index: u32,

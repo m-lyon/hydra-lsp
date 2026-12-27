@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
+use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::diagnostic_in;
+use super::diagnostic::rule_diagnostic;
 use crate::python::call_check::{ConfigContainer, TargetCallCheck};
 use crate::rules::DiagnosticRule;
-use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, ConvertMode, HydraObject};
+use crate::yaml::{ARGS_KEY, ArgKind, CONVERT_KEY, ConvertMode, HydraObject, line_range};
 
 /// Report the argument types `check` found wrong in `hydra_obj`'s call.
 ///
@@ -79,23 +79,14 @@ pub(super) fn argument_type_diagnostics(
         // it builds, rather than over every line of it.
         let range = child.map_or(param.value_range, |child| {
             let target = &child.target;
-            Range::new(
-                Position::new(target.line, target.key_start),
-                Position::new(target.line, child.target_value_end()),
-            )
+            line_range(target.line, target.key_start, child.target_value_end())
         });
-        diagnostics.push(diagnostic_in(
-            range,
-            DiagnosticSeverity::ERROR,
-            Some(rule),
-            message,
-        ));
+        diagnostics.push(rule_diagnostic(range, rule, message));
     }
     if check.no_matching_overload && keys_match_an_overload {
-        diagnostics.push(diagnostic_in(
+        diagnostics.push(rule_diagnostic(
             hydra_obj.target_range(),
-            DiagnosticSeverity::ERROR,
-            Some(rule),
+            rule,
             format!(
                 "No overload of '{}' accepts these argument types",
                 check.callable
@@ -104,8 +95,11 @@ pub(super) fn argument_type_diagnostics(
     }
     diagnostics
 }
+
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::DiagnosticSeverity;
+
     use super::*;
     use crate::yaml::parse;
 

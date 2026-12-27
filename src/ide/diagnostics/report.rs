@@ -1,7 +1,7 @@
 //! The diagnostics for a document, as the server sends them: with a YAML syntax
 //! error for a document that does not parse, and as a pull report.
 
-use super::diagnostic::create_diagnostic;
+use super::diagnostic::rule_diagnostic;
 use super::document_launches::EditorLaunches;
 use super::{DocumentContexts, validate_document_in_contexts};
 use crate::config::OpenSet;
@@ -9,8 +9,8 @@ use crate::database::HydraDatabase;
 use crate::ide::launches::OpenLaunches;
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
-use crate::yaml::InstantiateDefaults;
 use crate::yaml::document::{Document, is_hydra_file};
+use crate::yaml::{InstantiateDefaults, line_range};
 use tower_lsp::lsp_types::*;
 
 /// The diagnostics for a `Document`
@@ -55,12 +55,9 @@ pub(crate) fn document_diagnostics(
 
 /// Build the single diagnostic shown for a YAML document that failed to parse.
 fn yaml_syntax_error_diagnostic(msg: &str) -> Diagnostic {
-    create_diagnostic(
-        0,
-        0,
-        0,
-        DiagnosticSeverity::ERROR,
-        Some(DiagnosticRule::YamlSyntaxError),
+    rule_diagnostic(
+        line_range(0, 0, 0),
+        DiagnosticRule::YamlSyntaxError,
         format!("YAML syntax error: {}", msg),
     )
 }
@@ -119,6 +116,7 @@ pub(crate) fn build_diagnostic_report(
     };
     DocumentDiagnosticReportResult::Report(report)
 }
+
 #[cfg(test)]
 mod tests {
     use salsa::Setter;

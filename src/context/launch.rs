@@ -274,6 +274,7 @@ pub(super) fn root_directory(
         .cloned()
         .flatten()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

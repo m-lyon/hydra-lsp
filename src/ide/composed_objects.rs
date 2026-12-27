@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use ruff_db::system::SystemPath;
 use saphyr::ScalarStyle;
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use crate::compose::Composition;
 use crate::config::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source};
@@ -13,8 +13,8 @@ use crate::rules::DiagnosticRule;
 use crate::yaml::{
     ARGS_KEY, ArgKind, CONVERT_KEY, ConfigScalar, ConfigValue, ConvertMode, HYDRA_KEYWORDS,
     HydraObject, HydraParameter, InstantiateOptions, MissingValue, PARTIAL_KEY, Parameter,
-    PositionedValue, RECURSIVE_KEY, Scalar, Setting, TARGET_KEY, YamlValue, inline_suppressions,
-    is_interpolation, utf16_len,
+    PositionedValue, RECURSIVE_KEY, Scalar, Setting, TARGET_KEY, YamlValue, is_interpolation,
+    line_range, utf16_len,
 };
 
 /// The call that `node`, a node of `composition`, describes. Its positions are made up.
@@ -94,10 +94,7 @@ impl<'a> ComposedObjects<'a> {
         else {
             return HashSet::new();
         };
-        document
-            .line(self.db, range.start.line)
-            .map(|line| inline_suppressions(&line))
-            .unwrap_or_default()
+        document.ignored_rules(self.db, range.start.line)
     }
 
     /// The options of the `# hydrust: convert[...]` and `recursive[...]` directives of the
@@ -447,8 +444,5 @@ fn bool_value(scalar: &Scalar) -> Option<bool> {
 
 /// The columns of `range` on the line `line`.
 fn made_up(line: u32, range: Range) -> Range {
-    Range::new(
-        Position::new(line, range.start.character),
-        Position::new(line, range.end.character),
-    )
+    line_range(line, range.start.character, range.end.character)
 }

@@ -508,6 +508,7 @@ impl From<TargetSymbolKind> for SemanticTokenType {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use salsa::Setter;

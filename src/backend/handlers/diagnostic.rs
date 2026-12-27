@@ -360,6 +360,7 @@ fn server_cancelled_error() -> tower_lsp::jsonrpc::Error {
         .ok(),
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

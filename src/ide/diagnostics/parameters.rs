@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
+use tower_lsp::lsp_types::Diagnostic;
 
-use super::diagnostic::{create_diagnostic, diagnostic_in};
+use super::diagnostic::rule_diagnostic;
 use crate::python::model::{FunctionSignature, ParameterInfo, ParameterKind};
 use crate::rules::DiagnosticRule;
-use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, Parameter, utf16_len};
+use crate::yaml::{ARGS_KEY, ArgKind, HydraObject, Parameter, line_range, utf16_len};
 
 struct KeywordArg<'a> {
     param: &'a Parameter,
@@ -78,18 +78,10 @@ impl<'a> ArgumentBinding<'a> {
     }
 
     /// A diagnostic on `arg`'s key.
-    fn at_key(
-        &self,
-        arg: &KeywordArg,
-        severity: DiagnosticSeverity,
-        rule: Option<DiagnosticRule>,
-        message: String,
-    ) -> Diagnostic {
-        create_diagnostic(
-            arg.param.line,
-            arg.key_start,
-            arg.key_start + utf16_len(arg.key),
-            severity,
+    fn at_key(&self, arg: &KeywordArg, rule: DiagnosticRule, message: String) -> Diagnostic {
+        let key_end = arg.key_start + utf16_len(arg.key);
+        rule_diagnostic(
+            line_range(arg.param.line, arg.key_start, key_end),
             rule,
             message,
         )
@@ -173,8 +165,7 @@ fn check_positional_only_keywords(binding: &ArgumentBinding, diagnostics: &mut V
         if positional_only && !binding.suppressed_at(rule, arg) {
             diagnostics.push(binding.at_key(
                 arg,
-                DiagnosticSeverity::ERROR,
-                Some(rule),
+                rule,
                 format!(
                     "Parameter '{}' of '{}' is positional-only; pass it via {}",
                     arg.key, binding.display_name, ARGS_KEY
@@ -196,8 +187,7 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
             if !binding.suppressed_at(rule, arg) {
                 diagnostics.push(binding.at_key(
                     arg,
-                    DiagnosticSeverity::ERROR,
-                    Some(rule),
+                    rule,
                     format!(
                         "Unknown parameter '{}' for '{}'",
                         arg.key, binding.display_name
@@ -207,8 +197,7 @@ fn check_unknown_keywords(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
         } else if hinted.insert(arg.key) && !binding.suppressed_at(kwargs_rule, arg) {
             diagnostics.push(binding.at_key(
                 arg,
-                DiagnosticSeverity::HINT,
-                Some(kwargs_rule),
+                kwargs_rule,
                 format!("Parameter '{}' will be passed via **kwargs", arg.key),
             ));
         }
@@ -241,10 +230,9 @@ fn check_missing_arguments(binding: &ArgumentBinding, diagnostics: &mut Vec<Diag
                     param.name, binding.display_name
                 )
             };
-            diagnostics.push(diagnostic_in(
+            diagnostics.push(rule_diagnostic(
                 binding.hydra_obj.target_range(),
-                DiagnosticSeverity::ERROR,
-                Some(rule),
+                rule,
                 message,
             ));
         }
@@ -264,8 +252,7 @@ fn check_already_assigned(binding: &ArgumentBinding, diagnostics: &mut Vec<Diagn
         if assigned_twice && !binding.suppressed_at(rule, arg) {
             diagnostics.push(binding.at_key(
                 arg,
-                DiagnosticSeverity::ERROR,
-                Some(rule),
+                rule,
                 format!(
                     "'{}' got multiple values for argument '{}' (already provided positionally via _args_)",
                     binding.display_name, arg.key
@@ -283,12 +270,9 @@ fn check_too_many_positional(binding: &ArgumentBinding, diagnostics: &mut Vec<Di
         && !binding.rule_suppressed(rule)
         && let Some(ref hp) = binding.hydra_obj.args
     {
-        diagnostics.push(create_diagnostic(
-            hp.line,
-            hp.key_start,
-            hp.key_start + ARGS_KEY.len() as u32,
-            DiagnosticSeverity::ERROR,
-            Some(rule),
+        diagnostics.push(rule_diagnostic(
+            line_range(hp.line, hp.key_start, hp.key_start + ARGS_KEY.len() as u32),
+            rule,
             format!(
                 "'{}' takes {} positional argument(s) but {} were given via _args_",
                 binding.display_name, capacity, binding.num_positional_args
@@ -296,8 +280,11 @@ fn check_too_many_positional(binding: &ArgumentBinding, diagnostics: &mut Vec<Di
         ));
     }
 }
+
 #[cfg(test)]
 mod tests {
+    use tower_lsp::lsp_types::DiagnosticSeverity;
+
     use super::*;
     use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param};
     use crate::python::test_support::{sig_for, sig_param};
