@@ -403,6 +403,26 @@ async fn a_new_python_file_changes() {
 }
 
 #[tokio::test]
+async fn a_change_on_disk_that_the_client_does_not_report_stops_the_rename() {
+    let files = [
+        ("my_app.py", "class Net: ...\n"),
+        ("a.yaml", "_target_: my_app.Net\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    assert_eq!(found.unwrap().len(), 2);
+
+    ctx.write("my_app.py", "import os\nclass Net: ...\n");
+    let text = "`my_app.py` changed on disk";
+    check_error(&mut ctx, "a.yaml", "N|et", "Model", text).await;
+
+    ctx.notify_watched("my_app.py", FileChangeType::CHANGED)
+        .await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    assert_eq!(found.unwrap()[1], "my_app.py:2: class Model: ...");
+}
+
+#[tokio::test]
 async fn a_message_lists_what_the_user_has_to_check() {
     let mut ctx = with_files(&[
         (

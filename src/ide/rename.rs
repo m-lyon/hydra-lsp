@@ -11,6 +11,7 @@ mod written;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
+use ruff_db::Db;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_stdlib::identifiers::is_identifier;
 use tower_lsp::lsp_types::{
@@ -183,7 +184,7 @@ pub(crate) fn rename_at(
             return error(format!("Save `{path}` first"));
         }
     }
-    let edit = workspace_edit(db, open.configs, &found, new_name, client)?;
+    let edit = workspace_edit(db, python, open.configs, &found, new_name, client)?;
     let mut note = Vec::new();
     let list = |places: &BTreeSet<String>| {
         let mut shown: Vec<&str> = places.iter().map(String::as_str).collect();
@@ -556,6 +557,7 @@ type FileEdits = (Url, Option<i32>, Vec<(TextEdit, bool)>);
 
 fn workspace_edit(
     db: &HydraDatabase,
+    python: PythonConfig,
     open: &OpenSet,
     found: &Occurrences,
     new_name: &str,
@@ -590,6 +592,12 @@ fn workspace_edit(
             },
         };
         let text = document.text(db);
+        if doc.is_none() && !is_on_disk(db, path, &text) {
+            return error(format!(
+                "`{}` changed on disk. Try again, or restart hydrust",
+                shown_path(db, python, path)
+            ));
+        }
         if ranges
             .iter()
             .any(|(range, _)| text_in(&text, *range) != Some(found.name.as_str()))
@@ -655,6 +663,13 @@ fn workspace_edit(
         change_annotations: has_uncertain
             .then(|| [(UNCERTAIN.to_string(), annotation)].into_iter().collect()),
     })
+}
+
+/// A client that does not watch files does not report a change, so `text` can be old.
+fn is_on_disk(db: &HydraDatabase, path: &SystemPath, text: &str) -> bool {
+    let without_mark = |text: &str| text.trim_start_matches('\u{feff}').to_string();
+    let saved = db.system().read_to_string(path);
+    saved.is_ok_and(|saved| without_mark(&saved) == without_mark(text))
 }
 
 fn url(path: &SystemPath) -> Result<Url, RenameError> {
