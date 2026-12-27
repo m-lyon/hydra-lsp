@@ -257,6 +257,7 @@ mod tests {
         let mut unknown_root = context(&fixture, "config", &[]);
         unknown_root
             .search_path
+            .roots
             .push(SearchPathRoot::parse("pkg://not_installed.conf"));
         assert_eq!(reach_of(&fixture, &unknown_root, target), Reach::Uncertain);
     }

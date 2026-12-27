@@ -230,7 +230,8 @@ impl ComposedNode {
     }
 
     /// The value at the end of `path`, a chain of mapping keys.
-    pub fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
+    #[cfg(test)]
+    pub(crate) fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
         path.iter().try_fold(self, |node, key| node.get(key))
     }
 

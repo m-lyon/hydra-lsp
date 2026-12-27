@@ -53,8 +53,7 @@ pub struct HydraLspBackend {
     /// (`Copy`) `Document` or clone the `Arc`, and let the guard drop first.
     ///
     /// This map retains one entry per unique URI ever opened — salsa
-    /// exposes no API to remove an `#[salsa::input]` from storage
-    /// (verified against salsa v0.26.2). On `did_close` we soft-close
+    /// exposes no API to remove an `#[salsa::input]` from storage. On `did_close` we soft-close
     /// the input via `Document::close`, which clears the source
     /// `String` (the dominant per-document cost); the input slot itself
     /// remains so a subsequent `did_open` for the same URI reuses it.

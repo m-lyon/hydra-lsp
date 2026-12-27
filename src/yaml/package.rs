@@ -1,4 +1,4 @@
-//! The `# @package` header and the package paths Hydra accepts.
+//! The `# @package` header.
 
 use tower_lsp::lsp_types::Range;
 
@@ -11,48 +11,6 @@ pub struct PackageHeader {
     pub package: String,
     /// The range of the package text.
     pub range: Range,
-}
-
-impl PackageHeader {
-    pub fn is_global(&self) -> bool {
-        self.package == GLOBAL
-    }
-
-    pub fn segments(&self) -> Vec<PackageSegment<'_>> {
-        package_segments(&self.package)
-    }
-}
-
-const GLOBAL: &str = "_global_";
-
-/// One dotted segment of a package path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PackageSegment<'a> {
-    /// `_global_`: the root of the config.
-    Global,
-    /// `_group_`: the group of the config, with `/` read as `.`.
-    Group,
-    /// `_name_`: the name of the config.
-    Name,
-    /// `_here_`: the package of the config that holds the defaults list.
-    Here,
-    Key(&'a str),
-}
-
-/// The segments of a package path, from a `# @package` header or after the `@` of a
-/// defaults-list entry.
-pub fn package_segments(package: &str) -> Vec<PackageSegment<'_>> {
-    package
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| match segment {
-            GLOBAL => PackageSegment::Global,
-            "_group_" => PackageSegment::Group,
-            "_name_" => PackageSegment::Name,
-            "_here_" => PackageSegment::Here,
-            key => PackageSegment::Key(key),
-        })
-        .collect()
 }
 
 /// The `# @package` header of `content`.
@@ -117,22 +75,6 @@ mod tests {
     }
 
     #[test]
-    fn keywords_and_dotted_paths_split_into_segments() {
-        use PackageSegment::*;
-
-        let global = package_header("# @package _global_\n").unwrap();
-        assert!(global.is_global());
-        assert_eq!(global.segments(), [Global]);
-
-        let mixed = package_header("# @package _group_._name_.extra\n").unwrap();
-        assert!(!mixed.is_global());
-        assert_eq!(mixed.segments(), [Group, Name, Key("extra")]);
-
-        assert_eq!(package_segments("_here_.a.b"), [Here, Key("a"), Key("b")]);
-        assert_eq!(package_segments(""), []);
-    }
-
-    #[test]
     fn the_header_ends_at_the_first_other_line() {
         assert_eq!(header("key: 1\n# @package _global_\n"), None);
         assert_eq!(header("# a comment\n# @package _global_\n"), None);
@@ -145,7 +87,11 @@ mod tests {
     #[test]
     fn a_file_of_comments_only_keeps_its_header() {
         let parsed = crate::yaml::parse("# @package _global_\n").unwrap();
-        assert!(parsed.package.is_some_and(|header| header.is_global()));
+        assert!(
+            parsed
+                .package
+                .is_some_and(|header| header.package == "_global_")
+        );
         assert!(parsed.tree.is_none());
     }
 

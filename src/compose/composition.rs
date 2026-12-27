@@ -15,9 +15,8 @@ use super::search_path::ResolvedSearchPath;
 use super::unknown::{Unknown, UnknownKind};
 use super::view::ConfigView;
 use crate::config::{
-    ComposedEntry, ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen,
-    HYDRA_KEY, OpenDocuments, Override, Source, is_group_key, path_key, same_path, select_mut,
-    sweep_function,
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, HYDRA_KEY,
+    OpenDocuments, Override, Source, is_group_key, path_key, same_path, select_mut, sweep_function,
 };
 use crate::launch_code::ConfigStore;
 use crate::python::environment::PythonConfig;
@@ -52,17 +51,6 @@ pub struct Composition {
     /// Whether the search of the installed packages still runs. It can find a schema for a config
     /// file, which adds keys and converts values.
     pub can_change: bool,
-}
-
-/// A mapping of the composed config that has a `_target_` key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ComposedTarget<'a> {
-    /// The keys from the root of the config to the mapping.
-    pub path: Vec<&'a str>,
-    /// The mapping: its entries are the merged arguments, each with its source.
-    pub node: &'a ComposedNode,
-    /// The `_target_` entry.
-    pub target: &'a ComposedEntry,
 }
 
 impl Composition {
@@ -114,8 +102,9 @@ impl Composition {
         self.not_composed.is_none()
     }
 
-    pub fn is_complete(&self) -> bool {
-        self.unknown.is_empty()
+    #[cfg(test)]
+    pub(crate) fn is_complete(&self) -> bool {
+        self.is_composed() && self.unknown.is_empty()
     }
 
     /// Whether every unknown part is the value at one path.
@@ -157,11 +146,6 @@ impl Composition {
 
     pub fn config(&self, id: ConfigId) -> &ComposedConfig {
         &self.configs[id.index()]
-    }
-
-    /// The primary config. `None` when the launch is not composed.
-    pub fn primary(&self) -> Option<&ComposedConfig> {
-        self.configs.first()
     }
 
     /// The file and range that `source` names. `None` for an override.
@@ -243,48 +227,28 @@ impl Composition {
     }
 
     /// The value at the end of `path`, a chain of mapping keys from the root.
-    pub fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
+    #[cfg(test)]
+    pub(crate) fn get_path(&self, path: &[&str]) -> Option<&ComposedNode> {
         self.root.get_path(path)
-    }
-
-    /// Every mapping of the composed config that has a `_target_` key, outermost first.
-    pub fn targets(&self) -> Vec<ComposedTarget<'_>> {
-        targets_of(&self.root)
     }
 }
 
-fn targets_of(root: &ComposedNode) -> Vec<ComposedTarget<'_>> {
-    fn walk<'a>(
-        node: &'a ComposedNode,
-        path: &mut Vec<&'a str>,
-        found: &mut Vec<ComposedTarget<'a>>,
-    ) {
-        match &node.kind {
-            ComposedKind::Mapping(mapping) => {
-                if let Some(target) = mapping.entry(TARGET_KEY) {
-                    found.push(ComposedTarget {
-                        path: path.clone(),
-                        node,
-                        target,
-                    });
-                }
-                for entry in &mapping.entries {
-                    path.push(&entry.key);
-                    walk(&entry.value, path, found);
-                    path.pop();
-                }
+/// The source of each `_target_` key in `node`, outermost first.
+fn target_keys(node: &ComposedNode, found: &mut Vec<Source>) {
+    match &node.kind {
+        ComposedKind::Mapping(mapping) => {
+            found.extend(mapping.entry(TARGET_KEY).map(|target| target.key_source));
+            for entry in &mapping.entries {
+                target_keys(&entry.value, found);
             }
-            ComposedKind::Sequence(items) => {
-                for item in items {
-                    walk(item, path, found);
-                }
-            }
-            ComposedKind::Scalar(_) | ComposedKind::Other => {}
         }
+        ComposedKind::Sequence(items) => {
+            for item in items {
+                target_keys(item, found);
+            }
+        }
+        ComposedKind::Scalar(_) | ComposedKind::Other => {}
     }
-    let mut found = Vec::new();
-    walk(root, &mut Vec::new(), &mut found);
-    found
 }
 
 /// The root of a config before anything is merged into it. Its source is the start of
@@ -368,11 +332,7 @@ fn compose_on(
         let Some((node, cause)) = placed_config(*id, &order.configs, parsed, &mut merged) else {
             continue;
         };
-        loaded_targets.extend(
-            targets_of(&node)
-                .iter()
-                .map(|target| target.target.key_source),
-        );
+        target_keys(&node, &mut loaded_targets);
         add_python_files(db, &node, &mut python_files);
         merged.merge(node, cause);
     }
@@ -834,6 +794,7 @@ mod tests {
         );
         launch
             .search_path
+            .roots
             .push(SearchPathRoot::parse("pkg://not_installed.conf"));
 
         let composition = compose(&db, python, &launch);
@@ -861,13 +822,10 @@ mod tests {
 
         let composition = composed(&fixture, "config", &["+model.dropout=0.1"]);
 
-        let targets = composition.targets();
-        let paths: Vec<String> = targets.iter().map(|target| target.path.join(".")).collect();
-        assert_eq!(paths, ["model", "model.layers"]);
-        let model = &targets[0];
-        assert_eq!(model.target.value.scalar().unwrap().text, "pkg.ResNet");
+        let model = composition.get_path(&["model"]).unwrap();
+        let target = model.entry("_target_").unwrap();
+        assert_eq!(target.value.scalar().unwrap().text, "pkg.ResNet");
         let arguments: Vec<(&str, String)> = model
-            .node
             .entries()
             .iter()
             .map(|entry| {
@@ -888,12 +846,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            supplier(&fixture, &composition, model.target.key_source),
+            supplier(&fixture, &composition, target.key_source),
             ("conf/model/resnet.yaml".to_string(), Some(range(0, 0, 8)))
         );
 
         // The entry that brings in the file of the target.
-        let resnet = model.target.value.source.config().unwrap();
+        let resnet = target.value.source.config().unwrap();
         assert_eq!(
             composition.inclusion_chain(resnet),
             [
@@ -907,12 +865,7 @@ mod tests {
         );
         assert!(composition.loads(&fixture.path("conf/model/resnet.yaml")));
         assert!(!composition.loads(&fixture.path("conf/model/vit.yaml")));
-        assert_eq!(
-            composition
-                .primary()
-                .map(|config| config.config_path.as_str()),
-            Some("config")
-        );
+        assert_eq!(composition.configs[0].config_path, "config");
     }
 
     #[test]

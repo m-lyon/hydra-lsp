@@ -254,10 +254,10 @@ pub(crate) fn default_files_without_launch(
     let mut found = Vec::new();
     for root in roots {
         let search_path = ResolvedSearchPath::from_directories([root.to_path_buf()]);
-        let Some(location) = search_path.locate(path) else {
+        let Some(group) = search_path.group_of(path) else {
             continue;
         };
-        for resolved in resolve_default(db, &search_path, &open, &location.group, entry) {
+        for resolved in resolve_default(db, &search_path, &open, &group, entry) {
             if contains(resolved.range, position) && resolved.resolution != Resolution::Dynamic {
                 let file = search_path.find_config(db, &open, &resolved.config_path);
                 found.extend(file.map(|file| start_of(file.path)));

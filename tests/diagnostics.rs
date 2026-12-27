@@ -366,6 +366,7 @@ async fn test_nested_diagnostics_all_errors() {
 
     insta::assert_yaml_snapshot!("nested_all_errors", summary);
 }
+
 #[tokio::test]
 async fn test_two_missing_targets() {
     let mut ctx = TestContext::new(TestWorkspace::Diagnostics);

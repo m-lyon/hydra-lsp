@@ -580,7 +580,7 @@ impl<'a> Checker<'a> {
         };
 
         // If trace_resolution is enabled, show detailed info for each target. The
-        // parse is a salsa cache hit here: `validate_document` already did it.
+        // parse is a salsa cache hit here: `validate_document_in_contexts` already did it.
         if self.args.trace_resolution
             && let Ok(parsed_content) = parsed_yaml(&self.db, doc).result()
         {

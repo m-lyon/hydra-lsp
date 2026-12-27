@@ -1,7 +1,7 @@
 //! The check for a defaults-list entry that selects a config no root of the search path has.
 
 use ruff_db::system::SystemPath;
-use tower_lsp::lsp_types::{DiagnosticSeverity, Range};
+use tower_lsp::lsp_types::Range;
 
 use crate::compose::{Composition, Resolution, ResolvedSearchPath, resolve_default};
 use crate::config::OpenDocuments;
@@ -25,10 +25,6 @@ pub struct UnresolvedDefault {
 }
 
 impl UnresolvedDefault {
-    /// The code of the rule this is reported under.
-    pub const CODE: &str = "unresolved-default";
-    pub const DEFAULT_SEVERITY: DiagnosticSeverity = DiagnosticSeverity::ERROR;
-
     pub fn message(&self) -> String {
         let Self {
             config_path,
@@ -171,9 +167,6 @@ mod tests {
             found[3].message(),
             "Could not find the config `missing_base`: it is not in the config search path. If code that hydrust does not read stores it in `ConfigStore`, this is a false error"
         );
-        let rule = crate::rules::DiagnosticRule::UnresolvedDefault;
-        assert_eq!(UnresolvedDefault::CODE, rule.as_code());
-        assert_eq!(UnresolvedDefault::DEFAULT_SEVERITY, rule.default_severity());
     }
 
     /// `- db: sqlite.yml` names a `.yml` file. Hydra loads it only below

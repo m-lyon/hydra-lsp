@@ -21,7 +21,6 @@ pub use diagnostic::sort_and_deduplicate;
 pub use document_launches::DocumentLaunches;
 pub use launch::{LaunchCheck, check_launch, label_disagreements};
 pub use launch_diagnostic::{LaunchDiagnostic, Place};
-pub use unresolved_default::UnresolvedDefault;
 
 use std::collections::HashSet;
 
@@ -43,29 +42,10 @@ use missing_values::missing_value_diagnostics;
 use target::validate_target;
 
 /// Parse the document in `doc` and return its diagnostics, each at the
-/// severity `rule_levels` sets for its rule.
+/// severity `rule_levels` sets for its rule. They include those of the contexts the document
+/// runs in when `document` gives them, and those of the `launches` that load it.
 ///
 /// Returns `Err` with the parse error message when `doc` does not parse.
-pub fn validate_document(
-    db: &dyn ty_python_semantic::Db,
-    doc: Document,
-    rule_levels: &RuleSeverities,
-    defaults: InstantiateDefaults,
-    python_config: PythonConfig,
-) -> Result<Vec<Diagnostic>, String> {
-    validate_document_in_contexts(
-        db,
-        doc,
-        rule_levels,
-        defaults,
-        python_config,
-        None,
-        &DocumentLaunches::default(),
-    )
-}
-
-/// [`validate_document`], with the diagnostics of the contexts the document runs in when
-/// `document` gives them, and those of the `launches` that load it.
 pub fn validate_document_in_contexts(
     db: &dyn ty_python_semantic::Db,
     doc: Document,
@@ -189,7 +169,7 @@ fn target_position(object: &HydraObject) -> (u32, u32) {
 /// The rules `rule_levels` turns off are unioned with the file's own
 /// suppressions so the caller can inject globally-disabled rules (e.g. from
 /// user settings) without mutating the cached `ParsedContent`. Diagnostics keep
-/// their built-in severity: [`validate_document`] applies the configured ones.
+/// their built-in severity: [`validate_document_in_contexts`] applies the configured ones.
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics. The argument rules skip the nodes
@@ -236,6 +216,7 @@ pub(crate) fn validate_parsed_content(
 
     diagnostics
 }
+
 /// Builders shared by the diagnostics tests.
 #[cfg(test)]
 mod test_support {
@@ -244,11 +225,15 @@ mod test_support {
 
     use tower_lsp::lsp_types::Diagnostic;
 
+    use super::{DocumentLaunches, validate_document_in_contexts};
     use crate::database::HydraDatabase;
     use crate::python::environment::PythonConfig;
     use crate::python::test_support::{filesystem_root, system_path, test_db};
+    use crate::rules::RuleSeverities;
+    use crate::yaml::document::Document;
     use crate::yaml::{
-        ArgKind, ConfigValue, HydraObject, HydraParameter, KeywordValue, Parameter, YamlValue,
+        ArgKind, ConfigValue, HydraObject, HydraParameter, InstantiateDefaults, KeywordValue,
+        Parameter, YamlValue,
     };
 
     /// Build a fresh salsa db + PythonConfig for tests. Uses `HydraDatabase`
@@ -258,6 +243,24 @@ mod test_support {
         let workspace = workspace_root.map_or_else(filesystem_root, system_path);
         let config = PythonConfig::frozen(&db, workspace, None);
         (db, config)
+    }
+
+    /// The diagnostics of `doc` with no context and no launch.
+    pub(super) fn validate_document(
+        db: &HydraDatabase,
+        doc: Document,
+        config: PythonConfig,
+    ) -> Vec<Diagnostic> {
+        validate_document_in_contexts(
+            db,
+            doc,
+            &RuleSeverities::default(),
+            InstantiateDefaults::default(),
+            config,
+            None,
+            &DocumentLaunches::default(),
+        )
+        .expect("the YAML parses")
     }
 
     /// Helper to create a HydraObject with default suppression fields.
@@ -330,7 +333,9 @@ mod tests {
     use tower_lsp::lsp_types::DiagnosticSeverity;
 
     use super::*;
-    use crate::ide::diagnostics::test_support::{build_hydra_object, codes, make_param, test_env};
+    use crate::ide::diagnostics::test_support::{
+        build_hydra_object, codes, make_param, test_env, validate_document,
+    };
     use crate::python::test_support::get_simple_test_dir;
     use crate::yaml::{CONVERT_KEY, HydraParameter, KeywordValue, YamlValue};
 
@@ -398,14 +403,7 @@ mod tests {
         let (db, config) = test_env(Some(dir.path()));
         let yaml = "m:\n  _target_: mod.Thing\n  width: wide\n  size: 1\n";
         let doc = Document::new(&db, yaml.to_string(), 0, None);
-        let diagnostics = validate_document(
-            &db,
-            doc,
-            &RuleSeverities::default(),
-            InstantiateDefaults::default(),
-            config,
-        )
-        .expect("the YAML parses");
+        let diagnostics = validate_document(&db, doc, config);
         assert!(
             diagnostics.is_empty(),
             "`__new__` may not be the constructor Hydra calls, got: {:?}",
@@ -544,14 +542,7 @@ mod tests {
                 "m:\n  _target_: my_module.function_with_params\n  arg1:\n{nested}  arg2: 2\n"
             );
             let doc = Document::new(&db, yaml, 0, None);
-            let diagnostics = validate_document(
-                &db,
-                doc,
-                &RuleSeverities::default(),
-                InstantiateDefaults::default(),
-                config,
-            )
-            .expect("the YAML parses");
+            let diagnostics = validate_document(&db, doc, config);
             diagnostics
                 .iter()
                 .map(|d| format!("{}: {}", d.range.start.line, d.message))
@@ -590,14 +581,7 @@ mod tests {
         let (db, config) = test_env(Some(dir.path()));
         let diagnose = |yaml: &str| {
             let doc = Document::new(&db, format!("# hydrust: convert[all]\n{yaml}"), 0, None);
-            let diagnostics = validate_document(
-                &db,
-                doc,
-                &RuleSeverities::default(),
-                InstantiateDefaults::default(),
-                config,
-            )
-            .expect("the YAML parses");
+            let diagnostics = validate_document(&db, doc, config);
             diagnostics
                 .iter()
                 .zip(codes(&diagnostics))

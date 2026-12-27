@@ -13,14 +13,14 @@ mod search_path;
 mod unknown;
 mod view;
 
-pub use composition::{ComposedTarget, Composition, NotComposed, compose};
+pub use composition::{Composition, NotComposed, compose};
+pub use defaults::Resolution;
 pub(crate) use defaults::resolve_default;
-pub use defaults::{Resolution, ResolvedDefault};
-pub use error::{Cause, ComposeError, ComposeErrorKind, OverrideFix};
-pub use loaded_config::{ComposedConfig, Inclusion};
+pub use error::{Cause, ComposeErrorKind};
+pub use loaded_config::Inclusion;
 pub(crate) use search_path::FoundConfig;
-pub use search_path::{ConfigFile, ConfigLocation, ResolvedSearchPath};
-pub use unknown::{Unknown, UnknownKind};
+pub use search_path::{ConfigFile, ResolvedSearchPath};
+pub use unknown::UnknownKind;
 pub(crate) use view::NamedKey;
 
 /// Fixtures for the tests of config composition and of the checks that use it.

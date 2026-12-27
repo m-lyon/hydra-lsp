@@ -1,6 +1,6 @@
 //! The launches that Python files state: `@hydra.main`, and `compose` after `initialize*`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -69,20 +69,13 @@ pub(crate) fn workspace_launches(
     python: PythonConfig,
 ) -> Arc<HashMap<String, Vec<PythonLaunch>>> {
     let mut launches: Vec<PythonLaunch> = Vec::new();
-    let mut seen: HashMap<(Context, BTreeSet<DiagnosticRule>), usize> = HashMap::new();
-    for file in python_files(db, python).iter() {
-        for launch in &file_launches(db, python, *file).launches {
-            if launch.problem.is_none() {
-                let key = (launch.context.clone(), launch.call.ignored.clone());
-                if let Some(index) = seen.get(&key) {
-                    let known = &mut launches[*index].call;
-                    if known.is_main && !launch.call.is_main {
-                        *known = launch.call.clone();
-                    }
-                    continue;
-                }
-                seen.insert(key, launches.len());
-            }
+    let mut seen: HashSet<(&Context, &BTreeSet<DiagnosticRule>)> = HashSet::new();
+    let found: Vec<_> = python_files(db, python)
+        .iter()
+        .map(|file| file_launches(db, python, *file))
+        .collect();
+    for launch in found.iter().flat_map(|found| &found.launches) {
+        if launch.problem.is_some() || seen.insert((&launch.context, &launch.call.ignored)) {
             launches.push(launch.clone());
         }
     }
@@ -438,7 +431,7 @@ mod tests {
             .map(|PythonLaunch { context, .. }| {
                 let roots: Vec<String> = context
                     .search_path
-                    .roots()
+                    .roots
                     .iter()
                     .map(|found| match found {
                         SearchPathRoot::Directory(path) => {
@@ -514,6 +507,16 @@ mod tests {
                 "import hydra\n\nPACKAGE = 'app.conf'\nwith hydra.initialize_config_module(config_module=PACKAGE):\n    cfg = hydra.compose(config_name='config')\n"
             ),
             ["pkg://app.conf | config | "]
+        );
+    }
+
+    #[test]
+    fn a_skipped_call_does_not_hide_an_equal_call_after_it() {
+        assert_eq!(
+            from_source(
+                "from hydra import compose, initialize\n\ndef test(overrides):\n    with initialize('conf'):\n        compose('config', overrides)\n        compose('config')\n        compose('config')\n"
+            ),
+            [CONFIG]
         );
     }
 

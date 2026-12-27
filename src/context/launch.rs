@@ -369,37 +369,37 @@ mod tests {
         let empty = contexts("--main launch:main ");
         assert_eq!(empty.len(), 1);
         assert_eq!(empty[0].primary_config, None);
-        assert!(empty[0].search_path.roots().is_empty());
+        assert!(empty[0].search_path.roots.is_empty());
 
         let named = contexts("--main launch:main -cn config");
         assert_eq!(named[0].primary_config.as_deref(), Some("config"));
-        assert!(named[0].search_path.roots().is_empty());
+        assert!(named[0].search_path.roots.is_empty());
 
         let moved = contexts("--main launch:main -cp .. -cd ../extra -cn config.yaml");
         assert_eq!(moved[0].primary_config.as_deref(), Some("config"));
         assert_eq!(
-            moved[0].search_path.roots(),
+            moved[0].search_path.roots,
             [directory("."), directory("extra")]
         );
 
         let package = contexts("--main launch:main -cp pkg://app.conf -cn config");
         assert_eq!(
-            package[0].search_path.roots(),
+            package[0].search_path.roots,
             [SearchPathRoot::Package("app.conf".to_string())]
         );
 
         let from_main = contexts("--main app:main");
         assert_eq!(from_main[0].primary_config.as_deref(), Some("config"));
-        assert_eq!(from_main[0].search_path.roots(), [directory("conf")]);
+        assert_eq!(from_main[0].search_path.roots, [directory("conf")]);
 
         // From `version_base="1.2"`, a decorator with no `config_path` gives no directory.
         let bare_main = contexts("--main bare:main -cn config");
         assert_eq!(bare_main[0].primary_config.as_deref(), Some("config"));
-        assert!(bare_main[0].search_path.roots().is_empty());
+        assert!(bare_main[0].search_path.roots.is_empty());
 
         // Below 1.2, it gives the directory of the Python file.
         let compat_main = contexts("--main bare:compat -cn config");
-        assert_eq!(compat_main[0].search_path.roots(), [directory(".")]);
+        assert_eq!(compat_main[0].search_path.roots, [directory(".")]);
     }
 
     #[test]
@@ -467,10 +467,10 @@ mod tests {
 
         let module = contexts("--compose app").unwrap();
         assert_eq!(module[0].primary_config.as_deref(), Some("config"));
-        assert_eq!(module[0].search_path.roots(), conf);
+        assert_eq!(module[0].search_path.roots, conf);
         let method = contexts("--compose app:Test.fit -cn train").unwrap();
         assert_eq!(method[0].primary_config.as_deref(), Some("train"));
-        assert_eq!(method[0].search_path.roots(), conf);
+        assert_eq!(method[0].search_path.roots, conf);
 
         for (text, error) in [
             (

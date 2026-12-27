@@ -19,8 +19,8 @@ use crate::yaml::ContextDirectives;
 pub(crate) use inferred::can_find_primary;
 use inferred::python_launches;
 pub use launch::{Launch, LaunchError, is_override_argument, long_flag};
-pub use project::{ContextBlock, ProjectFile, load_project_file};
 pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
+pub use project::{ProjectFile, load_project_file};
 pub use reach::{Reach, reach};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,7 +445,7 @@ mod tests {
             Some("../full/benchmark/sbc")
         );
         assert_eq!(
-            found.contexts[0].context.search_path.roots(),
+            found.contexts[0].context.search_path.roots,
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/benchmark")
             )]
@@ -455,7 +455,7 @@ mod tests {
             Some("benchmark/sbc")
         );
         assert_eq!(
-            found.contexts[1].context.search_path.roots(),
+            found.contexts[1].context.search_path.roots,
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("conf/full")
             )]
@@ -784,7 +784,7 @@ mod tests {
             Some("config")
         );
         assert_eq!(
-            found.contexts[0].context.search_path.roots(),
+            found.contexts[0].context.search_path.roots,
             [crate::config::SearchPathRoot::Directory(
                 fixture.path("app/conf")
             )]

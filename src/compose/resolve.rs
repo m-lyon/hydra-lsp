@@ -104,6 +104,6 @@ impl Context {
         {
             return Some(parent_group(primary).to_string());
         }
-        search_path.locate(path).map(|location| location.group)
+        search_path.group_of(path)
     }
 }

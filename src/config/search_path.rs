@@ -91,14 +91,6 @@ impl ConfigSearchPath {
         Self { roots }
     }
 
-    pub fn roots(&self) -> &[SearchPathRoot] {
-        &self.roots
-    }
-
-    pub fn push(&mut self, root: SearchPathRoot) {
-        self.roots.push(root);
-    }
-
     pub fn extend(&mut self, roots: Vec<SearchPathRoot>) {
         self.roots.extend(roots);
     }
@@ -170,8 +162,8 @@ mod tests {
 
         let mut search_path = ConfigSearchPath::new(vec![SearchPathRoot::parse("conf")]);
         search_path.extend_from_config(&config);
-        assert_eq!(search_path.roots()[0], SearchPathRoot::parse("conf"));
-        assert_eq!(search_path.roots()[1..], expected);
+        assert_eq!(search_path.roots[0], SearchPathRoot::parse("conf"));
+        assert_eq!(search_path.roots[1..], expected);
     }
 
     #[test]

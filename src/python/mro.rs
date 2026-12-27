@@ -128,6 +128,7 @@ impl PartialEq for InheritedClassMembers {
         self.inner == other.inner
     }
 }
+
 impl Eq for InheritedClassMembers {}
 
 /// A class attribute and the class in the MRO that assigns it.
@@ -171,6 +172,7 @@ impl PartialEq for ClassAttributeLookup {
         self.inner == other.inner
     }
 }
+
 impl Eq for ClassAttributeLookup {}
 
 /// Cached docstring + `__init__` resolution for one class, including its MRO.

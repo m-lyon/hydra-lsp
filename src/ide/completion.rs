@@ -52,7 +52,7 @@ fn completion_context(
             return Some(context);
         }
     }
-    completion_context_from_text(text, position).ok()
+    Some(completion_context_from_text(text, position))
 }
 
 /// The items for `context`. Only the values of instantiate flags complete

@@ -154,41 +154,6 @@ impl_semantic_db!(HydraDatabase);
 #[salsa::db]
 impl salsa::Database for HydraDatabase {}
 
-impl HydraDatabase {
-    /// Log memory usage statistics for all salsa ingredients.
-    ///
-    /// Reports struct counts, field sizes, and query memo counts.
-    /// Useful for tuning LRU cache sizes and diagnosing memory issues.
-    pub fn log_memory_usage(&mut self) {
-        let db: &mut dyn salsa::Database = self;
-        let info = db.memory_usage();
-
-        for s in &info.structs {
-            if s.count() > 0 {
-                tracing::info!(
-                    name = s.debug_name(),
-                    count = s.count(),
-                    fields_bytes = s.size_of_fields(),
-                    metadata_bytes = s.size_of_metadata(),
-                    "salsa struct"
-                );
-            }
-        }
-
-        for (name, q) in &info.queries {
-            if q.count() > 0 {
-                tracing::info!(
-                    query = *name,
-                    memos = q.count(),
-                    fields_bytes = q.size_of_fields(),
-                    metadata_bytes = q.size_of_metadata(),
-                    "salsa query"
-                );
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -365,13 +330,6 @@ pub mod tests {
         let db = crate::python::test_support::test_db();
         // Verify the database is functional
         let _files = db.files();
-    }
-
-    #[test]
-    fn test_hydra_database_memory_usage() {
-        let mut db = crate::python::test_support::test_db();
-        // Should not panic — verifies salsa_unstable feature works
-        db.log_memory_usage();
     }
 
     #[test]

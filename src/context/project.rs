@@ -1066,7 +1066,7 @@ overrides = [[], ["predictor=baseline"]]
             .map(|FileContext { context, .. }| {
                 let roots: Vec<String> = context
                     .search_path
-                    .roots()
+                    .roots
                     .iter()
                     .map(|search_root| match search_root {
                         SearchPathRoot::Directory(directory) => relative_from(directory, &root),

@@ -200,6 +200,7 @@ pub(crate) fn unquote(text: &str) -> &str {
     }
     text
 }
+
 /// Whether `key` is in the `hydra` group or the `hydra` package, which hydrust does not
 /// read.
 pub(crate) fn is_hydra_key(key: &str) -> bool {
