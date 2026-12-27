@@ -319,15 +319,7 @@ impl<'a> ComposedObjects<'a> {
 
     fn yaml_value(&self, node: &ComposedNode) -> YamlValue {
         match &node.kind {
-            ComposedKind::Scalar(scalar) => match scalar.config_value() {
-                ConfigScalar::Null => YamlValue::Null,
-                ConfigScalar::Bool(value) => YamlValue::Bool(value),
-                ConfigScalar::Int(Some(value)) => YamlValue::Integer(value),
-                ConfigScalar::Int(None) | ConfigScalar::Float => {
-                    YamlValue::Float(scalar.text.replace('_', "").parse().unwrap_or_default())
-                }
-                ConfigScalar::Str(text) => YamlValue::String(text.to_string()),
-            },
+            ComposedKind::Scalar(scalar) => YamlValue::of(scalar),
             ComposedKind::Sequence(items) => YamlValue::Sequence(
                 items
                     .iter()

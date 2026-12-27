@@ -12,11 +12,11 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 use tracing::{debug, error, info, warn};
 
 use hydrust::{
-    Document, DocumentContexts, DocumentLaunches, FileContext, FileContexts, HydraDatabase,
-    InstantiateDefaults, Launch, LaunchCheck, LaunchDiagnostic, NoOpenDocuments, OpenSet, Place,
-    ProjectFile, PythonConfig, RuleSeverities, WildcardOptions, check_launch,
+    DiagnosticRule, Document, DocumentContexts, DocumentLaunches, FileContext, FileContexts,
+    HydraDatabase, InstantiateDefaults, Launch, LaunchCheck, LaunchDiagnostic, NoOpenDocuments,
+    OpenSet, Place, ProjectFile, PythonConfig, RuleSeverities, WildcardOptions, check_launch,
     document_file_contexts, is_hydra_text, label_disagreements, load_project_file, parsed_yaml,
-    sort_and_deduplicate, validate_document_in_contexts,
+    sort_and_deduplicate, validate_document_in_contexts, yaml_syntax_error,
 };
 
 use crate::args::CheckOptions;
@@ -568,6 +568,10 @@ impl<'a> Checker<'a> {
         );
         let diagnostics = match validated {
             Ok(diagnostics) => diagnostics,
+            // A parse error is a failure, unless its rule has another level.
+            Err(e) if !self.is_parse_error_a_failure() => {
+                self.rule_levels.apply(vec![yaml_syntax_error(&e)])
+            }
             Err(e) => {
                 error!("Failed to parse YAML: {}", e);
                 let failure = format!("Failed to parse YAML: {e}");
@@ -596,6 +600,13 @@ impl<'a> Checker<'a> {
         }
 
         CheckOutcome::Report(FileReport::checked(target.display.clone(), diagnostics))
+    }
+
+    /// Whether a file that does not parse is a failure, and not a diagnostic or nothing. The
+    /// level of `yaml-syntax-error` can change this.
+    fn is_parse_error_a_failure(&self) -> bool {
+        let severity = self.rule_levels.severity(DiagnosticRule::YamlSyntaxError);
+        severity == Some(DiagnosticSeverity::ERROR)
     }
 
     /// The reports of the files outside the given paths, in which the launches also report.

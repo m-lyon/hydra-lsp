@@ -1,11 +1,15 @@
 //! The `${...}` interpolations in a scalar, as the grammar of OmegaConf reads them.
 
+use std::collections::HashMap;
 use std::ops::Range as Span;
 
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::position::utf16_len;
 use super::tree::{ConfigNode, NodeKind};
+
+/// The deepest nesting of interpolations that is read. The ones above it are `Invalid`.
+const MAX_DEPTH: usize = 64;
 
 /// One `${...}`. `S` is where a part of it is: bytes of the scalar, or a range of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +75,8 @@ pub fn interpolations(text: &str) -> Vec<Interpolation> {
     let mut reader = Reader {
         text,
         found: Vec::new(),
+        read: HashMap::new(),
+        depth: 0,
     };
     reader.text(0, None);
     reader.found
@@ -97,6 +103,10 @@ pub(crate) fn is_key_character(character: char) -> bool {
 struct Reader<'a> {
     text: &'a str,
     found: Vec<Interpolation>,
+    /// The interpolation at each start that was read, with the ones nested in it. An invalid
+    /// one is read again, and each level would double the work.
+    read: HashMap<usize, Vec<Interpolation>>,
+    depth: usize,
 }
 
 impl Reader<'_> {
@@ -127,11 +137,19 @@ impl Reader<'_> {
 
     /// Read the interpolation at `start`, and return its end.
     fn interpolation(&mut self, start: usize) -> usize {
+        if let Some(read) = self.read.get(&start) {
+            self.found.extend_from_slice(read);
+            return read[0].span.end;
+        }
         let index = self.found.len();
         self.found.push(Interpolation {
             span: start..self.text.len(),
             kind: InterpolationKind::Invalid,
         });
+        if self.depth == MAX_DEPTH {
+            return self.text.len();
+        }
+        self.depth += 1;
         let (kind, end) = match self.key_or_resolver(start + 2) {
             Some((kind, Some(end))) => (kind, end),
             _ => {
@@ -144,6 +162,8 @@ impl Reader<'_> {
             span: start..end,
             kind,
         };
+        self.depth -= 1;
+        self.read.insert(start, self.found[index..].to_vec());
         end
     }
 
@@ -442,6 +462,16 @@ mod tests {
         }
         assert_eq!(read("${a b${c}}-${d}")[0], "${a b${c}} invalid");
         assert_eq!(read("${a b${c}}-${d}")[1..], ["${c} key c", "${d} key d"]);
+    }
+
+    #[test]
+    fn deep_nesting_is_invalid() {
+        let nested = |levels: usize| format!("{}a{}", "${".repeat(levels), "}".repeat(levels));
+        assert!(is_interpolation(&nested(64)));
+        assert!(!is_interpolation(&nested(65)));
+        for text in [nested(20_000), "${".repeat(20_000), "${r:".repeat(20_000)] {
+            assert_eq!(interpolations(&text)[0].kind, InterpolationKind::Invalid);
+        }
     }
 
     /// The line, start and end of each key, and the path of its scalar.

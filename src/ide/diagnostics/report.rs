@@ -49,12 +49,12 @@ pub(crate) fn document_diagnostics(
     );
     match validated {
         Ok(diagnostics) => diagnostics,
-        Err(e) => rule_levels.apply(vec![yaml_syntax_error_diagnostic(&e)]),
+        Err(e) => rule_levels.apply(vec![yaml_syntax_error(&e)]),
     }
 }
 
-/// Build the single diagnostic shown for a YAML document that failed to parse.
-fn yaml_syntax_error_diagnostic(msg: &str) -> Diagnostic {
+/// The only diagnostic of a YAML document that does not parse.
+pub fn yaml_syntax_error(msg: &str) -> Diagnostic {
     rule_diagnostic(
         line_range(0, 0, 0),
         DiagnosticRule::YamlSyntaxError,

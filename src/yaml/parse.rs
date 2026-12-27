@@ -248,6 +248,9 @@ impl SourceText<'_> {
     /// `enclosing_line` is the 0-based line to attribute nested values to when
     /// saphyr gives them no position of their own — see [`marker_to_line0`].
     fn yaml_value(self, node: &MarkedYamlOwned, enclosing_line: u32) -> YamlValue {
+        if let Some(scalar) = scalar_of(node, self.scalars) {
+            return YamlValue::of(&scalar);
+        }
         let data = &node.data;
         if data.is_null() {
             YamlValue::Null
@@ -2164,10 +2167,10 @@ m:
                 scalar("x", ScalarStyle::SingleQuoted),
             ]
         );
-        // The values the existing rules read are still typed by YAML 1.2.
-        assert_eq!(parameters[0].value, YamlValue::Integer(17));
+        // An untagged scalar has the value that OmegaConf gives it.
+        assert_eq!(parameters[0].value, YamlValue::Integer(15));
         assert_eq!(parameters[5].value, YamlValue::String("12".to_string()));
-        assert_eq!(parameters[8].value, YamlValue::Integer(15));
+        assert_eq!(parameters[8].value, YamlValue::String("0o17".to_string()));
     }
 
     #[test]

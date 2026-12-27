@@ -21,7 +21,7 @@ pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serv
 pub use database::HydraDatabase;
 pub use ide::diagnostics::{
     DocumentContexts, DocumentLaunches, LaunchCheck, LaunchDiagnostic, Place, check_launch,
-    label_disagreements, sort_and_deduplicate, validate_document_in_contexts,
+    label_disagreements, sort_and_deduplicate, validate_document_in_contexts, yaml_syntax_error,
 };
 pub use ide::launches::document_file_contexts;
 pub use ide::semantic_tokens::SemanticTokenType;

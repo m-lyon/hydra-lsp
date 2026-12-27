@@ -3,11 +3,17 @@
 
 use hashlink::LinkedHashMap;
 use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
-use saphyr_parser::{Event, Marker, Parser, Span, SpannedEventReceiver};
+use saphyr_parser::{Event, Marker, Parser, ScanError, Span, SpannedEventReceiver};
 use std::collections::HashMap;
 
 use super::interpolation::is_interpolation;
 use super::scalar::{ConfigScalar, Scalar};
+
+/// The deepest nesting of collections that is read. Deeper ones could overflow the stack.
+pub(crate) const MAX_DEPTH: usize = 128;
+
+/// The number of nodes that the aliases of a file can copy. Nested aliases multiply it.
+const MAX_COPIED_NODES: usize = 200_000;
 
 /// Load the documents in `content`, as `MarkedYamlOwned::load_from_str` does, along with
 /// each untagged scalar as it is written, by the codepoint index it starts at.
@@ -16,10 +22,16 @@ use super::scalar::{ConfigScalar, Scalar};
 /// positions saphyr's events give collections.
 pub(super) fn load_documents(
     content: &str,
-) -> Result<(Vec<MarkedYamlOwned>, HashMap<usize, Scalar>), saphyr::ScanError> {
+) -> Result<(Vec<MarkedYamlOwned>, HashMap<usize, Scalar>), ScanError> {
     let mut loader = SpannedLoader::default();
     loader.loader.early_parse(false);
-    Parser::new_from_iter(content.chars()).load(&mut loader, true)?;
+    let mut limits = Limits::default();
+    // `Parser::load` recurses into each collection, so a deep file would overflow the stack.
+    for event in Parser::new_from_iter(content.chars()) {
+        let (event, span) = event?;
+        limits.check(&event, span.start)?;
+        loader.on_event(event, span);
+    }
     let mut docs: Vec<MarkedYamlOwned> = loader.loader.into_documents();
     // A duplicate key drops the earlier value, and its collections with it, which would pair
     // every later collection with the wrong span.
@@ -35,6 +47,80 @@ pub(super) fn load_documents(
         resolve_nodes(doc, &mut scalars, &mut collections);
     }
     Ok((docs, scalars))
+}
+
+/// The nodes at and below a node, with the copies that aliases make.
+#[derive(Clone, Copy)]
+struct Extent {
+    nodes: usize,
+    depth: usize,
+}
+
+/// The size of the tree that the events so far give.
+#[derive(Default)]
+struct Limits {
+    /// The collections that have started and not ended: their anchor, and their extent so far.
+    open: Vec<(usize, Extent)>,
+    /// The extent of each anchored node of the document.
+    anchors: HashMap<usize, Extent>,
+    copied: usize,
+}
+
+impl Limits {
+    const LEAF: Extent = Extent { nodes: 1, depth: 0 };
+
+    /// Add `event`. An error when the tree becomes too deep, or its aliases copy too much.
+    fn check(&mut self, event: &Event, at: Marker) -> Result<(), ScanError> {
+        match event {
+            Event::DocumentStart(_) => self.anchors.clear(),
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                // An alias in the collection that it names gives an empty node.
+                self.anchors.insert(*anchor, Self::LEAF);
+                self.open.push((*anchor, Extent { nodes: 1, depth: 1 }));
+                self.check_depth(0, at)?;
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                if let Some((anchor, extent)) = self.open.pop() {
+                    self.add(anchor, extent);
+                }
+            }
+            Event::Scalar(_, _, anchor, _) => self.add(*anchor, Self::LEAF),
+            Event::Alias(anchor) => {
+                // The parser also knows the anchors of the documents before this one.
+                let extent = *self.anchors.get(anchor).ok_or_else(|| {
+                    ScanError::new_str(at, "while parsing node, found unknown anchor")
+                })?;
+                self.copied = self.copied.saturating_add(extent.nodes);
+                if self.copied > MAX_COPIED_NODES {
+                    let message = format!("the aliases copy more than {MAX_COPIED_NODES} nodes");
+                    return Err(ScanError::new(at, message));
+                }
+                self.check_depth(extent.depth, at)?;
+                self.add(0, extent);
+            }
+            Event::Nothing | Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => {}
+        }
+        Ok(())
+    }
+
+    /// Add a complete node to the collection that holds it. An `anchor` of 0 is none.
+    fn add(&mut self, anchor: usize, extent: Extent) {
+        if anchor > 0 {
+            self.anchors.insert(anchor, extent);
+        }
+        if let Some((_, parent)) = self.open.last_mut() {
+            parent.nodes = parent.nodes.saturating_add(extent.nodes);
+            parent.depth = parent.depth.max(extent.depth + 1);
+        }
+    }
+
+    fn check_depth(&self, below: usize, at: Marker) -> Result<(), ScanError> {
+        if self.open.len() + below > MAX_DEPTH {
+            let message = format!("collections are nested more than {MAX_DEPTH} levels deep");
+            return Err(ScanError::new(at, message));
+        }
+        Ok(())
+    }
 }
 
 /// Where a collection starts, and where it ends if it is a flow collection. A block
@@ -217,4 +303,58 @@ pub(super) fn bool_of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) 
 
 pub(super) fn is_interpolated(node: &MarkedYamlOwned) -> bool {
     node.data.as_str().is_some_and(is_interpolation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(content: &str) -> Option<String> {
+        load_documents(content)
+            .err()
+            .map(|err| err.info().to_string())
+    }
+
+    /// `levels` lists, each with ten aliases of the one before it.
+    fn nested_aliases(levels: usize) -> String {
+        let lists = (1..levels).map(|level| {
+            let aliases = vec![format!("*a{}", level - 1); 10].join(", ");
+            format!("a{level}: &a{level} [{aliases}]\n")
+        });
+        std::iter::once("a0: &a0 [x]\n".to_string())
+            .chain(lists)
+            .collect()
+    }
+
+    #[test]
+    fn nested_aliases_that_copy_too_many_nodes_are_an_error() {
+        assert_eq!(error(&nested_aliases(5)), None);
+        let expected = "the aliases copy more than 200000 nodes";
+        assert_eq!(error(&nested_aliases(10)).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error() {
+        let expected = Some("collections are nested more than 128 levels deep");
+        let block = |levels: usize| format!("{}x\n", "- ".repeat(levels));
+        assert_eq!(error(&block(128)), None);
+        assert_eq!(error(&block(129)).as_deref(), expected);
+        assert_eq!(error(&block(50_000)).as_deref(), expected);
+
+        let chain: String = (1..200)
+            .map(|level| format!("a{level}: &a{level} [*a{}]\n", level - 1))
+            .collect();
+        assert_eq!(error(&format!("a0: &a0 []\n{chain}")).as_deref(), expected);
+    }
+
+    #[test]
+    fn an_alias_to_an_anchor_of_the_document_before_is_an_error() {
+        let expected = Some("while parsing node, found unknown anchor");
+        assert_eq!(error("a: &a 1\n---\nb: *a\n").as_deref(), expected);
+    }
+
+    #[test]
+    fn an_alias_in_its_own_anchor_is_read() {
+        assert_eq!(error("a: &a [*a]\n"), None);
+    }
 }

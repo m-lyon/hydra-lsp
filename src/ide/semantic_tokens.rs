@@ -530,6 +530,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_plain_yaml_1_1_bool_has_the_token_of_a_bool() {
+        let content = "_target_: my.Module\na: yes\nb: [off, 'on', 1e3]\n";
+        let values: Vec<_> = tokens_of(content)
+            .iter()
+            .filter(|token| token.line > 0 && token.token_type != SemanticTokenType::Parameter)
+            .map(|token| (token.line, token.token_type))
+            .collect();
+        use SemanticTokenType::{Number, Property, String};
+        assert_eq!(
+            values,
+            [(1, Property), (2, Property), (2, String), (2, Number)]
+        );
+    }
+
     /// A MISSING `_target_` is not a module path: it is coloured as an argument's `???` is,
     /// and never resolved.
     #[test]

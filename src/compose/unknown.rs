@@ -6,6 +6,7 @@ use tower_lsp::lsp_types::Range;
 use super::error::Cause;
 use crate::config::{Override, same_path};
 use crate::rules::DiagnosticRule;
+use crate::yaml::MAX_DEPTH;
 
 /// A launch that loads more configs than this is not composed to the end.
 pub(super) const MAX_CONFIGS: usize = 2000;
@@ -43,6 +44,9 @@ pub enum UnknownKind {
     },
     TooManyConfigs,
     NotAMapping {
+        config_path: String,
+    },
+    DeepPackage {
         config_path: String,
     },
     /// The content of a stored config.
@@ -147,6 +151,9 @@ impl Unknown {
             IncludeCycle { config_path } => format!("the config '{config_path}' includes itself"),
             TooManyConfigs => format!("it loads more than {MAX_CONFIGS} configs"),
             NotAMapping { config_path } => format!("the config '{config_path}' is not a mapping"),
+            DeepPackage { config_path } => {
+                format!("the package of the config '{config_path}' has more than {MAX_DEPTH} keys")
+            }
             StoredNotRead { config_path, call } => {
                 format!(
                     "hydrust cannot read the content of the stored config '{config_path}' ({call})"
@@ -205,6 +212,8 @@ mod tests {
         let fixture = app();
         fixture.write("conf/list.yaml", "[1, 2]\n");
         fixture.write("conf/cycle.yaml", "defaults: [cycle]\n");
+        let package = vec!["a"; 129].join(".");
+        fixture.write("conf/deep.yaml", &format!("# @package {package}\nx: 1\n"));
         let entry = Cause::Entry {
             path: fixture.path("conf/partial.yaml"),
             range: Range::default(),
@@ -221,6 +230,12 @@ mod tests {
                 &["+model/encoder=vit"],
                 Cause::Override(0),
                 "hydrust does not find the config group of the override '+model/encoder=vit'",
+            ),
+            (
+                "deep",
+                &[],
+                entry.clone(),
+                "the package of the config 'deep' has more than 128 keys",
             ),
             (
                 "db: ${name}",

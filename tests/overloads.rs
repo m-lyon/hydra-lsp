@@ -36,6 +36,18 @@ async fn test_hover_narrows_to_matching_overload() {
     insta::assert_snapshot!("hover_overload_binary", binary);
 }
 
+#[tokio::test]
+async fn test_an_ignore_comment_does_not_change_the_matching_overload() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    ctx.initialize().await;
+
+    let node = "# @hydra\nf:\n  _target_: overloaded.load\n  path: a.bin\n  binary: true";
+    let binary = hover_text(&mut ctx, "binary.yaml", node).await;
+    let content = format!("{node}  # hydrust: ignore[unknown-argument]\n");
+    let ignored = hover_text(&mut ctx, "ignored.yaml", &content).await;
+    assert_eq!(ignored, binary);
+}
+
 /// Before the node's required keys are filled in nothing matches, and every
 /// overload is shown rather than none.
 #[tokio::test]

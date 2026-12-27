@@ -21,6 +21,7 @@ pub use diagnostic::sort_and_deduplicate;
 pub use document_launches::DocumentLaunches;
 pub use launch::{LaunchCheck, check_launch, label_disagreements};
 pub use launch_diagnostic::{LaunchDiagnostic, Place};
+pub use report::yaml_syntax_error;
 
 use std::collections::HashSet;
 

@@ -4,7 +4,8 @@ use std::fmt;
 
 use super::glob::has_wildcard;
 use super::tree::HYDRA_KEY;
-use super::value::split_top_level;
+use super::value::{nesting, split_top_level};
+use crate::yaml::MAX_DEPTH;
 
 /// What the prefix of an override asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -81,6 +82,12 @@ impl Override {
             Some((key, package)) => (key, Some(package.to_string())),
             None => (key, None),
         };
+        let keys = key.matches('.').count();
+        let packages = package.as_deref().map_or(0, |it| it.matches('.').count());
+        let brackets = value.as_deref().map_or(0, nesting);
+        if keys.max(packages).max(brackets) >= MAX_DEPTH {
+            return Err(error("it is nested more than 128 levels deep"));
+        }
         if key.is_empty() || key.contains(char::is_whitespace) {
             return Err(error("expected a key before `=`"));
         }
@@ -271,6 +278,21 @@ mod tests {
             Override::parse("db").unwrap_err().to_string(),
             "invalid override `db`: expected `key=value`"
         );
+    }
+
+    #[test]
+    fn rejects_deep_nesting() {
+        let key = |keys: usize| vec!["a"; keys].join(".");
+        let list = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        for (text, is_accepted) in [
+            (format!("{}=1", key(128)), true),
+            (format!("{}=1", key(129)), false),
+            (format!("db@{}=x", key(129)), false),
+            (format!("a={}", list(127)), true),
+            (format!("a={}", list(128)), false),
+        ] {
+            assert_eq!(Override::parse(&text).is_ok(), is_accepted, "{text}");
+        }
     }
 
     #[test]

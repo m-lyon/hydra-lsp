@@ -17,7 +17,7 @@ use super::keywords::{
 use super::load::scalar_of;
 use super::package::PackageHeader;
 use super::position::{EntrySpan, line_range, target_segments, utf16_len};
-use super::scalar::{MISSING, Scalar};
+use super::scalar::{ConfigScalar, MISSING, Scalar};
 use super::tree::ConfigNode;
 use crate::python_location::ClassRef;
 use crate::rules::DiagnosticRule;
@@ -40,6 +40,21 @@ pub enum YamlValue {
     String(String),
     Sequence(Vec<PositionedValue>),
     Mapping,
+}
+
+impl YamlValue {
+    /// The value that OmegaConf loads for `scalar`.
+    pub(crate) fn of(scalar: &Scalar) -> Self {
+        match scalar.config_value() {
+            ConfigScalar::Null => Self::Null,
+            ConfigScalar::Bool(value) => Self::Bool(value),
+            ConfigScalar::Int(Some(value)) => Self::Integer(value),
+            ConfigScalar::Int(None) | ConfigScalar::Float => {
+                Self::Float(scalar.text.replace('_', "").parse().unwrap_or_default())
+            }
+            ConfigScalar::Str(text) => Self::String(text.to_string()),
+        }
+    }
 }
 
 /// Error type for YAML parsing

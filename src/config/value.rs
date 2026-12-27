@@ -193,6 +193,21 @@ fn unquoted(text: &str) -> Option<String> {
     Some(result)
 }
 
+/// How deep the brackets in `text` can nest: the number of open ones, also in quotes.
+pub(super) fn nesting(text: &str) -> usize {
+    let mut depth = 0usize;
+    let mut deepest = 0;
+    for character in text.chars() {
+        match character {
+            '[' | '{' | '(' => depth += 1,
+            ']' | '}' | ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+    }
+    deepest
+}
+
 /// Split `text` at each `separator` that is not escaped or inside brackets or quotes.
 pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
     let mut parts = Vec::new();
