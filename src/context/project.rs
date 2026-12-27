@@ -18,7 +18,7 @@ use crate::config::{
     SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, matches_absolute,
     matches_path, matching_ancestors, normalize, relative_from, search_path_root, strip_extension,
 };
-use crate::launch_code::{EntryError, NamedCode};
+use crate::launch::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
 
 const HYDRUST_TOML: &str = "hydrust.toml";

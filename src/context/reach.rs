@@ -8,7 +8,7 @@ use ruff_db::system::SystemPath;
 
 use crate::compose::{ConfigFile, FoundConfig, Resolution, resolve_default};
 use crate::config::{Context, OpenDocuments, Override, parent_group};
-use crate::launch_code::{Stored, StoredConfig};
+use crate::launch::{Stored, StoredConfig};
 use crate::python::environment::PythonConfig;
 use crate::yaml::DefaultKind;
 

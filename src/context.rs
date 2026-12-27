@@ -12,7 +12,7 @@ use ruff_db::system::SystemPath;
 use tower_lsp::lsp_types::Range;
 
 use crate::config::{Context, EntryCode, OpenDocuments, Override, VersionBase};
-use crate::launch_code::{Problem, PythonCall, PythonLaunch, is_within};
+use crate::launch::{Problem, PythonCall, PythonLaunch, is_within};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;

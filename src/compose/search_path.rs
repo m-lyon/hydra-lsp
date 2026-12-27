@@ -9,7 +9,7 @@ use tower_lsp::lsp_types::Range;
 
 use super::unknown::UnknownKind;
 use crate::config::{ConfigDocument, ConfigSearchPath, OpenDocuments, SearchPathRoot, VersionBase};
-use crate::launch_code::{ConfigStore, Stored};
+use crate::launch::{ConfigStore, Stored};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
 

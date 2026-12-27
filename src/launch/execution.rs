@@ -367,7 +367,7 @@ fn entry_steps(
 mod tests {
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::launch_code::store::{Stored, StoredConfig};
+    use crate::launch::store::{Stored, StoredConfig};
 
     /// What the launch that `app.py` starts has for the config `x`: `path:line` for one
     /// config, and the calls after a mark for the rest.
