@@ -92,16 +92,32 @@ f:
   _target_: builtins.str
 g:
   _target_: builtins.range
+  _args_: [3]
 h:
   _target_: builtins.open
+  file: data.txt
 i:
   _target_: builtins.sorted
+  _args_: [[2, 1]]
 "#;
     let diagnostics = diagnostics_for("builtin_types.yaml", content).await;
     assert!(
         diagnostics.is_empty(),
         "no builtin should report a diagnostic, got: {:?}",
         summarize(&diagnostics)
+    );
+}
+
+#[tokio::test]
+async fn test_overloaded_builtins_report_a_missing_argument() {
+    let content = "# @hydra\na:\n  _target_: builtins.open\nb:\n  _target_: sqlite3.connect\n";
+    let diagnostics = diagnostics_for("overloaded_builtins.yaml", content).await;
+    assert_eq!(
+        summarize(&diagnostics),
+        [
+            "missing-argument: Missing required parameter 'file' for 'open'",
+            "missing-argument: Missing required parameter 'database' for 'connect'",
+        ]
     );
 }
 

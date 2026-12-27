@@ -9,8 +9,8 @@ pub struct FunctionSignature {
     pub parameters: Vec<ParameterInfo>,
     pub return_type: Option<String>,
     pub docstring: Option<String>,
-    /// Set when the symbol is `@overload`ed - `parameters` then describes only the
-    /// first declaration, so it is not a sound basis for argument diagnostics.
+    /// Set when the symbol is `@overload`ed and has no implementation. `parameters` then
+    /// describes only the first declaration, so check arguments against `overloads`.
     pub is_overloaded: bool,
     /// Every `@overload` declaration, in source order; empty if not overloaded.
     pub overloads: Vec<FunctionSignature>,
