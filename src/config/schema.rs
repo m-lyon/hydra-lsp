@@ -471,8 +471,7 @@ fn parse_python_float(text: &str) -> Option<f64> {
 // The results were checked against Hydra 1.3.2.
 #[cfg(test)]
 mod tests {
-    use crate::compose::composition::test_support::{composed, context, json};
-    use crate::compose::test_support::Fixture;
+    use crate::compose::test_support::{Fixture, composed, context, json};
 
     const APP: &str = r#"from dataclasses import dataclass, field
 from enum import Enum

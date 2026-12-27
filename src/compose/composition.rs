@@ -572,86 +572,411 @@ fn loaded_by(config: &ComposedConfig, configs: &[ComposedConfig]) -> Cause {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+mod tests {
+    //! The expected configs were checked against Hydra 1.3.2 (`hydra.compose`), with the key
+    //! order that OmegaConf gives.
+
     use super::*;
-    use crate::compose::test_support::Fixture;
-    use crate::config::{
-        ConfigSearchPath, EntryCode, EntryPoint, Override, SearchPathRoot, VersionBase,
+    use crate::compose::test_support::{
+        Fixture, app, composed, context, env, errors, json, loaded_paths, range, supplier, unknown,
     };
-    use crate::database::HydraDatabase;
-    use crate::python::test_support::test_db;
-    use crate::yaml::ConfigScalar;
+    use crate::config::add_editor_document;
+    use salsa::Setter;
 
-    pub(crate) fn env(fixture: &Fixture) -> (HydraDatabase, PythonConfig) {
-        let db = test_db();
-        let python = PythonConfig::frozen(&db, fixture.path("."), Some("/nonexistent".into()));
-        (db, python)
+    #[test]
+    fn the_hydra_package_adds_no_keys_and_causes_no_error() {
+        let fixture = app();
+        fixture.write(
+            "conf/job.yaml",
+            "defaults:\n  - db: postgres\n  - settings: dirs\n  - override hydra/job_logging: colorlog\n  - override /hydra/launcher: joblib\nhydra:\n  run:\n    dir: out\nname: job\n",
+        );
+        fixture.write(
+            "conf/settings/dirs.yaml",
+            "# @package hydra.sweep\ndir: multirun\n",
+        );
+
+        let composition = composed(
+            &fixture,
+            "job",
+            &[
+                "hydra.run.dir=elsewhere",
+                "hydra/launcher=submitit",
+                "+hydra.job.name=x",
+                "~hydra.sweep",
+                "hydra.missing.key=1",
+            ],
+        );
+
+        assert_eq!(composition.errors, []);
+        assert_eq!(
+            json(&composition.root),
+            r#"{"db":{"port":5432},"name":"job"}"#
+        );
+        assert!(composition.is_complete());
     }
 
-    /// The launch of `primary` in the root `conf` of `fixture`, with `overrides`.
-    pub(crate) fn context(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Context {
-        Context {
-            primary_config: Some(primary.to_string()),
-            search_path: ConfigSearchPath::new(vec![SearchPathRoot::Directory(
-                fixture.path("conf"),
-            )]),
-            overrides: overrides
-                .iter()
-                .map(|text| Override::parse(text).unwrap())
-                .collect(),
-            base_directory: fixture.path("."),
-            version_base: VersionBase::Current,
-            unexpanded_wildcards: false,
-            // Where a test has the code that stores its configs.
-            entry: EntryPoint {
-                path: fixture.path("app.py"),
-                code: EntryCode::Main,
-            },
+    #[test]
+    fn an_interpolation_stays_as_text_and_makes_an_entry_opaque() {
+        let fixture = app();
+        fixture.write(
+            "conf/dynamic.yaml",
+            "defaults:\n  - db: mysql\n  - server: ${db}_server\n  - experiment/${name}\nurl: ${db.host}:${db.port}\n",
+        );
+
+        let composition = composed(&fixture, "dynamic", &["experiment=baseline"]);
+
+        assert_eq!(composition.errors, []);
+        assert!(!composition.is_complete());
+        assert_eq!(
+            loaded_paths(&composition),
+            ["db/engine/innodb", "db/mysql", "dynamic"]
+        );
+        assert_eq!(
+            composition.get_path(&["url"]).map(json),
+            Some(r#""${db.host}:${db.port}""#.to_string())
+        );
+    }
+
+    #[test]
+    fn a_sweep_function_makes_the_launch_not_analysable() {
+        let fixture = app();
+        for (text, function) in [
+            ("db.port=range(1,5)", "range"),
+            ("db=choice(mysql,postgres)", "choice"),
+            ("db=glob(*)", "glob"),
+        ] {
+            let composition = composed(&fixture, "config", &["name=x", text]);
+
+            assert_eq!(
+                composition.not_composed,
+                Some(NotComposed::SweepFunction {
+                    index: 1,
+                    function: function.to_string()
+                }),
+                "{text}"
+            );
+            assert_eq!(composition.errors, []);
+            assert!(composition.configs.is_empty());
+            assert_eq!(json(&composition.root), "{}");
         }
     }
 
-    pub(crate) fn composed(fixture: &Fixture, primary: &str, overrides: &[&str]) -> Composition {
-        let (db, python) = env(fixture);
-        let context = context(fixture, primary, overrides);
-        Arc::unwrap_or_clone(compose(&db, python, &context))
+    #[test]
+    fn a_launch_with_no_primary_config_is_not_composed() {
+        let fixture = app();
+        let (db, python) = env(&fixture);
+        let mut launch = context(&fixture, "absent", &[]);
+
+        assert_eq!(
+            compose(&db, python, &launch).not_composed,
+            Some(NotComposed::PrimaryNotFound)
+        );
+        launch.primary_config = None;
+        assert_eq!(
+            compose(&db, python, &launch).not_composed,
+            Some(NotComposed::NoPrimary)
+        );
     }
 
-    /// `node` as JSON, with each scalar as the value OmegaConf loads, and the keys in
-    /// their order.
-    pub(crate) fn json(node: &ComposedNode) -> String {
-        match &node.kind {
-            ComposedKind::Scalar(scalar) => match scalar.config_value() {
-                ConfigScalar::Null => "null".to_string(),
-                ConfigScalar::Bool(value) => value.to_string(),
-                ConfigScalar::Int(Some(value)) => value.to_string(),
-                ConfigScalar::Int(None) | ConfigScalar::Float => {
-                    let text = scalar.text.replace('_', "");
-                    match text.trim_start_matches('+').parse::<f64>() {
-                        Ok(value) if value.is_finite() => format!("{value:?}"),
-                        _ => format!("\"{text}\""),
-                    }
-                }
-                ConfigScalar::Str(text) => serde_json::to_string(text).unwrap(),
-            },
-            ComposedKind::Sequence(items) => {
-                let items: Vec<String> = items.iter().map(json).collect();
-                format!("[{}]", items.join(","))
+    #[test]
+    fn reports_the_other_launches_that_hydra_rejects() {
+        let fixture = app();
+        fixture.write("conf/required.yaml", "defaults:\n  - db: ???\n");
+
+        assert_eq!(
+            errors(&fixture, "config", &["~experiment"]),
+            [
+                "Hydra rejects the override `~experiment`: Could not delete `experiment`: no defaults list selects this config group"
+            ]
+        );
+        assert_eq!(
+            errors(&fixture, "config", &["~db=postgres"]),
+            [
+                "Hydra rejects the override `~db=postgres`: Could not delete `db=postgres`: no defaults list selects this option"
+            ]
+        );
+        assert_eq!(
+            errors(&fixture, "required", &[]),
+            [
+                "Hydra rejects this runtime context: No option is selected for `db`: add `db=<option>` to the runtime context"
+            ]
+        );
+        assert_eq!(
+            composed(&fixture, "required", &[]).errors[0].cause,
+            Cause::Entry {
+                path: fixture.path("conf/required.yaml"),
+                range: range(1, 4, 11),
             }
-            ComposedKind::Mapping(mapping) => {
-                let entries: Vec<String> = mapping
-                    .entries
-                    .iter()
-                    .map(|entry| {
-                        format!(
-                            "{}:{}",
-                            serde_json::to_string(&entry.key).unwrap(),
-                            json(&entry.value)
-                        )
-                    })
-                    .collect();
-                format!("{{{}}}", entries.join(","))
+        );
+        assert_eq!(errors(&fixture, "required", &["db=postgres"]), [""; 0]);
+        // The skipped override can select the option.
+        let (db, python) = env(&fixture);
+        let mut skipped = context(&fixture, "required", &["db=*"]);
+        skipped.unexpanded_wildcards = true;
+        let composition = compose(&db, python, &skipped);
+        assert_eq!(composition.errors, []);
+        assert!(!composition.is_complete());
+        fixture.write(
+            "conf/order.yaml",
+            "defaults:\n  - override db: postgres\n  - db: mysql\n  - _self_\n",
+        );
+        assert_eq!(
+            errors(&fixture, "order", &[]),
+            [
+                "Hydra rejects this runtime context: The `override` entry for `db` is above another entry of the defaults list. Put the `override` entries at the end of the list"
+            ]
+        );
+        assert_eq!(
+            composed(&fixture, "order", &[]).errors[0].cause,
+            Cause::Entry {
+                path: fixture.path("conf/order.yaml"),
+                range: range(1, 4, 25),
             }
-            ComposedKind::Other => "\"<other>\"".to_string(),
+        );
+        assert_eq!(
+            errors(
+                &fixture,
+                "config",
+                &[
+                    "db.prot=7",
+                    "name.first=x",
+                    "+name=other",
+                    "~db.user",
+                    "~name=null"
+                ]
+            ),
+            [
+                "Hydra rejects the override `db.prot=7`: Could not override `db.prot`: the config has no such key. To add the key, use `+db.prot=7`",
+                "Hydra rejects the override `name.first=x`: Could not override `name.first`: the config has no such key. To add the key, use `+name.first=x`",
+                "Hydra rejects the override `+name=other`: Could not add `name`: the config has this key. To change its value, use `name=other`, or `++name=other` to add or change",
+                "Hydra rejects the override `~db.user`: Could not delete `db.user`: the config has no such key",
+            ]
+        );
+    }
+
+    #[test]
+    fn stays_silent_where_hydra_accepts_the_launch() {
+        let fixture = app();
+        fixture.write(
+            "conf/optional.yaml",
+            "defaults:\n  - optional db: oracle\n  - db@backup: mysql\n",
+        );
+        let launches: [(&str, &[&str]); 7] = [
+            ("config", &[]),
+            (
+                "config",
+                &["db=postgres", "server=nginx", "+experiment=baseline"],
+            ),
+            // An optional entry with no file still takes an override.
+            ("optional", &["db=postgres", "db@backup=postgres"]),
+            ("optional", &["~db", "~db@backup=mysql"]),
+            (
+                "config",
+                &["+db.user=root", "++name=x", "++new.key=1", "~tags"],
+            ),
+            // A mapping and a list are merged in with `+`, also when the key is there.
+            ("config", &["+db.pool={idle: 1}", "+tags=[c]"]),
+            ("config", &["db.port=null", "+db.port=9"]),
+        ];
+        for (primary, overrides) in launches {
+            assert_eq!(
+                errors(&fixture, primary, overrides),
+                [""; 0],
+                "{overrides:?}"
+            );
         }
+    }
+
+    #[test]
+    fn stays_silent_when_a_root_has_no_known_directory() {
+        use crate::config::SearchPathRoot;
+
+        let fixture = app();
+        let (db, python) = env(&fixture);
+        let mut launch = context(
+            &fixture,
+            "config",
+            &[
+                "experiment=baseline",
+                "db=oracle",
+                "~cache",
+                "missing.key=1",
+            ],
+        );
+        launch
+            .search_path
+            .push(SearchPathRoot::parse("pkg://not_installed.conf"));
+
+        let composition = compose(&db, python, &launch);
+
+        assert_eq!(composition.errors, []);
+        assert_eq!(
+            unknown(&composition, &[]),
+            [
+                "The composed config is not fully checked: hydrust does not find the search path root 'pkg://not_installed.conf'"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_target_has_its_merged_arguments_and_where_each_came_from() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "conf/config.yaml",
+            "defaults:\n  - model: resnet\n  - _self_\nmodel:\n  depth: 50\n  layers:\n    - _target_: pkg.Layer\n",
+        );
+        fixture.write(
+            "conf/model/resnet.yaml",
+            "_target_: pkg.ResNet\nwidth: 64\n",
+        );
+
+        let composition = composed(&fixture, "config", &["+model.dropout=0.1"]);
+
+        let targets = composition.targets();
+        let paths: Vec<String> = targets.iter().map(|target| target.path.join(".")).collect();
+        assert_eq!(paths, ["model", "model.layers"]);
+        let model = &targets[0];
+        assert_eq!(model.target.value.scalar().unwrap().text, "pkg.ResNet");
+        let arguments: Vec<(&str, String)> = model
+            .node
+            .entries()
+            .iter()
+            .map(|entry| {
+                (
+                    entry.key.as_str(),
+                    supplier(&fixture, &composition, entry.value.source).0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            arguments,
+            [
+                ("_target_", "conf/model/resnet.yaml".to_string()),
+                ("width", "conf/model/resnet.yaml".to_string()),
+                ("depth", "conf/config.yaml".to_string()),
+                ("layers", "conf/config.yaml".to_string()),
+                ("dropout", "override 0".to_string()),
+            ]
+        );
+        assert_eq!(
+            supplier(&fixture, &composition, model.target.key_source),
+            ("conf/model/resnet.yaml".to_string(), Some(range(0, 0, 8)))
+        );
+
+        // The entry that brings in the file of the target.
+        let resnet = model.target.value.source.config().unwrap();
+        assert_eq!(
+            composition.inclusion_chain(resnet),
+            [
+                &Inclusion::Entry {
+                    config: composition.merge_order[1],
+                    range: range(1, 11, 17),
+                    entry: range(1, 4, 17),
+                },
+                &Inclusion::Primary
+            ]
+        );
+        assert!(composition.loads(&fixture.path("conf/model/resnet.yaml")));
+        assert!(!composition.loads(&fixture.path("conf/model/vit.yaml")));
+        assert_eq!(
+            composition
+                .primary()
+                .map(|config| config.config_path.as_str()),
+            Some("config")
+        );
+    }
+
+    #[test]
+    fn the_composition_is_cached_and_follows_the_files_the_launch_reaches() {
+        let fixture = app();
+        let (mut db, python) = env(&fixture);
+        let launch = context(&fixture, "config", &[]);
+        let port = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
+
+        let first = compose(&db, python, &launch);
+        assert!(Arc::ptr_eq(&first, &compose(&db, python, &launch)));
+        assert_eq!(port(&first), Some(r#""localhost""#.to_string()));
+
+        // A file that the launch does not reach: the cached composition stays.
+        let unreached = fixture.write("conf/db/postgres.yaml", "port: 1\n");
+        File::sync_path(&mut db, &unreached);
+        let created = fixture.write("conf/other/new.yaml", "a: 1\n");
+        File::sync_path(&mut db, &created);
+        assert!(Arc::ptr_eq(&first, &compose(&db, python, &launch)));
+
+        // A file that the launch reaches.
+        let reached = fixture.write("conf/db/mysql.yaml", "host: remote\n");
+        File::sync_path(&mut db, &reached);
+        let second = compose(&db, python, &launch);
+        assert_eq!(port(&second), Some(r#""remote""#.to_string()));
+        assert_eq!(
+            loaded_paths(&second),
+            ["db/mysql", "server/apache", "config"]
+        );
+
+        // A file that the launch looks for and that was not there.
+        let optional = fixture.write(
+            "conf/config.yaml",
+            "defaults:\n  - db: mysql\n  - optional cache: redis\n",
+        );
+        File::sync_path(&mut db, &optional);
+        let third = compose(&db, python, &launch);
+        assert_eq!(loaded_paths(&third), ["db/mysql", "config"]);
+        let cache = fixture.write("conf/cache/redis.yaml", "ttl: 60\n");
+        File::sync_path(&mut db, &cache);
+        assert_eq!(
+            loaded_paths(&compose(&db, python, &launch)),
+            ["db/mysql", "cache/redis", "config"]
+        );
+    }
+
+    #[test]
+    fn an_open_document_wins_over_the_file_on_disk() {
+        let fixture = app();
+        let (mut db, python) = env(&fixture);
+        let launch = context(&fixture, "config", &[]);
+        let host = |composition: &Composition| composition.get_path(&["db", "host"]).map(json);
+        let buffer = Document::new(
+            &db,
+            "host: buffer\n".to_string(),
+            1,
+            Some(fixture.path("conf/db/mysql.yaml")),
+        );
+        // Open, and not on disk.
+        let unsaved = Document::new(
+            &db,
+            "name: unsaved\n".to_string(),
+            1,
+            Some(fixture.path("conf/server/lighttpd.yaml")),
+        );
+
+        let on_disk = compose(&db, python, &launch);
+        assert_eq!(host(&on_disk), Some(r#""localhost""#.to_string()));
+        add_editor_document(&mut db, buffer);
+        add_editor_document(&mut db, unsaved);
+        let with_buffer = compose(&db, python, &launch);
+        assert_eq!(host(&with_buffer), Some(r#""buffer""#.to_string()));
+        let mysql = with_buffer
+            .configs
+            .iter()
+            .find(|config| config.config_path == "db/mysql")
+            .unwrap();
+        assert_eq!(mysql.document, crate::config::ConfigDocument::Open(buffer));
+
+        let lighttpd = context(&fixture, "config", &["server=lighttpd"]);
+        let composition = compose(&db, python, &lighttpd);
+        assert_eq!(composition.errors, []);
+        assert_eq!(
+            composition.get_path(&["server", "name"]).map(json),
+            Some(r#""unsaved""#.to_string())
+        );
+
+        // An edit of the buffer is a new composition. An edit of a buffer that the launch
+        // does not read is not.
+        buffer.set_text(&mut db).to("host: edited\n".to_string());
+        let edited = compose(&db, python, &launch);
+        assert_eq!(host(&edited), Some(r#""edited""#.to_string()));
+        unsaved.set_text(&mut db).to("name: changed\n".to_string());
+        assert!(Arc::ptr_eq(&edited, &compose(&db, python, &launch)));
     }
 }
