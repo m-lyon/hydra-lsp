@@ -17,7 +17,7 @@ async fn test_hover_disabled_returns_none() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     init_with_disabled(&mut ctx, "enableHover").await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
     let target_line = content
@@ -41,7 +41,7 @@ async fn test_goto_definition_disabled_returns_none() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     init_with_disabled(&mut ctx, "enableGotoDefinition").await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
     let target_line = content
@@ -68,7 +68,7 @@ async fn test_signature_help_disabled_returns_none() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     init_with_disabled(&mut ctx, "enableSignatureHelp").await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
     let target_line = content
@@ -95,7 +95,7 @@ async fn test_semantic_tokens_disabled_returns_none() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     init_with_disabled(&mut ctx, "enableSemanticTokens").await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
     let res = ctx.semantic_tokens("config.yaml").await;
@@ -113,7 +113,7 @@ async fn test_diagnostics_disabled_produces_no_diagnostics() {
     let mut ctx = TestContext::new(TestWorkspace::Diagnostics);
     init_with_disabled(&mut ctx, "enableDiagnostics").await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content).await;
 
     // With diagnostics disabled, the server should NOT publish any diagnostics.
@@ -135,7 +135,7 @@ async fn test_defaults_all_features_enabled() {
     // Initialize with empty settings — all toggles should default to true
     ctx.initialize_with_settings(serde_json::json!({})).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
+    let content = ctx.read("config.yaml");
     ctx.open_document("config.yaml", content.clone()).await;
 
     let target_line = content

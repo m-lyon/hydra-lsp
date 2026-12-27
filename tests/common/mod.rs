@@ -87,6 +87,13 @@ impl TestContext {
         }
     }
 
+    /// A server for a copy of `base`, initialized with the default settings.
+    pub async fn started(base: TestWorkspace) -> Self {
+        let mut ctx = Self::new(base);
+        ctx.initialize().await;
+        ctx
+    }
+
     pub fn doc_uri(&self, path: &str) -> Url {
         Url::from_file_path(self.workspace.path().join(path)).unwrap()
     }
@@ -390,6 +397,11 @@ impl TestContext {
             .unwrap();
     }
 
+    /// The text of a file of the workspace.
+    pub fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.workspace.path().join(path)).unwrap()
+    }
+
     /// Write a file of the workspace.
     pub fn write(&self, path: &str, contents: &str) {
         files::write(self.workspace.path(), path, contents);
@@ -461,6 +473,18 @@ impl TestContext {
         )
         .await
         .expect("the server must publish diagnostics")
+    }
+
+    /// Open `path` with the text `content`, and return the diagnostics the server publishes.
+    pub async fn open_and_check(
+        &mut self,
+        path: &str,
+        content: impl Into<String>,
+    ) -> Vec<Diagnostic> {
+        self.open_document(path, content).await;
+        let published = self.next_publish().await;
+        assert_eq!(published.uri, self.doc_uri(path));
+        published.diagnostics
     }
 
     /// The diagnostics of `path` as `line: code: message`, by a pull request.
@@ -560,6 +584,12 @@ impl TestContext {
         })
         .await
     }
+}
+
+/// The number of the first line of `content` that contains `text`.
+pub fn line_with(content: &str, text: &str) -> u32 {
+    let line = content.lines().position(|line| line.contains(text));
+    line.unwrap_or_else(|| panic!("no line with {text:?}")) as u32
 }
 
 /// The rule code of `diagnostic`.

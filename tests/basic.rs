@@ -1,39 +1,55 @@
 mod common;
 
+use tower_lsp::lsp_types::HoverProviderCapability;
+
 use crate::common::*;
 
 #[tokio::test]
 async fn test_initialize_server() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let result = ctx.initialize_with(Default::default(), None).await;
 
-    // If we get here without panicking, initialization succeeded
-    insta::assert_snapshot!("initialize_success", "Server initialized successfully");
+    assert_eq!(
+        result.capabilities.hover_provider,
+        Some(HoverProviderCapability::Simple(true))
+    );
 }
+
+const UNKNOWN_CLASS: &str = "model:\n  _target_: my_module.NotDefined\n";
+const NOT_YAML: &str = "services:\n  web: image\n    ports: [8080\n";
 
 #[tokio::test]
 async fn test_detect_hydra_file() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
-    let content = std::fs::read_to_string(ctx.workspace.path().join("config.yaml")).unwrap();
-    ctx.open_document("config.yaml", content).await;
-
-    insta::assert_snapshot!("hydra_file_detected", "Hydra file opened and processed");
+    for (path, content, code) in [
+        ("target.yaml", UNKNOWN_CLASS, "unresolved-reference"),
+        (
+            "marked.yaml",
+            &format!("# @hydra\n{NOT_YAML}"),
+            "yaml-syntax-error",
+        ),
+    ] {
+        let diagnostics = ctx.open_and_check(path, content).await;
+        let codes: Vec<_> = diagnostics.iter().map(common::code).collect();
+        assert_eq!(codes, [code], "{path}");
+    }
 }
 
+/// A file with no Hydra marker gets no diagnostics, not even for invalid YAML.
 #[tokio::test]
 async fn test_non_hydra_file() {
-    let mut ctx = TestContext::new(TestWorkspace::Simple);
-    ctx.initialize().await;
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
-    let content = r#"
-# Regular YAML file without Hydra markers
-key: value
-nested:
-  another_key: another_value
-"#;
-    ctx.open_document("regular.yaml", content).await;
+    ctx.open_document("regular.yaml", NOT_YAML).await;
+    let regular = ctx.doc_uri("regular.yaml");
+    ctx.open_document("target.yaml", UNKNOWN_CLASS).await;
 
-    insta::assert_snapshot!("non_hydra_file", "Non-Hydra YAML file opened");
+    loop {
+        let published = ctx.next_publish().await;
+        if published.uri != regular {
+            break;
+        }
+        assert!(published.diagnostics.is_empty(), "{published:?}");
+    }
 }

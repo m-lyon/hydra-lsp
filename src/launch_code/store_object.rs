@@ -472,7 +472,7 @@ enum Value {
     Class(File, String),
 }
 
-/// What a name that a file or a class binds has.
+/// The value of a name that a file or a class binds.
 enum Bound {
     Value(Value),
     NotRead,
@@ -606,7 +606,7 @@ impl Search<'_> {
         values.into_iter().flatten().next()
     }
 
-    /// What `name` has at `place`. `None` if the file does not bind it.
+    /// The value of `name` at `place`. `None` if the file does not bind it.
     fn name(&mut self, place: Place, name: &str) -> Option<Bound> {
         let names = file_names(self.db, self.python, place.file);
         let (scope, is_later, bindings) = visible_scopes(place.scope)
@@ -632,7 +632,7 @@ impl Search<'_> {
         star.or_else(|| last.map(|_| Bound::of(self.agreed(place.file, bindings))))
     }
 
-    /// What the attribute `name` of `class`, or of its bases, has. `None` if no class has it.
+    /// The value of the attribute `name` of `class`, or of its bases. `None` if no class has it.
     fn attribute(&mut self, file: File, class: &str, name: &str) -> Option<Bound> {
         self.steps = self.steps.checked_sub(1)?;
         let names = file_names(self.db, self.python, file);

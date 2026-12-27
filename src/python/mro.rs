@@ -386,8 +386,8 @@ mod tests {
     }
 
     /// Write a 3-file `Child -> Parent -> GrandParent` workspace and return the
-    /// file paths. `gp_body` is the body of the GrandParent class file.
-    fn write_mro_workspace(workspace: &Path, gp_body: &str) -> (PathBuf, PathBuf, PathBuf) {
+    /// path of the GrandParent file, whose text is `gp_body`.
+    fn write_mro_workspace(workspace: &Path, gp_body: &str) -> PathBuf {
         use std::fs;
 
         let gp = workspace.join("gp.py");
@@ -407,7 +407,7 @@ mod tests {
         for f in [&gp, &parent, &child] {
             set_mtime(f, 1_000_000).expect("set mtime");
         }
-        (gp, parent, child)
+        gp
     }
 
     #[test]
@@ -499,23 +499,47 @@ mod tests {
         assert_ne!(a, n1, "found vs not-found must compare unequal");
     }
 
+    const GRAND_PARENT: &str = "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a):\n        pass\n";
+    const GRAND_PARENT_WITH_B: &str = "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a, b):\n        pass\n";
+
+    /// What `Child` of the workspace at `root` inherits.
+    fn child_members(db: &HydraDatabase, root: &Path) -> InheritedClassMembers {
+        let environment = resolver_environment_for_roots(db, &[root.to_path_buf()]);
+        let child = ClassKey::new(db, system_file(db, &root.join("child.py")), "Child");
+        inherited_class_members(db, child, environment)
+    }
+
+    /// The `factory` attribute that `Child` of the workspace at `root` inherits.
+    fn child_factory(db: &HydraDatabase, root: &Path) -> ClassAttributeLookup {
+        let environment = resolver_environment_for_roots(db, &[root.to_path_buf()]);
+        let child = ClassKey::new(db, system_file(db, &root.join("child.py")), "Child");
+        class_parent_attribute(
+            db,
+            child,
+            SymbolName::new(db, "factory".to_string()),
+            environment,
+        )
+    }
+
+    /// Write `contents` to `path`, then tell `db` that the file changed.
+    fn edit(db: &mut HydraDatabase, path: &Path, contents: impl AsRef<[u8]>) {
+        std::fs::write(path, contents).expect("write file");
+        set_mtime(path, 2_000_000).expect("set mtime");
+        sync_lexical(db, path);
+    }
+
     #[test]
     fn test_class_parent_docs_backdates_on_irrelevant_ancestor_edit() {
-        use std::fs;
         use tempfile::TempDir;
 
         let tmp = TempDir::new().expect("tempdir");
         let workspace = tmp.path();
-        let gp_v1 = "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a):\n        pass\n";
-        let (gp, _parent, child) = write_mro_workspace(workspace, gp_v1);
+        let gp_v1 = GRAND_PARENT;
+        let gp = write_mro_workspace(workspace, gp_v1);
 
         let mut db = test_db();
 
-        let r1 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            inherited_class_members(&db, child_key, sp)
-        };
+        let r1 = child_members(&db, workspace);
         // Prove the MRO walk really resolved through to GrandParent — otherwise
         // a trivially-empty result could make this test pass for the wrong reason.
         assert_eq!(
@@ -531,15 +555,13 @@ mod tests {
 
         // Append an unrelated function AFTER the class so GrandParent's own
         // docstring and __init__ spans are byte-for-byte unchanged.
-        fs::write(&gp, format!("{gp_v1}\n\ndef unrelated():\n    pass\n")).expect("write gp v2");
-        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
-        sync_lexical(&mut db, &gp);
+        edit(
+            &mut db,
+            &gp,
+            format!("{gp_v1}\n\ndef unrelated():\n    pass\n"),
+        );
 
-        let r2 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            inherited_class_members(&db, child_key, sp)
-        };
+        let r2 = child_members(&db, workspace);
 
         // Backdating: GrandParent re-executed but produced a value-equal result,
         // so its `changed_at` did not advance and the Parent/Child memos were
@@ -553,39 +575,21 @@ mod tests {
 
     #[test]
     fn test_class_parent_docs_invalidates_on_relevant_ancestor_edit() {
-        use std::fs;
         use tempfile::TempDir;
 
         let tmp = TempDir::new().expect("tempdir");
         let workspace = tmp.path();
-        let (gp, _parent, child) = write_mro_workspace(
-            workspace,
-            "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a):\n        pass\n",
-        );
+        let gp = write_mro_workspace(workspace, GRAND_PARENT);
 
         let mut db = test_db();
-        let r1 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            inherited_class_members(&db, child_key, sp)
-        };
+        let r1 = child_members(&db, workspace);
         assert_eq!(r1.init_signature().map(|s| s.parameters.len()), Some(2));
 
         // Genuinely change GrandParent's __init__ signature: the inherited
         // result MUST update (no false negative).
-        fs::write(
-            &gp,
-            "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a, b):\n        pass\n",
-        )
-        .expect("write gp v2");
-        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
-        sync_lexical(&mut db, &gp);
+        edit(&mut db, &gp, GRAND_PARENT_WITH_B);
 
-        let r2 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            inherited_class_members(&db, child_key, sp)
-        };
+        let r2 = child_members(&db, workspace);
         assert_eq!(
             r2.init_signature().map(|s| s.parameters.len()),
             Some(3),
@@ -596,21 +600,15 @@ mod tests {
 
     #[test]
     fn test_class_parent_attribute_backdates_on_irrelevant_ancestor_edit() {
-        use std::fs;
         use tempfile::TempDir;
 
         let tmp = TempDir::new().expect("tempdir");
         let workspace = tmp.path();
         let gp_v1 = "class GrandParent:\n    factory = SomeFactory\n";
-        let (gp, _parent, child) = write_mro_workspace(workspace, gp_v1);
+        let gp = write_mro_workspace(workspace, gp_v1);
 
         let mut db = test_db();
-        let r1 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            let attr_key = SymbolName::new(&db, "factory".to_string());
-            class_parent_attribute(&db, child_key, attr_key, sp)
-        };
+        let r1 = child_factory(&db, workspace);
         assert_eq!(
             r1.get().map(|a| a.info.value.as_str()),
             Some("SomeFactory"),
@@ -618,16 +616,13 @@ mod tests {
         );
 
         // Append unrelated content; the `factory` assignment is unchanged.
-        fs::write(&gp, format!("{gp_v1}\n\ndef unrelated():\n    pass\n")).expect("write gp v2");
-        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
-        sync_lexical(&mut db, &gp);
+        edit(
+            &mut db,
+            &gp,
+            format!("{gp_v1}\n\ndef unrelated():\n    pass\n"),
+        );
 
-        let r2 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            let attr_key = SymbolName::new(&db, "factory".to_string());
-            class_parent_attribute(&db, child_key, attr_key, sp)
-        };
+        let r2 = child_factory(&db, workspace);
         assert!(
             Arc::ptr_eq(&r1.inner, &r2.inner),
             "an irrelevant ancestor edit must backdate the attribute lookup \
@@ -637,34 +632,24 @@ mod tests {
 
     #[test]
     fn test_class_parent_attribute_invalidates_on_relevant_ancestor_edit() {
-        use std::fs;
         use tempfile::TempDir;
 
         let tmp = TempDir::new().expect("tempdir");
         let workspace = tmp.path();
-        let (gp, _parent, child) =
-            write_mro_workspace(workspace, "class GrandParent:\n    factory = SomeFactory\n");
+        let gp = write_mro_workspace(workspace, "class GrandParent:\n    factory = SomeFactory\n");
 
         let mut db = test_db();
-        let r1 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            let attr_key = SymbolName::new(&db, "factory".to_string());
-            class_parent_attribute(&db, child_key, attr_key, sp)
-        };
+        let r1 = child_factory(&db, workspace);
         assert_eq!(r1.get().map(|a| a.info.value.as_str()), Some("SomeFactory"));
 
         // Change the attribute's value: the inherited result MUST update.
-        fs::write(&gp, "class GrandParent:\n    factory = OtherFactory\n").expect("write gp v2");
-        set_mtime(&gp, 2_000_000).expect("bump gp mtime");
-        sync_lexical(&mut db, &gp);
+        edit(
+            &mut db,
+            &gp,
+            "class GrandParent:\n    factory = OtherFactory\n",
+        );
 
-        let r2 = {
-            let sp = resolver_environment_for_roots(&db, &[workspace.to_path_buf()]);
-            let child_key = ClassKey::new(&db, system_file(&db, &child), "Child");
-            let attr_key = SymbolName::new(&db, "factory".to_string());
-            class_parent_attribute(&db, child_key, attr_key, sp)
-        };
+        let r2 = child_factory(&db, workspace);
         assert_eq!(
             r2.get().map(|a| a.info.value.as_str()),
             Some("OtherFactory"),
@@ -684,10 +669,7 @@ mod tests {
         let tmp = TempDir::new().expect("tempdir");
         let real_ws = tmp.path().join("real");
         fs::create_dir_all(&real_ws).expect("create real workspace");
-        let (gp, _parent, _child) = write_mro_workspace(
-            &real_ws,
-            "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a):\n        pass\n",
-        );
+        let gp = write_mro_workspace(&real_ws, GRAND_PARENT);
 
         // Access the same tree through a symlink — this is the lexical path the
         // editor/client would report, distinct from the canonical `real/` path.
@@ -701,14 +683,7 @@ mod tests {
         );
 
         let mut db = test_db();
-        let child_via_link = link_ws.join("child.py");
-        let query = |db: &HydraDatabase| {
-            let sp = resolver_environment_for_roots(db, std::slice::from_ref(&link_ws));
-            let child_key = ClassKey::new(db, system_file(db, &child_via_link), "Child");
-            inherited_class_members(db, child_key, sp)
-        };
-
-        let r1 = query(&db);
+        let r1 = child_members(&db, &link_ws);
         assert_eq!(
             r1.init_signature().map(|s| s.parameters.len()),
             Some(2),
@@ -717,15 +692,11 @@ mod tests {
 
         // Genuinely change GrandParent's __init__, then sync the *lexical*
         // symlink path (as the client reports on a watch event).
-        fs::write(
-            &gp,
-            "class GrandParent:\n    \"\"\"gp docstring\"\"\"\n    def __init__(self, a, b):\n        pass\n",
-        )
-        .expect("write gp v2");
+        fs::write(&gp, GRAND_PARENT_WITH_B).expect("write gp v2");
         set_mtime(&gp, 2_000_000).expect("bump gp mtime");
         sync_lexical(&mut db, &link_ws.join("gp.py"));
 
-        let r2 = query(&db);
+        let r2 = child_members(&db, &link_ws);
         assert_eq!(
             r2.init_signature().map(|s| s.parameters.len()),
             Some(3),
