@@ -471,3 +471,103 @@ async fn a_dataclass_changes_with_its_base_class_and_its_interpolations() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_message_lists_the_notebooks_that_use_the_name() {
+    let notebook = serde_json::json!({
+        "cells": [{
+            "cell_type": "code",
+            "execution_count": null,
+            "metadata": {},
+            "outputs": [],
+            "source": ["from my_app import Net\n", "Net()"],
+        }],
+        "metadata": { "language_info": { "name": "python" } },
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    });
+    let files = [
+        ("my_app.py", "class Net: ...\n"),
+        ("a.yaml", "_target_: my_app.Net\n"),
+        ("use.ipynb", &notebook.to_string()),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    let expected = [
+        "a.yaml:1: _target_: my_app.Model",
+        "my_app.py:1: class Model: ...",
+    ];
+    assert_eq!(found.unwrap(), expected);
+    let message = "hydrust does not change notebooks. Rename `Net` in `use.ipynb`.";
+    assert_eq!(shown(&mut ctx).await, [message]);
+}
+
+#[tokio::test]
+async fn an_export_of_a_star_import_changes() {
+    let files = [
+        (
+            "my_app/__init__.py",
+            "from .models import *\n\n__all__ = [\"Net\"]\n",
+        ),
+        ("my_app/models.py", "class Net: ...\n"),
+        (
+            "my_app/other.py",
+            "from .models import *\n\nclass Net: ...\n\n__all__ = [\"Net\"]\n",
+        ),
+        ("a.yaml", "_target_: my_app.models.Net\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let found = rename(&mut ctx, "a.yaml", "N|et", "Model").await;
+    let expected = [
+        "a.yaml:1: _target_: my_app.models.Model",
+        "my_app/__init__.py:3: __all__ = [\"Model\"]",
+        "my_app/models.py:1: class Model: ...",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
+fn uncertain_group() -> TestContext {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    with_files(&[
+        ("launch.py", &launcher),
+        ("hydrust.toml", PROJECT),
+        (
+            "my_app.py",
+            "class Net:\n    def __init__(self, encoder): ...\n\nclass Wide(Net):\n    def __init__(self, **kwargs):\n        super().__init__(**kwargs)\n",
+        ),
+        ("conf/config.yaml", "defaults:\n  - model: wide\n"),
+        (
+            "conf/model/wide.yaml",
+            "defaults:\n  - encoder: small\n  - _self_\n_target_: my_app.Wide\n",
+        ),
+        ("conf/model/encoder/small.yaml", "size: 1\n"),
+        ("other.yaml", "_target_: my_app.Net\nencoder: 1\n"),
+    ])
+}
+
+#[tokio::test]
+async fn the_directory_of_an_uncertain_group_needs_confirmation() {
+    let mut ctx = uncertain_group();
+    start(&mut ctx, true).await;
+    let found = rename(&mut ctx, "other.yaml", "|encoder", "backbone").await;
+    let expected = [
+        "conf/model/wide.yaml:2: - backbone: small (?)",
+        "my_app.py:2: def __init__(self, backbone): ...",
+        "other.yaml:2: backbone: 1",
+        "conf/model/encoder -> conf/model/backbone (?)",
+    ];
+    assert_eq!(found.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_message_lists_the_uncertain_directory_if_the_client_cannot_rename_files() {
+    let mut ctx = uncertain_group();
+    start(&mut ctx, false).await;
+    let found = rename(&mut ctx, "other.yaml", "|encoder", "backbone").await;
+    assert!(found.unwrap().iter().all(|change| !change.contains("->")));
+    let message = shown(&mut ctx).await.join(" ");
+    assert!(
+        message.contains("hydrust did not change `encoder` at conf/model/encoder,"),
+        "{message}"
+    );
+}

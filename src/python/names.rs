@@ -126,14 +126,8 @@ impl<'db> NameFinder<'db> {
         Some((definition.file, name.clone()))
     }
 
-    /// Where the module `file` gives `name` its value.
-    pub(crate) fn module_names(&self, file: File, name: &str) -> Vec<TextRange> {
-        let definitions = self.definitions(file);
-        definitions.name_ranges(definitions.module_scope(), name)
-    }
-
     /// The statements of the module `file` that give `name` its value.
-    fn module_symbols(&self, file: File, name: &str) -> Vec<Symbol> {
+    pub(crate) fn module_symbols(&self, file: File, name: &str) -> Vec<Symbol> {
         let definitions = self.definitions(file);
         let scope = definitions.module_scope();
         let found = definitions.name_ranges(scope, name);

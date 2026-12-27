@@ -1,9 +1,9 @@
 //! The places of a name in the Python code of the workspace.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ruff_db::files::File;
-use ruff_db::source::{line_index, source_text};
+use ruff_db::source::{is_notebook, line_index, source_text};
 use ruff_db::system::SystemPath;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Stmt};
@@ -49,6 +49,8 @@ pub(super) struct PythonPlaces<'a> {
     known: HashSet<Symbol>,
     /// The place of each text site.
     pub(super) places: HashMap<Site, Symbol>,
+    /// The notebooks that use a name. The ranges of ty are not those of the JSON on disk.
+    pub(super) notebooks: BTreeSet<String>,
 }
 
 impl<'a> PythonPlaces<'a> {
@@ -61,6 +63,7 @@ impl<'a> PythonPlaces<'a> {
             imports: None,
             known: HashSet::new(),
             places: HashMap::new(),
+            notebooks: BTreeSet::new(),
         }
     }
 
@@ -114,6 +117,13 @@ impl<'a> PythonPlaces<'a> {
         let mut places: HashMap<File, HashSet<TextRange>> = HashMap::new();
         places.entry(symbol.file).or_default().insert(symbol.range);
         for target in found.into_iter().flatten() {
+            if is_notebook(self.db, target.file()) {
+                if let Some(path) = target.file().path(self.db).as_system_path() {
+                    let shown = shown_path(self.db, self.python, path);
+                    self.notebooks.insert(format!("`{shown}`"));
+                }
+                continue;
+            }
             places
                 .entry(target.file())
                 .or_default()
@@ -124,8 +134,8 @@ impl<'a> PythonPlaces<'a> {
             for range in ranges {
                 self.add(mentions, symbol, *file, *range);
             }
-            self.exports(mentions, symbol, *file, ranges);
         }
+        self.exports(mentions, symbol, &places);
         self.overrides(mentions, symbol);
         true
     }
@@ -179,25 +189,40 @@ impl<'a> PythonPlaces<'a> {
         }
     }
 
-    /// If `file` has `symbol` at `ranges`, add the strings in its `__all__`.
+    /// Add the strings in the `__all__` of each module that has `symbol`, which is at `places`.
     fn exports(
         &mut self,
         mentions: &mut Mentions<'_>,
         symbol: Symbol,
-        file: File,
-        ranges: &HashSet<TextRange>,
+        places: &HashMap<File, HashSet<TextRange>>,
     ) {
-        let parsed = parsed_file_for_config(self.db, self.python, file);
-        let mut exports = Exports {
-            wanted: self.wanted,
-            in_all: false,
-            strings: Vec::new(),
-        };
-        exports.visit_body(parsed.suite());
-        let bound = NameFinder::new(self.db, self.python).module_names(file, self.wanted);
-        if bound.iter().any(|range| ranges.contains(range)) {
-            for range in exports.strings {
-                self.add(mentions, symbol, file, range);
+        // ty finds no place in a module that has the name only from a star import.
+        let mut files: HashSet<File> = places.keys().copied().collect();
+        files.extend(workspace_python_files(self.db, self.python).iter());
+        for file in files {
+            if !source_text(self.db, file).as_str().contains(self.wanted) {
+                continue;
+            }
+            let parsed = parsed_file_for_config(self.db, self.python, file);
+            let mut exports = Exports {
+                wanted: self.wanted,
+                in_all: false,
+                strings: Vec::new(),
+            };
+            exports.visit_body(parsed.suite());
+            if exports.strings.is_empty() {
+                continue;
+            }
+            let bound = NameFinder::new(self.db, self.python).module_symbols(file, self.wanted);
+            let is_place = |it: &Symbol| {
+                places
+                    .get(&it.file)
+                    .is_some_and(|ranges| ranges.contains(&it.range))
+            };
+            if bound.iter().any(is_place) {
+                for range in exports.strings {
+                    self.add(mentions, symbol, file, range);
+                }
             }
         }
     }

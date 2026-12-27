@@ -91,7 +91,7 @@ pub fn position(text: &str, cursor: &str) -> Position {
 }
 
 /// Open `path` and rename the name at `cursor`. Gives each line that changes, then each file
-/// that gets a new name. A line with a change that the user has to confirm ends with `(?)`.
+/// that gets a new name. A change that the user has to confirm ends with `(?)`.
 pub async fn rename(
     ctx: &mut TestContext,
     path: &str,
@@ -131,7 +131,12 @@ impl request::Request for RawRename {
 
 fn changes(ctx: &TestContext, edit: serde_json::Value) -> Vec<String> {
     let mut uncertain = Vec::new();
+    let mut uncertain_files = Vec::new();
     for document in edit["documentChanges"].as_array().into_iter().flatten() {
+        if let Some(id) = document["annotationId"].as_str() {
+            assert_eq!(edit["changeAnnotations"][id]["needsConfirmation"], true);
+            uncertain_files.push(Url::parse(document["oldUri"].as_str().unwrap()).unwrap());
+        }
         for text_edit in document["edits"].as_array().into_iter().flatten() {
             if let Some(id) = text_edit["annotationId"].as_str() {
                 assert_eq!(edit["changeAnnotations"][id]["needsConfirmation"], true);
@@ -142,10 +147,15 @@ fn changes(ctx: &TestContext, edit: serde_json::Value) -> Vec<String> {
         }
     }
     let edit = serde_json::from_value(edit).unwrap();
-    changed_lines(ctx, edit, &uncertain)
+    changed_lines(ctx, edit, &uncertain, &uncertain_files)
 }
 
-fn changed_lines(ctx: &TestContext, edit: WorkspaceEdit, uncertain: &[(Url, u32)]) -> Vec<String> {
+fn changed_lines(
+    ctx: &TestContext,
+    edit: WorkspaceEdit,
+    uncertain: &[(Url, u32)],
+    uncertain_files: &[Url],
+) -> Vec<String> {
     let root = ctx.workspace.path().to_path_buf();
     let relative = |uri: &Url| {
         let path = uri.to_file_path().unwrap();
@@ -179,7 +189,11 @@ fn changed_lines(ctx: &TestContext, edit: WorkspaceEdit, uncertain: &[(Url, u32)
                 }
                 DocumentChangeOperation::Op(ResourceOp::Rename(file)) => {
                     let (old, new) = (relative(&file.old_uri), relative(&file.new_uri));
-                    files.push(format!("{old} -> {new}"));
+                    let mark = match uncertain_files.contains(&file.old_uri) {
+                        true => " (?)",
+                        false => "",
+                    };
+                    files.push(format!("{old} -> {new}{mark}"));
                 }
                 other => panic!("unexpected {other:?}"),
             }

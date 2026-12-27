@@ -70,6 +70,15 @@ pub(crate) struct ClientEdits {
     pub(crate) annotations: bool,
 }
 
+impl ClientEdits {
+    /// Whether the client can ask the user to confirm the change of `place`.
+    fn can_confirm(self, place: &Place) -> bool {
+        self.annotations
+            && self.document_changes
+            && (self.rename_files || matches!(place, Place::Text(..)))
+    }
+}
+
 /// The files that are open in the editor.
 #[derive(Clone, Copy)]
 pub(crate) struct OpenFiles<'a> {
@@ -97,6 +106,7 @@ struct Occurrences {
     dependents: BTreeSet<String>,
     /// The `_target_` values whose calls take the name with their `**kwargs`.
     variadic: BTreeSet<String>,
+    notebooks: BTreeSet<String>,
     is_complete: bool,
 }
 
@@ -197,8 +207,19 @@ pub(crate) fn rename_at(
             found.name
         ));
     }
-    if !found.uncertain.is_empty() && !(client.annotations && client.document_changes) {
-        let places = found.uncertain.iter().map(|place| {
+    if !found.notebooks.is_empty() {
+        note.push(format!(
+            "hydrust does not change notebooks. Rename `{}` in {}.",
+            found.name,
+            list(&found.notebooks)
+        ));
+    }
+    let unconfirmed = found.uncertain.iter();
+    let mut unconfirmed = unconfirmed
+        .filter(|place| !client.can_confirm(place))
+        .peekable();
+    if unconfirmed.peek().is_some() {
+        let places = unconfirmed.map(|place| {
             let path = shown_path(db, python, place.path());
             match place {
                 Place::Text(_, (line, ..)) => format!("{path}:{}", line + 1),
@@ -338,6 +359,7 @@ fn occurrences(
         calls: BTreeSet::new(),
         dependents: BTreeSet::new(),
         variadic: BTreeSet::new(),
+        notebooks: std::mem::take(&mut python_places.notebooks),
         is_complete,
     };
     let mut blocked = BTreeSet::new();
@@ -541,8 +563,9 @@ fn workspace_edit(
 ) -> Result<WorkspaceEdit, RenameError> {
     let mut texts: BTreeMap<&SystemPath, Vec<(Range, bool)>> = BTreeMap::new();
     let mut files = Vec::new();
-    let has_annotations = client.annotations && client.document_changes;
-    let uncertain = found.uncertain.iter().filter(|_| has_annotations);
+    let uncertain = found.uncertain.iter();
+    let uncertain = uncertain.filter(|place| client.can_confirm(place));
+    let has_uncertain = uncertain.clone().next().is_some();
     let certain = found.sites.iter().map(|place| (place, true));
     for (place, is_certain) in certain.chain(uncertain.map(|place| (place, false))) {
         match place {
@@ -550,7 +573,9 @@ fn workspace_edit(
                 let range = Range::new(Position::new(*line, *start), Position::new(*line, *end));
                 texts.entry(path).or_default().push((range, is_certain));
             }
-            Place::File(path) | Place::Directory(path) => files.push(path.as_path()),
+            Place::File(path) | Place::Directory(path) => {
+                files.push((path.as_path(), is_certain));
+            }
         }
     }
 
@@ -600,8 +625,8 @@ fn workspace_edit(
     });
     let mut operations: Vec<DocumentChangeOperation> = edits.collect();
     // A path is not valid after the rename of a directory above it.
-    files.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    for path in files {
+    files.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+    for (path, is_certain) in files {
         let new_file = path.file_name().and_then(|name| {
             let extension = name.strip_prefix(found.name.as_str()).unwrap_or_default();
             path.parent()
@@ -615,7 +640,7 @@ fn workspace_edit(
                 old_uri: url(path)?,
                 new_uri: url(&new_file)?,
                 options: None,
-                annotation_id: None,
+                annotation_id: (!is_certain).then(|| UNCERTAIN.to_string()),
             },
         )));
     }
@@ -624,7 +649,6 @@ fn workspace_edit(
         needs_confirmation: Some(true),
         description: Some("Only the running code knows what these names are".to_string()),
     };
-    let has_uncertain = has_annotations && !found.uncertain.is_empty();
     Ok(WorkspaceEdit {
         changes: None,
         document_changes: Some(DocumentChanges::Operations(operations)),
