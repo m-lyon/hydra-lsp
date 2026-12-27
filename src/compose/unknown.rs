@@ -9,7 +9,7 @@ use crate::rules::DiagnosticRule;
 use crate::yaml::MAX_DEPTH;
 
 /// A launch that loads more configs than this is not composed to the end.
-pub(super) const MAX_CONFIGS: usize = 2000;
+pub(crate) const MAX_CONFIGS: usize = 2000;
 
 /// A part of a launch that hydrust does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -58,13 +58,13 @@ pub fn validate_document_in_contexts(
 ) -> Result<Vec<Diagnostic>, String> {
     let parsed = parsed_yaml(db, doc);
     let parsed_content = parsed.result().map_err(str::to_owned)?;
-    let rule = DiagnosticRule::InvalidArgumentType;
-    let checks = (!rule_levels.is_off(rule) && !parsed_content.file_suppressions.contains(&rule))
+    let suppressions = suppressed_rules(parsed_content, rule_levels);
+    let checks = (!suppressions.contains(&DiagnosticRule::InvalidArgumentType))
         .then(|| call_checks(db, doc, python_config, defaults));
     let mut diagnostics = validate_parsed_content(
         db,
         parsed_content,
-        rule_levels,
+        &suppressions,
         python_config,
         checks.as_ref(),
         launches,
@@ -83,7 +83,6 @@ pub fn validate_document_in_contexts(
             )
         });
     }
-    let suppressions = suppressed_rules(parsed_content, rule_levels);
     if !launches.is_composed
         && !launches.can_change
         && !suppressions.contains(&DiagnosticRule::UnsupportedResolver)
@@ -167,10 +166,8 @@ fn target_position(object: &HydraObject) -> (u32, u32) {
 
 /// Validate all targets in a document.
 ///
-/// The rules `rule_levels` turns off are unioned with the file's own
-/// suppressions so the caller can inject globally-disabled rules (e.g. from
-/// user settings) without mutating the cached `ParsedContent`. Diagnostics keep
-/// their built-in severity: [`validate_document_in_contexts`] applies the configured ones.
+/// The rules in `suppressions` are off. Diagnostics keep their built-in severity:
+/// [`validate_document_in_contexts`] applies the configured ones.
 ///
 /// `call_checks`, from [`call_checks`](crate::python::call_check::call_checks) for the
 /// same document, adds the argument type diagnostics. The argument rules skip the nodes
@@ -178,23 +175,21 @@ fn target_position(object: &HydraObject) -> (u32, u32) {
 pub(crate) fn validate_parsed_content(
     db: &dyn ty_python_semantic::Db,
     parsed_content: &ParsedContent,
-    rule_levels: &RuleSeverities,
+    suppressions: &HashSet<DiagnosticRule>,
     python_config: PythonConfig,
     call_checks: Option<&DocumentCallChecks>,
     launches: &DocumentLaunches,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
-    let suppressions = suppressed_rules(parsed_content, rule_levels);
-
     diagnostics.extend(validate_instantiate_directives(
         &parsed_content.instantiate_directives,
-        &suppressions,
+        suppressions,
     ));
 
     for (index, target) in parsed_content.hydra_objects.iter().enumerate() {
         let (target_diagnostics, definition_info) =
-            validate_target(db, target, &suppressions, python_config);
+            validate_target(db, target, suppressions, python_config);
         diagnostics.extend(target_diagnostics);
         let checked_in_launch =
             launches.can_change || launches.composed.contains(&target_position(target));
@@ -204,12 +199,12 @@ pub(crate) fn validate_parsed_content(
                 index,
                 definition_info.as_ref(),
                 call_checks,
-                &suppressions,
+                suppressions,
             ));
         }
-        diagnostics.extend(validate_hydra_keywords(target, &suppressions));
+        diagnostics.extend(validate_hydra_keywords(target, suppressions));
         if !checked_in_launch {
-            diagnostics.extend(missing_value_diagnostics(target, &suppressions));
+            diagnostics.extend(missing_value_diagnostics(target, suppressions));
         }
     }
 
@@ -360,7 +355,7 @@ mod tests {
         let diagnostics = validate_parsed_content(
             &db,
             &parsed_content,
-            &RuleSeverities::default(),
+            &parsed_content.file_suppressions,
             config,
             None,
             &DocumentLaunches::default(),
@@ -447,7 +442,7 @@ mod tests {
         let diagnostics = validate_parsed_content(
             &db,
             &parsed_content,
-            &RuleSeverities::default(),
+            &parsed_content.file_suppressions,
             config,
             None,
             &DocumentLaunches::default(),
@@ -482,7 +477,7 @@ mod tests {
         let diagnostics = validate_parsed_content(
             &db,
             &parsed_content,
-            &RuleSeverities::default(),
+            &parsed_content.file_suppressions,
             config,
             None,
             &DocumentLaunches::default(),
@@ -517,7 +512,7 @@ mod tests {
         let diagnostics = validate_parsed_content(
             &db,
             &parsed_content,
-            &RuleSeverities::default(),
+            &parsed_content.file_suppressions,
             config,
             None,
             &DocumentLaunches::default(),
@@ -621,7 +616,7 @@ mod tests {
         let diagnostics = validate_parsed_content(
             &db,
             &parsed_content,
-            &RuleSeverities::default(),
+            &parsed_content.file_suppressions,
             config,
             None,
             &DocumentLaunches::default(),
@@ -651,7 +646,7 @@ mod tests {
         let diagnostics = validate_parsed_content(
             &db,
             &parsed_content,
-            &RuleSeverities::default(),
+            &parsed_content.file_suppressions,
             config,
             None,
             &DocumentLaunches::default(),

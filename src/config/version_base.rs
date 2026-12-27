@@ -28,17 +28,18 @@ pub enum VersionBase {
 }
 
 impl VersionBase {
-    /// Read the `version_base` argument of `@hydra.main`. `None` means the argument is not
-    /// given. `Some(None)` is the literal `None`. `Some(Some(text))` is a string literal.
-    pub fn from_argument(argument: Option<Option<&str>>) -> Self {
-        match argument {
-            None => Self::Compat,
-            Some(None) => Self::Current,
-            Some(Some(text)) => match major_minor(text) {
-                Some(version) if version < (1, 2) => Self::Compat,
-                Some(_) => Self::Current,
-                None => Self::Unknown,
-            },
+    /// What Hydra uses when a call has no `version_base` argument.
+    pub const NOT_GIVEN: Self = Self::Compat;
+
+    /// Read the string of a `version_base` argument, or `None` for the literal `None`.
+    pub fn from_argument(argument: Option<&str>) -> Self {
+        let Some(text) = argument else {
+            return Self::Current;
+        };
+        match major_minor(text) {
+            Some(version) if version < (1, 2) => Self::Compat,
+            Some(_) => Self::Current,
+            None => Self::Unknown,
         }
     }
 
@@ -92,15 +93,14 @@ mod tests {
     #[test]
     fn reads_each_form_of_the_argument() {
         let cases = [
-            (None, VersionBase::Compat),
-            (Some(None), VersionBase::Current),
-            (Some(Some("1.1")), VersionBase::Compat),
-            (Some(Some("1.2")), VersionBase::Current),
-            (Some(Some("1.3")), VersionBase::Current),
-            (Some(Some("1.3.2")), VersionBase::Current),
-            (Some(Some("1.2.0.dev2")), VersionBase::Current),
-            (Some(Some("2")), VersionBase::Current),
-            (Some(Some("latest")), VersionBase::Unknown),
+            (None, VersionBase::Current),
+            (Some("1.1"), VersionBase::Compat),
+            (Some("1.2"), VersionBase::Current),
+            (Some("1.3"), VersionBase::Current),
+            (Some("1.3.2"), VersionBase::Current),
+            (Some("1.2.0.dev2"), VersionBase::Current),
+            (Some("2"), VersionBase::Current),
+            (Some("latest"), VersionBase::Unknown),
         ];
         for (argument, expected) in cases {
             assert_eq!(

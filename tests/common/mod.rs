@@ -24,23 +24,14 @@ use tower_lsp::{LspService, Server, jsonrpc, lsp_types};
 
 use hydrust::{HydraLspBackend, NegotiatedFeatures};
 
-fn encode_message(content_type: Option<&str>, message: &str) -> String {
-    let content_type = content_type
-        .map(|data| format!("\r\nContent-Type: {data}"))
-        .unwrap_or_default();
-    format!(
-        "Content-Length: {}{}\r\n\r\n{}",
-        message.len(),
-        content_type,
-        message
-    )
+fn encode_message(message: &str) -> String {
+    format!("Content-Length: {}\r\n\r\n{message}", message.len())
 }
 
 pub enum TestWorkspace {
     Simple,
     Diagnostics,
     Nested,
-    Editable,
     Reexport,
     Types,
 }
@@ -51,7 +42,6 @@ impl AsRef<str> for TestWorkspace {
             TestWorkspace::Simple => "simple",
             TestWorkspace::Diagnostics => "diagnostics",
             TestWorkspace::Nested => "nested",
-            TestWorkspace::Editable => "editable",
             TestWorkspace::Reexport => "reexport",
             TestWorkspace::Types => "types",
         }
@@ -106,7 +96,7 @@ impl TestContext {
         eprintln!("\nsending: {content}");
         std::io::stderr().flush().unwrap();
         self.request_tx
-            .write_all(encode_message(None, &content).as_bytes())
+            .write_all(encode_message(&content).as_bytes())
             .await
             .unwrap();
     }
@@ -395,7 +385,7 @@ impl TestContext {
         eprintln!("\nreplying: {content}");
         std::io::stderr().flush().unwrap();
         self.request_tx
-            .write_all(encode_message(None, &content).as_bytes())
+            .write_all(encode_message(&content).as_bytes())
             .await
             .unwrap();
     }

@@ -54,7 +54,7 @@ impl DocumentLaunches {
 
 /// How the editor shows the diagnostics of launches in a document.
 pub struct EditorLaunches<'a> {
-    pub known: OpenLaunches<'a>,
+    pub known: &'a OpenLaunches<'a>,
     pub defaults: InstantiateDefaults,
     pub rule_levels: &'a RuleSeverities,
     /// Whether the client shows `relatedInformation`.

@@ -6,14 +6,11 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
 
-use crate::compose::{ConfigFile, FoundConfig, Resolution, resolve_default};
+use crate::compose::{ConfigFile, FoundConfig, MAX_CONFIGS, Resolution, resolve_default};
 use crate::config::{Context, OpenDocuments, Override, parent_group};
 use crate::launch_code::{Stored, StoredConfig};
 use crate::python::environment::PythonConfig;
 use crate::yaml::DefaultKind;
-
-/// A walk stops here and gives [`Reach::Uncertain`].
-const MAX_CONFIGS: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {

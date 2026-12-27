@@ -49,6 +49,14 @@ impl Scalar {
         }
     }
 
+    /// The bool OmegaConf loads for this scalar. Plain `yes` and `off` are bools.
+    pub(crate) fn as_bool(&self) -> Option<bool> {
+        match self.config_value() {
+            ConfigScalar::Bool(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Whether this is OmegaConf's MISSING marker.
     pub fn is_missing(&self) -> bool {
         self.text == MISSING

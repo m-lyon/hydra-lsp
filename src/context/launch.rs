@@ -195,11 +195,6 @@ impl Launch {
         Self::parse(&split_arguments(text)?)
     }
 
-    /// Whether the launch states nothing: no flag and no override.
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
     /// The contexts of this launch: one, or one per combination of the choices of its
     /// comma lists.
     ///
@@ -311,8 +306,7 @@ mod tests {
         assert_eq!(long.config_dir.as_deref(), Some("x"));
         assert_eq!(long.main.as_deref(), Some("app.cli:main"));
 
-        assert!(launch("").is_empty());
-        assert!(!launch("a=b").is_empty());
+        assert_eq!(launch(""), Launch::default());
     }
 
     #[test]

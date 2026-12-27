@@ -126,13 +126,6 @@ impl<T> KeywordValue<T> {
         }
     }
 
-    pub fn known(&self) -> Option<&T> {
-        match self {
-            KeywordValue::Known(value) => Some(value),
-            KeywordValue::Unknown | KeywordValue::Invalid => None,
-        }
-    }
-
     /// `None` if the value is not valid.
     pub(super) fn setting(self) -> Option<Setting<T>> {
         match self {

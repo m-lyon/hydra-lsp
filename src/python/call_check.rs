@@ -13,7 +13,7 @@ use ty_python_semantic::types::Type;
 use super::definition::{TargetString, resolved_definition};
 use super::environment::{PythonConfig, program};
 use super::model::DefinitionInfo;
-use super::value_type::{ContainerTypes, argument_value};
+use super::value_type::{ContainerTypes, ValueTypes};
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{ConfigValue, ConvertMode, HydraObject, InstantiateDefaults};
 
@@ -174,15 +174,14 @@ impl<'db> CallChecker<'_, 'db> {
         convert: Option<ConvertMode>,
         built: &[Type<'db>],
     ) -> ArgValue<'db> {
-        argument_value(
-            self.db,
-            self.env,
-            &self.containers,
-            value,
+        let types = ValueTypes {
+            db: self.db,
+            env: self.env,
+            containers: &self.containers,
             convert,
-            object.is_recursive(self.defaults),
-            &|child: usize| built[child],
-        )
+            recursive: object.is_recursive(self.defaults),
+        };
+        types.argument(value, &|child: usize| built[child])
     }
 
     fn mismatch(

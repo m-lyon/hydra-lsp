@@ -7,7 +7,7 @@ use saphyr_parser::{Event, Marker, Parser, ScanError, Span, SpannedEventReceiver
 use std::collections::HashMap;
 
 use super::interpolation::is_interpolation;
-use super::scalar::{ConfigScalar, Scalar};
+use super::scalar::Scalar;
 
 /// The deepest nesting of collections that is read. Deeper ones could overflow the stack.
 pub(crate) const MAX_DEPTH: usize = 128;
@@ -295,10 +295,7 @@ pub(super) fn scalar_of(
 
 /// The bool OmegaConf loads for `node`, which follows YAML 1.1: plain `yes` and `off` are bools.
 pub(super) fn bool_of(node: &MarkedYamlOwned, scalars: &HashMap<usize, Scalar>) -> Option<bool> {
-    match scalar_of(node, scalars)?.config_value() {
-        ConfigScalar::Bool(value) => Some(value),
-        _ => None,
-    }
+    scalar_of(node, scalars)?.as_bool()
 }
 
 pub(super) fn is_interpolated(node: &MarkedYamlOwned) -> bool {

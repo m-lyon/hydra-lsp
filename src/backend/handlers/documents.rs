@@ -16,7 +16,7 @@ impl HydraLspBackend {
         }
         self.outbox
             .log(MessageType::INFO, format!("Document opened: {}", uri));
-        self.refresh_after_open_or_close(&uri, true).await;
+        self.publish_and_refresh_dependents(&uri).await;
     }
 
     pub(super) async fn did_change_notification(&self, params: DidChangeTextDocumentParams) {
@@ -34,7 +34,7 @@ impl HydraLspBackend {
         }
         self.outbox
             .log(MessageType::INFO, format!("Document changed: {}", uri));
-        self.refresh_after_edit(&uri).await;
+        self.publish_and_refresh_dependents(&uri).await;
     }
 
     pub(super) async fn did_save_notification(&self, params: DidSaveTextDocumentParams) {
@@ -69,6 +69,6 @@ impl HydraLspBackend {
             .log(MessageType::INFO, format!("Document closed: {}", uri));
 
         // The other open documents now read this file from disk.
-        self.refresh_after_open_or_close(&uri, false).await;
+        self.refresh_dependents(&uri).await;
     }
 }

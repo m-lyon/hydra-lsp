@@ -6,9 +6,10 @@ use std::fmt;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{Decorator, Expr, Stmt};
 
-use super::python_names::{PythonNames, argument, has_unpacking};
+use super::python_names::{PythonNames, argument};
 use crate::config::{SearchPathRoot, VersionBase, search_path_root};
 use crate::python::environment::PythonConfig;
+use crate::python::extract::has_unpacking;
 use crate::python::modules::module_file_for_config;
 use crate::python::reachable::parsed_file_for_config;
 
@@ -22,11 +23,7 @@ pub struct HydraMain {
     /// The Python file that holds the function.
     pub file: SystemPathBuf,
     pub function: String,
-    /// As written: a directory relative to `file`, or a `pkg://` package. `None` when the
-    /// decorator gives none.
-    pub config_path: Option<String>,
-    /// Whether the decorator writes `config_path`, also as `None`.
-    pub config_path_given: bool,
+    pub config_path: ConfigPathArgument,
     pub config_name: Option<String>,
     /// Unknown when the argument is not a literal.
     pub version_base: VersionBase,
@@ -36,10 +33,24 @@ pub struct HydraMain {
 
 impl HydraMain {
     pub fn config_root(&self) -> Option<SearchPathRoot> {
-        let config_path = self
-            .config_path_given
-            .then_some(self.config_path.as_deref());
-        config_root(&self.file, config_path, self.version_base)
+        config_root(&self.file, &self.config_path, self.version_base)
+    }
+}
+
+/// The `config_path` argument of a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigPathArgument {
+    NotGiven,
+    /// The literal `None`, or a value that is not read.
+    None,
+    /// As written: a directory relative to the Python file, or a `pkg://` package.
+    Text(String),
+}
+
+impl ConfigPathArgument {
+    /// The argument with the text `text`. `None` for one that has no text.
+    pub(super) fn given(text: Option<&str>) -> Self {
+        text.map_or(Self::None, |text| Self::Text(text.to_string()))
     }
 }
 
@@ -49,15 +60,15 @@ impl HydraMain {
 /// 1.2 no directory.
 pub(super) fn config_root(
     file: &SystemPath,
-    config_path: Option<Option<&str>>,
+    config_path: &ConfigPathArgument,
     version_base: VersionBase,
 ) -> Option<SearchPathRoot> {
     let directory = file.parent()?;
     match (config_path, version_base) {
-        (Some(config_path), _) => Some(search_path_root(config_path?, directory)),
-        (None, VersionBase::Current) => None,
-        (None, VersionBase::Compat) => Some(SearchPathRoot::Directory(directory.to_path_buf())),
-        (None, VersionBase::Unknown) => Some(SearchPathRoot::Unsupported(
+        (ConfigPathArgument::Text(text), _) => Some(search_path_root(text, directory)),
+        (ConfigPathArgument::None, _) | (_, VersionBase::Current) => None,
+        (_, VersionBase::Compat) => Some(SearchPathRoot::Directory(directory.to_path_buf())),
+        (_, VersionBase::Unknown) => Some(SearchPathRoot::Unsupported(
             "the default `config_path` of `@hydra.main`".to_string(),
         )),
     }
@@ -166,10 +177,9 @@ pub(super) fn read_decorator<'a>(
     let mut main = HydraMain {
         file: path.to_path_buf(),
         function: function.to_string(),
-        config_path: None,
-        config_path_given: false,
+        config_path: ConfigPathArgument::NotGiven,
         config_name: None,
-        version_base: VersionBase::from_argument(None),
+        version_base: VersionBase::NOT_GIVEN,
         unread: Vec::new(),
     };
     let Expr::Call(call) = &decorator.expression else {
@@ -186,11 +196,13 @@ pub(super) fn read_decorator<'a>(
         if literal.is_none() {
             main.unread.push(name);
         }
-        literal?.text().map(str::to_string)
+        literal?.text()
     };
-    main.config_path = text(CONFIG_PATH, 0);
-    main.config_name = text(CONFIG_NAME, 1);
-    main.config_path_given = argument(call, CONFIG_PATH, 0).is_some();
+    let config_path = text(CONFIG_PATH, 0);
+    main.config_name = text(CONFIG_NAME, 1).map(str::to_string);
+    if argument(call, CONFIG_PATH, 0).is_some() {
+        main.config_path = ConfigPathArgument::given(config_path);
+    }
     main.version_base = names.version_base(call, 2);
     main
 }
@@ -210,7 +222,11 @@ mod tests {
 
     fn arguments(source: &str) -> (Option<String>, Option<String>) {
         let main = read(source, "app.cli:main").unwrap();
-        (main.config_path, main.config_name)
+        let config_path = match main.config_path {
+            ConfigPathArgument::Text(text) => Some(text),
+            _ => None,
+        };
+        (config_path, main.config_name)
     }
 
     fn text(text: &str) -> Option<String> {
@@ -317,7 +333,7 @@ mod tests {
         );
 
         let package = HydraMain {
-            config_path: text("pkg://app.conf"),
+            config_path: ConfigPathArgument::Text("pkg://app.conf".to_string()),
             ..main
         };
         assert_eq!(

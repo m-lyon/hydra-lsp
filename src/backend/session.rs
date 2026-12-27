@@ -10,6 +10,7 @@ use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::Url;
 
 use super::HydraLspBackend;
+use crate::backend::capabilities::DiagnosticDelivery;
 use crate::config::{OpenSet, add_editor_document};
 use crate::database::HydraDatabase;
 use crate::python::environment::{PythonConfig, resolver_environment};
@@ -117,10 +118,9 @@ impl HydraLspBackend {
     /// after it. A pull client that cannot be told to pull again gets them once, after it.
     fn shows_diagnostics_twice(&self) -> bool {
         let features = self.settings.read().features;
-        let negotiated = self.negotiated();
         features.diagnostics
             && features.config_store
-            && (!negotiated.pull_diagnostics || negotiated.diagnostic_refresh)
+            && self.negotiated().diagnostic_delivery() != DiagnosticDelivery::PullOnly
     }
 
     /// Take a cheap snapshot of the analysis state for use on a worker thread.

@@ -12,7 +12,7 @@ mod python_location;
 mod rules;
 mod yaml;
 
-pub use crate::config::{NoOpenDocuments, OpenSet, SearchPathRoot};
+pub use crate::config::{NoOpenDocuments, SearchPathRoot};
 pub use crate::context::{
     FileContext, FileContexts, Launch, ProjectFile, WildcardOptions, is_launch_flag,
     is_override_argument, load_project_file, long_flag,
@@ -32,6 +32,6 @@ pub use python::model::{DefinitionInfo, ResolveError, ResolvedDefinition};
 pub use rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 pub use yaml::document::{Document, parsed_yaml};
 pub use yaml::{
-    CompletionContext, ConvertMode, HydraObject, InstantiateDefaults, is_hydra_text, is_yaml_path,
-    parse as parse_yaml,
+    CompletionContext, ConvertMode, HydraObject, InstantiateDefaults, KeywordValue, is_hydra_text,
+    is_yaml_path, parse as parse_yaml,
 };

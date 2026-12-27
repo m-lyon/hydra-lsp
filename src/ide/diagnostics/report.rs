@@ -4,7 +4,6 @@
 use super::diagnostic::rule_diagnostic;
 use super::document_launches::EditorLaunches;
 use super::{DocumentContexts, validate_document_in_contexts};
-use crate::config::OpenSet;
 use crate::database::HydraDatabase;
 use crate::ide::launches::OpenLaunches;
 use crate::python::environment::PythonConfig;
@@ -13,17 +12,16 @@ use crate::yaml::document::{Document, is_hydra_file};
 use crate::yaml::{InstantiateDefaults, line_range};
 use tower_lsp::lsp_types::*;
 
-/// The diagnostics for a `Document`
+/// The diagnostics of `doc`, with those of the launches in `known` that load it.
 pub(crate) fn document_diagnostics(
     db: &HydraDatabase,
     doc: Document,
     rule_levels: &RuleSeverities,
     defaults: InstantiateDefaults,
     python_config: PythonConfig,
-    open: &OpenSet,
+    known: &OpenLaunches,
     related_information: bool,
 ) -> Vec<Diagnostic> {
-    let known = OpenLaunches::new(db, python_config, open);
     let contexts = known.contexts(db, python_config, doc);
     let editor = EditorLaunches {
         known,
@@ -31,13 +29,14 @@ pub(crate) fn document_diagnostics(
         rule_levels,
         related_information,
     };
-    let launches = editor.document_launches(db, python_config, doc, contexts.as_ref());
-    if !launches.reach(contexts.as_ref()) && !is_hydra_file(db, doc) {
+    let launches = editor.document_launches(db, python_config, doc, contexts.as_deref());
+    if !launches.reach(contexts.as_deref()) && !is_hydra_file(db, doc) {
         return Vec::new();
     }
-    let document = contexts
-        .as_ref()
-        .map(|contexts| DocumentContexts { contexts, open });
+    let document = contexts.as_deref().map(|contexts| DocumentContexts {
+        contexts,
+        open: known.open,
+    });
     let validated = validate_document_in_contexts(
         db,
         doc,
@@ -123,7 +122,7 @@ mod tests {
 
     use super::*;
     use crate::compose::test_support::Fixture;
-    use crate::config::add_editor_document;
+    use crate::config::{OpenSet, add_editor_document};
     use crate::python::test_support::{write_file, write_venv};
 
     // --- Pull-diagnostic report helpers ---
@@ -217,7 +216,8 @@ mod tests {
             python.set_is_searching_packages(&mut db).to(is_searching);
             let levels = RuleSeverities::default();
             let defaults = InstantiateDefaults::default();
-            let of = |doc| document_diagnostics(&db, doc, &levels, defaults, python, &open, true);
+            let known = OpenLaunches::new(&db, python, &open);
+            let of = |doc| document_diagnostics(&db, doc, &levels, defaults, python, &known, true);
             let shown = |found: Diagnostic| {
                 let Some(NumberOrString::String(rule)) = found.code else {
                     panic!("a diagnostic with no rule");

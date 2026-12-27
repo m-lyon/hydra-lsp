@@ -13,15 +13,16 @@ use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use super::main_decorator::{config_root, is_hydra_main, read_decorator};
+use super::main_decorator::{ConfigPathArgument, config_root, is_hydra_main, read_decorator};
 use super::python_files::{mentions, python_files};
-use super::python_names::{OVERRIDES, PythonNames, argument, has_unpacking};
+use super::python_names::{OVERRIDES, PythonNames, argument};
 use super::scope::{Scope, function_name, is_within};
 use crate::config::{
     ConfigSearchPath, Context, EntryCode, EntryPoint, Override, SearchPathRoot, VersionBase,
-    strip_extension,
+    slashed, strip_extension,
 };
 use crate::python::environment::PythonConfig;
+use crate::python::extract::has_unpacking;
 use crate::python::reachable::parsed_file_for_config;
 use crate::rules::DiagnosticRule;
 use crate::yaml::inline_suppressions;
@@ -226,7 +227,7 @@ impl<'a> LaunchFinder<'a> {
             .collect();
         let path = self.path.strip_prefix(self.base).unwrap_or(self.path);
         PythonCall {
-            path: path.as_str().replace('\\', "/"),
+            path: slashed(path),
             line: first as u32 + 1,
             is_main,
             ignored,
@@ -243,20 +244,19 @@ impl<'a> LaunchFinder<'a> {
             return None;
         }
         let config_path = match argument(call, "config_path", 0) {
-            Some(value) => Some(self.names.literal(value)?.text()),
-            None => None,
+            Some(value) => ConfigPathArgument::given(self.names.literal(value)?.text()),
+            None => ConfigPathArgument::NotGiven,
         };
         // Hydra rejects an absolute path here.
-        if config_path
-            .flatten()
-            .is_some_and(|path| SystemPath::new(path).is_absolute())
+        if let ConfigPathArgument::Text(path) = &config_path
+            && SystemPath::new(path).is_absolute()
         {
             return None;
         }
         let version_base = self.names.version_base(call, 3);
         Some(Initialized {
             // `initialize` reads `config_path` as `@hydra.main` does.
-            root: config_root(self.path, config_path, version_base),
+            root: config_root(self.path, &config_path, version_base),
             version_base,
         })
     }
@@ -428,7 +428,7 @@ mod tests {
                     .map(|found| match found {
                         SearchPathRoot::Directory(path) => {
                             let relative = path.strip_prefix(&root).unwrap_or(path);
-                            relative.as_str().replace('\\', "/")
+                            slashed(relative)
                         }
                         SearchPathRoot::Package(package) => format!("pkg://{package}"),
                         SearchPathRoot::Unsupported(text) => format!("unsupported {text}"),

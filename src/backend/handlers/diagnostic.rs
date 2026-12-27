@@ -3,10 +3,11 @@
 
 use std::sync::atomic::Ordering;
 
-use ruff_db::system::SystemPathBuf;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::jsonrpc::Result;
 
 use crate::backend::HydraLspBackend;
+use crate::backend::capabilities::DiagnosticDelivery;
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
 use crate::config::path_key;
@@ -19,28 +20,6 @@ use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 use crate::yaml::is_yaml_path;
 use tower_lsp::lsp_types::*;
-
-/// What to do with the result of the diagnostics validation task.
-#[derive(Debug, PartialEq, Eq)]
-enum DiagAction {
-    /// Publish these diagnostics to the client.
-    Publish(Vec<Diagnostic>),
-    /// Do nothing — the round was superseded (cancelled) or the receiver was
-    /// dropped. Leaves any previously published diagnostics intact.
-    Skip,
-    /// The task panicked; log the message and publish nothing.
-    LogPanic(String),
-}
-
-/// Map a diagnostics task outcome to a [`DiagAction`]. Pure so it can be tested
-/// without a live `Client` or rayon pool.
-fn classify_diag_outcome(outcome: PoolOutcome<Vec<Diagnostic>>) -> DiagAction {
-    match outcome {
-        PoolOutcome::Completed(diagnostics) => DiagAction::Publish(diagnostics),
-        PoolOutcome::Cancelled => DiagAction::Skip,
-        PoolOutcome::Panicked(msg) => DiagAction::LogPanic(msg),
-    }
-}
 
 impl HydraLspBackend {
     /// Pull diagnostics: answer a `textDocument/diagnostic` request.
@@ -77,15 +56,15 @@ impl HydraLspBackend {
             .run_document_job(&self.worker_pool, snapshot, doc, job)
             .await;
 
-        match classify_diag_outcome(outcome) {
-            DiagAction::Publish(diagnostics) => Ok(build_diagnostic_report(
+        match outcome {
+            PoolOutcome::Completed(diagnostics) => Ok(build_diagnostic_report(
                 diagnostics,
                 params.previous_result_id.as_deref(),
             )),
             // A newer revision superseded this round. Tell the client to re-pull
             // instead of retrying server-side.
-            DiagAction::Skip => Err(server_cancelled_error()),
-            DiagAction::LogPanic(msg) => {
+            PoolOutcome::Cancelled => Err(server_cancelled_error()),
+            PoolOutcome::Panicked(msg) => {
                 tracing::error!(%msg, "validate_document task panicked (pull)");
                 Ok(empty_full_report())
             }
@@ -107,16 +86,16 @@ impl HydraLspBackend {
         let has_partial_diagnostics = self.has_partial_diagnostics.clone();
         move |db, python_config| {
             let open = open_set(&docs, db);
+            let known = OpenLaunches::new(db, python_config, &open);
             let diagnostics = document_diagnostics(
                 db,
                 doc,
                 &rule_levels,
                 defaults,
                 python_config,
-                &open,
+                &known,
                 related_information,
             );
-            let known = OpenLaunches::new(db, python_config, &open);
             launch_files.insert(doc, known.launch_files(db, python_config, doc));
             if known.can_change(db, python_config) {
                 has_partial_diagnostics.store(true, Ordering::Relaxed);
@@ -153,69 +132,35 @@ impl HydraLspBackend {
         self.publish_diagnostics_for_document(uri).await;
     }
 
-    /// After a document is edited: publish its diagnostics, for a push client and while
-    /// diagnostics are enabled, and refresh the open documents that depend on it. A
-    /// document that is not a Hydra file gets an empty list, which clears what was
-    /// published before.
-    pub(super) async fn refresh_after_edit(&self, uri: &Url) {
+    /// After a document is opened or edited: publish its diagnostics, for a push client and while
+    /// diagnostics are enabled, and refresh the open documents that depend on it. A document
+    /// that is not a Hydra file gets an empty list, which clears what was published before.
+    pub(super) async fn publish_and_refresh_dependents(&self, uri: &Url) {
         if self.settings.read().features.diagnostics {
             self.publish_diagnostics_if_needed(uri).await;
         }
         self.refresh_dependents(uri).await;
     }
 
-    /// After a document is opened or closed: publish its diagnostics, for a push client and
-    /// while diagnostics are enabled, and refresh the open documents that depend on it.
-    pub(super) async fn refresh_after_open_or_close(&self, uri: &Url, opened: bool) {
-        if opened && self.settings.read().features.diagnostics {
-            self.publish_diagnostics_if_needed(uri).await;
-        }
-        self.refresh_dependents(uri).await;
-    }
-
     /// Refresh the diagnostics and semantic tokens of the other open documents that can
-    /// depend on the config `uri`. A pull client re-pulls all of them. Retries a cancelled search, because an
-    /// edit to any document cancels it.
-    async fn refresh_dependents(&self, uri: &Url) {
-        let Ok(path) = uri.to_file_path() else {
-            return;
-        };
-        let Some(path) = SystemPathBuf::from_path_buf(path)
+    /// depend on the config `uri`. A pull client re-pulls all of them.
+    pub(super) async fn refresh_dependents(&self, uri: &Url) {
+        let path = uri
+            .to_file_path()
             .ok()
-            .filter(|p| is_yaml_path(p.as_std_path()))
-        else {
+            .and_then(|path| SystemPathBuf::from_path_buf(path).ok())
+            .filter(|path| is_yaml_path(path.as_std_path()));
+        let Some(path) = path else {
             return;
         };
         let negotiated = self.negotiated();
-        let refresh_diagnostics = self.settings.read().features.diagnostics
-            && (!negotiated.pull_diagnostics || negotiated.diagnostic_refresh);
+        let delivery = negotiated.diagnostic_delivery();
+        let refresh_diagnostics =
+            self.settings.read().features.diagnostics && delivery != DiagnosticDelivery::PullOnly;
         if !refresh_diagnostics && !negotiated.semantic_tokens_refresh {
             return;
         }
-        if self.worker_pool.get().is_none() {
-            return;
-        }
-        let mut searched_version = None;
-        let dependents = loop {
-            let Some(SessionSnapshot { db, python_config }) = self.snapshot() else {
-                return;
-            };
-            // A newer edit of `uri` runs its own search.
-            let version = self.document(uri).map(|doc| doc.version(&db));
-            if *searched_version.get_or_insert(version) != version {
-                return;
-            }
-            let job = self.dependents_job(uri.clone(), path.clone(), python_config);
-            let outcome = spawn_on_pool(&self.worker_pool, db, job).await;
-            match PoolOutcome::from_received(outcome) {
-                PoolOutcome::Completed(dependents) => break dependents,
-                PoolOutcome::Cancelled => continue,
-                PoolOutcome::Panicked(msg) => {
-                    tracing::error!(%msg, "dependents task panicked");
-                    return;
-                }
-            }
-        };
+        let dependents = self.find_dependents(uri, &path).await.unwrap_or_default();
         if dependents.is_empty() {
             return;
         }
@@ -225,16 +170,36 @@ impl HydraLspBackend {
         if !refresh_diagnostics {
             return;
         }
-        if negotiated.pull_diagnostics {
-            self.outbox.workspace_diagnostic_refresh();
-            return;
+        match delivery {
+            DiagnosticDelivery::Push => self.publish_documents(&dependents).await,
+            DiagnosticDelivery::PullWithRefresh => self.outbox.workspace_diagnostic_refresh(),
+            DiagnosticDelivery::PullOnly => {}
         }
-        futures::future::join_all(
-            dependents
-                .iter()
-                .map(|uri| self.publish_diagnostics_for_document(uri)),
-        )
-        .await;
+    }
+
+    /// The open documents to refresh after a change to the config `uri`, which is at `path`.
+    /// Retries a cancelled search, because an edit to any document cancels it. `None` when there
+    /// is no result, or when a newer edit of `uri` runs its own search.
+    async fn find_dependents(&self, uri: &Url, path: &SystemPath) -> Option<Vec<Url>> {
+        self.worker_pool.get()?;
+        let mut searched_version = None;
+        loop {
+            let SessionSnapshot { db, python_config } = self.snapshot()?;
+            let version = self.document(uri).map(|doc| doc.version(&db));
+            if *searched_version.get_or_insert(version) != version {
+                return None;
+            }
+            let job = self.dependents_job(uri.clone(), path.to_path_buf(), python_config);
+            let outcome = spawn_on_pool(&self.worker_pool, db, job).await;
+            match PoolOutcome::from_received(outcome) {
+                PoolOutcome::Completed(dependents) => return Some(dependents),
+                PoolOutcome::Cancelled => continue,
+                PoolOutcome::Panicked(msg) => {
+                    tracing::error!(%msg, "dependents task panicked");
+                    return None;
+                }
+            }
+        }
     }
 
     /// The job that finds the open documents to refresh after a change to `changed`, the
@@ -279,12 +244,14 @@ impl HydraLspBackend {
                     .collect()
             })
             .unwrap_or_default();
-        futures::future::join_all(
-            open_uris
-                .iter()
-                .map(|uri| self.publish_diagnostics_for_document(uri)),
-        )
-        .await;
+        self.publish_documents(&open_uris).await;
+    }
+
+    async fn publish_documents(&self, uris: &[Url]) {
+        let published = uris
+            .iter()
+            .map(|uri| self.publish_diagnostics_for_document(uri));
+        futures::future::join_all(published).await;
     }
 
     /// Publish diagnostics for a document (push fallback for non-pull clients).
@@ -320,14 +287,14 @@ impl HydraLspBackend {
             if !self.is_latest_push_round(uri, round) {
                 return;
             }
-            match classify_diag_outcome(outcome) {
-                DiagAction::Publish(diagnostics) => {
+            match outcome {
+                PoolOutcome::Completed(diagnostics) => {
                     self.outbox
                         .publish_diagnostics(uri.clone(), diagnostics, None);
                     return;
                 }
-                DiagAction::Skip => continue,
-                DiagAction::LogPanic(msg) => {
+                PoolOutcome::Cancelled => continue,
+                PoolOutcome::Panicked(msg) => {
                     tracing::error!(%msg, "validate_document task panicked (push)");
                     return;
                 }
@@ -373,51 +340,20 @@ mod tests {
     use crate::database::tests::TestDb;
     use crate::yaml::document;
 
-    // --- Test B: classify_diag_outcome (pure) ---
-
     #[test]
-    fn classify_publishes_on_completion() {
-        let diags: Vec<Diagnostic> = vec![Diagnostic::default()];
-        assert_eq!(
-            classify_diag_outcome(PoolOutcome::Completed(diags.clone())),
-            DiagAction::Publish(diags)
-        );
-    }
-
-    #[test]
-    fn classify_skips_on_cancellation() {
-        assert_eq!(
-            classify_diag_outcome(PoolOutcome::Cancelled),
-            DiagAction::Skip
-        );
-    }
-
-    #[test]
-    fn classify_skips_on_recv_error() {
+    fn a_dropped_sender_is_a_cancelled_round() {
         // A dropped sender is the only way to obtain a real RecvError.
         let (tx, rx) = tokio::sync::oneshot::channel::<PoolOutcome<Vec<Diagnostic>>>();
         drop(tx);
         let err = rx.blocking_recv().unwrap_err();
-        assert_eq!(
-            classify_diag_outcome(PoolOutcome::from_received(Err(err))),
-            DiagAction::Skip
-        );
+        let outcome: PoolOutcome<Vec<Diagnostic>> = PoolOutcome::from_received(Err(err));
+        assert!(matches!(outcome, PoolOutcome::Cancelled));
     }
-
-    #[test]
-    fn classify_logs_on_panic() {
-        assert_eq!(
-            classify_diag_outcome(PoolOutcome::Panicked("kaboom".to_string())),
-            DiagAction::LogPanic("kaboom".to_string())
-        );
-    }
-
-    // --- Test C2: parsed_yaml on the diagnostics route is cancel-safe ---
 
     /// Fix-guard (not a red-first repro): the diagnostics publisher must run its
     /// `document::parsed_yaml` call *inside* `spawn_on_pool`, so a concurrent
     /// write that cancels it mid-flight surfaces as `PoolOutcome::Cancelled`
-    /// (→ `DiagAction::Skip`) instead of an uncaught `salsa::Cancelled` panic on
+    /// instead of an uncaught `salsa::Cancelled` panic on
     /// the task. This drives the exact parse the fix moves onto the pool:
     /// `parsed_yaml` on a cloned snapshot, cancelled by `set_text(&mut db)` on
     /// another thread. Because every salsa `fetch` begins with a cancellation
@@ -425,7 +361,7 @@ mod tests {
     /// blocked writer sets, exactly as the checkpoint loop in
     /// `pools::tests::salsa_cancellation_is_caught_and_classified`.
     #[tokio::test]
-    async fn parsed_yaml_cancellation_on_pool_classifies_as_skip() {
+    async fn parsed_yaml_cancellation_on_pool_is_a_cancelled_outcome() {
         let pool = single_thread_pool();
 
         let mut db = TestDb::new();
@@ -474,9 +410,6 @@ mod tests {
             matches!(outcome, PoolOutcome::Cancelled),
             "expected Cancelled, got {outcome:?}"
         );
-        // The publisher relies on this exact classification to skip (not clear)
-        // diagnostics for a superseded round.
-        assert_eq!(classify_diag_outcome(outcome), DiagAction::Skip);
         writer.join().expect("writer thread panicked");
     }
 

@@ -1713,7 +1713,8 @@ model:
                 ("_recursive_", &object.recursive),
             ] {
                 let hp = hp.as_ref().unwrap();
-                assert_eq!(hp.value.known().copied(), expected, "{keyword}: {text}");
+                let expected = expected.map_or(KeywordValue::Invalid, KeywordValue::Known);
+                assert_eq!(hp.value, expected, "{keyword}: {text}");
             }
         }
     }
@@ -1755,7 +1756,7 @@ root:
                 .convert
                 .as_ref()
                 .unwrap_or_else(|| panic!("Should parse _convert_: {}", mode_str));
-            assert!(conv.value.known().is_some());
+            assert!(matches!(conv.value, KeywordValue::Known(_)));
         }
     }
 
@@ -1786,11 +1787,9 @@ model:
         let hydra_object = &parsed.hydra_objects[0];
         let args = hydra_object.args.as_ref().expect("args should be present");
         // Inline flow sequence should have InlineArgsText
-        let inline = args
-            .value
-            .known()
-            .and_then(Option::as_ref)
-            .expect("should have InlineArgsText for flow sequence");
+        let KeywordValue::Known(Some(inline)) = &args.value else {
+            panic!("should have InlineArgsText for flow sequence");
+        };
         assert_eq!(inline.text_after_bracket, "1, 2, 3]");
         // _args_ should not appear as a parameter key
         assert!(
@@ -1991,11 +1990,9 @@ model:
             .args
             .as_ref()
             .expect("args should be present");
-        let inline = args
-            .value
-            .known()
-            .and_then(Option::as_ref)
-            .expect("a genuine flow sequence, even with an empty entry");
+        let KeywordValue::Known(Some(inline)) = &args.value else {
+            panic!("a genuine flow sequence, even with an empty entry");
+        };
         assert!(inline.text_after_bracket.starts_with("[1, 2], []]"));
     }
 
@@ -2019,11 +2016,9 @@ model:
                 .args
                 .as_ref()
                 .expect("args should be present");
-            let inline = args
-                .value
-                .known()
-                .and_then(Option::as_ref)
-                .unwrap_or_else(|| panic!("an anchored flow sequence is inline, in:\n{content}"));
+            let KeywordValue::Known(Some(inline)) = &args.value else {
+                panic!("an anchored flow sequence is inline, in:\n{content}");
+            };
             assert_eq!(inline.text_after_bracket, expected_after);
             let line = args.line;
             assert!(

@@ -11,12 +11,13 @@ use ruff_python_ast::{Expr, Stmt, visitor};
 use ruff_text_size::{Ranged, TextSize};
 use tower_lsp::lsp_types::Range;
 
-use super::python_names::{Literal, PythonNames, argument, has_unpacking};
+use super::python_names::{Literal, PythonNames, argument};
 use super::scope::{Scope, function_name};
 use super::store::{StoreCall, StoredConfig, Time, UnreadCall};
 use super::store_object::{is_store_call, module_at};
-use crate::config::{ComposedKind, config_node, strip_extension};
+use crate::config::{ComposedKind, config_node, slashed, strip_extension};
 use crate::python::environment::{PythonConfig, site_packages};
+use crate::python::extract::has_unpacking;
 use crate::python::reachable::parsed_file_for_config;
 use crate::python::structured_config::PythonModule;
 use crate::python_location::PythonLocation;
@@ -28,12 +29,11 @@ pub(super) fn shown_path(
     path: &SystemPath,
 ) -> String {
     let packages = site_packages(db, python).iter();
-    packages
+    let shown = packages
         .chain([python.workspace_root(db)])
         .find_map(|root| path.strip_prefix(root).ok())
-        .unwrap_or(path)
-        .as_str()
-        .replace('\\', "/")
+        .unwrap_or(path);
+    slashed(shown)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

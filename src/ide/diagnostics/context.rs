@@ -7,7 +7,7 @@ use tower_lsp::lsp_types::Diagnostic;
 use super::diagnostic::rule_diagnostic;
 use super::unresolved_default::{is_selected, unresolved_defaults};
 use crate::compose::compose;
-use crate::config::{ConfigDocument, OpenSet};
+use crate::config::{ConfigDocument, OpenDocuments};
 use crate::context::{FileContext, FileContexts};
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
@@ -17,7 +17,7 @@ use crate::yaml::document::Document;
 /// A document as the contexts see it: among the documents that are `open` in the editor.
 pub struct DocumentContexts<'a> {
     pub contexts: &'a FileContexts,
-    pub open: &'a OpenSet,
+    pub open: &'a dyn OpenDocuments,
 }
 
 /// The invalid `run` and `fragment` directives, and the defaults-list entries that resolve

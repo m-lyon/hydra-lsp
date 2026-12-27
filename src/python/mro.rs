@@ -38,7 +38,7 @@ struct ClassMembers {
     all_bases_resolved: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InheritedClassMembers {
     inner: Arc<ClassMembers>,
 }
@@ -122,15 +122,6 @@ where
         })
 }
 
-impl PartialEq for InheritedClassMembers {
-    /// Value equality (deep-compares the resolved docstring and `__init__`).
-    fn eq(&self, other: &Self) -> bool {
-        self.inner == other.inner
-    }
-}
-
-impl Eq for InheritedClassMembers {}
-
 /// A class attribute and the class in the MRO that assigns it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InheritedAttribute {
@@ -142,7 +133,7 @@ pub(super) struct InheritedAttribute {
 /// Cached result of looking up a class attribute by walking the MRO.
 ///
 /// `None` inner value means the attribute was not found on the class or any parent.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClassAttributeLookup {
     inner: Arc<Option<InheritedAttribute>>,
 }
@@ -165,15 +156,6 @@ impl ClassAttributeLookup {
         self.inner.as_ref().as_ref()
     }
 }
-
-impl PartialEq for ClassAttributeLookup {
-    /// Value equality (deep-compares the resolved attribute, file path, and class).
-    fn eq(&self, other: &Self) -> bool {
-        self.inner == other.inner
-    }
-}
-
-impl Eq for ClassAttributeLookup {}
 
 /// Cached docstring + `__init__` resolution for one class, including its MRO.
 ///

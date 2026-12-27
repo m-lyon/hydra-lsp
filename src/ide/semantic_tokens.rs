@@ -90,7 +90,18 @@ semantic_token_legend! {
 }
 
 impl HydraSemanticToken {
-    /// Convert a list of semantic tokens to LSP SemanticToken format (delta-encoded)
+    /// The token at `range`. `None` for no text, or for text on several lines.
+    fn at(range: Range, token_type: SemanticTokenType) -> Option<Self> {
+        let length = range.end.character.saturating_sub(range.start.character);
+        (range.start.line == range.end.line && length > 0).then_some(Self {
+            line: range.start.line,
+            start_char: range.start.character,
+            length,
+            token_type,
+        })
+    }
+
+    /// Convert `tokens`, in order, to LSP SemanticToken format (delta-encoded)
     /// LSP uses relative positioning: [deltaLine, deltaStartChar, length, tokenType, tokenModifiers]
     pub fn to_lsp_tokens(
         tokens: &[HydraSemanticToken],
@@ -202,14 +213,7 @@ fn with_interpolations(
     let mut end = Position::default();
     for found in &content.interpolations {
         let interpolation = &found.interpolation;
-        let mut add = |range: Range, token_type| {
-            parts.push(HydraSemanticToken {
-                line: range.start.line,
-                start_char: range.start.character,
-                length: range.end.character - range.start.character,
-                token_type,
-            });
-        };
+        let mut add = |range, token_type| parts.extend(HydraSemanticToken::at(range, token_type));
         match &interpolation.kind {
             InterpolationKind::Key(path) => {
                 for (_, range) in &path.keys {
@@ -280,17 +284,7 @@ fn tokenize_argument(entry: &ConfigEntry, tokens: &mut Vec<HydraSemanticToken>) 
     let Some(key) = entry.key_text() else {
         return;
     };
-    let mut add = |range: Range, token_type| {
-        let length = range.end.character.saturating_sub(range.start.character);
-        if range.start.line == range.end.line && length > 0 {
-            tokens.push(HydraSemanticToken {
-                line: range.start.line,
-                start_char: range.start.character,
-                length,
-                token_type,
-            });
-        }
-    };
+    let mut add = |range, token_type| tokens.extend(HydraSemanticToken::at(range, token_type));
     if HYDRA_KEYWORDS.contains(&key) {
         add(entry.key.range, SemanticTokenType::Property);
         if key != ARGS_KEY && entry.value.scalar().is_some() {
@@ -403,13 +397,7 @@ fn value_token(range: Range, value: &YamlValue) -> Option<HydraSemanticToken> {
         YamlValue::Bool(_) | YamlValue::Null => SemanticTokenType::Property,
         YamlValue::Mapping | YamlValue::Sequence(_) => return None,
     };
-    let length = range.end.character.saturating_sub(range.start.character);
-    (range.start.line == range.end.line && length > 0).then_some(HydraSemanticToken {
-        line: range.start.line,
-        start_char: range.start.character,
-        length,
-        token_type,
-    })
+    HydraSemanticToken::at(range, token_type)
 }
 
 /// Tokenize all hydra keyword keys and their values, including `_target_`
@@ -474,15 +462,8 @@ fn emit_keyword_tokens(
     if let Some(tt) = value_token_type
         && !hp.is_invalid()
     {
-        let length = hp.value_end.saturating_sub(hp.value_start);
-        if length > 0 {
-            tokens.push(HydraSemanticToken {
-                line: hp.line,
-                start_char: hp.value_start,
-                length,
-                token_type: tt,
-            });
-        }
+        let range = line_range(hp.line, hp.value_start, hp.value_end);
+        tokens.extend(HydraSemanticToken::at(range, tt));
     }
 }
 
