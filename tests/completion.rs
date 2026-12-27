@@ -308,6 +308,18 @@ async fn the_flags_in_a_flow_mapping_have_their_own_values() {
 }
 
 #[tokio::test]
+async fn an_earlier_entry_on_a_continuation_line_does_not_complete() {
+    for line in [
+        "bias: true, activation: |}",
+        "_convert_: all, _partial_: |}",
+        "_target_: lib.Model, width: |}",
+    ] {
+        let text = format!("m: {{depth: 1,\n  {line}\n");
+        assert_eq!(labels(&text).await, [""; 0], "{line}");
+    }
+}
+
+#[tokio::test]
 async fn an_accepted_value_keeps_the_comma_in_a_flow_mapping_with_several_lines() {
     for (entry, label, expected) in [
         ("_partial_: |true,", "false", "  _partial_: false,"),
