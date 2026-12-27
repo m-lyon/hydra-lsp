@@ -6,6 +6,7 @@ mod missing_values;
 mod parameters;
 pub(crate) mod report;
 mod target;
+mod unresolved_default;
 
 use std::collections::HashSet;
 
@@ -22,6 +23,7 @@ use missing_values::missing_value_diagnostics;
 use parameters::validate_parameters;
 pub use parameters::{matching_overloads, narrow_overloads};
 use target::validate_target;
+pub use unresolved_default::{UnresolvedDefault, unresolved_defaults};
 
 pub(crate) const DIAGNOSTIC_SOURCE: &str = "hydrust";
 

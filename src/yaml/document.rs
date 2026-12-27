@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use ruff_db::files::File;
+use ruff_db::source::source_text;
 use salsa::Setter;
 use tracing::debug;
 
@@ -10,7 +12,7 @@ use super::{ParsedContent, YamlParseError, is_hydra_text, parse};
 /// Each open document in the editor gets one of these. When the editor
 /// sends `didChange`, we update the text field, which automatically
 /// invalidates all dependent cached queries (like `parsed_yaml`).
-#[salsa::input]
+#[salsa::input(debug)]
 pub struct DocumentInput {
     /// The full text of the document.
     pub text: String,
@@ -103,6 +105,16 @@ pub fn parsed_yaml(db: &dyn salsa::Database, input: DocumentInput) -> ParsedYaml
     debug!("parsed_yaml: executing (cache miss)");
     let text = input.text(db);
     ParsedYaml::new(parse(text))
+}
+
+/// Cached YAML parsing for a file on disk, for a config that is not open in the editor.
+///
+/// Depends on the text of `file`, so it is parsed again after `File::sync_path` reports a
+/// change to it.
+#[salsa::tracked(returns(clone), no_eq, lru = 512)]
+pub fn parsed_yaml_file(db: &dyn ruff_db::Db, file: File) -> ParsedYaml {
+    debug!("parsed_yaml_file: executing (cache miss)");
+    ParsedYaml::new(parse(source_text(db, file).as_str()))
 }
 
 #[cfg(test)]

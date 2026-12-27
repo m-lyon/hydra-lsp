@@ -7,12 +7,15 @@ use std::error::Error;
 use std::fmt;
 use tower_lsp::lsp_types::{Position, Range};
 
+use super::defaults::DefaultsList;
 use super::keywords::{
     ARGS_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, InstantiateOptions, TARGET_KEY,
 };
 use super::load::scalar_of;
+use super::package::PackageHeader;
 use super::position::{EntrySpan, target_segments, utf16_len};
 use super::scalar::{MISSING, Scalar};
+use super::tree::ConfigNode;
 use crate::rules::DiagnosticRule;
 
 /// A YAML value paired with its source position, used for sequence elements.
@@ -363,6 +366,12 @@ pub struct ParsedContent {
     pub file_suppressions: HashSet<DiagnosticRule>,
     /// File-wide `_convert_` and `_recursive_` directives from header comments
     pub instantiate_directives: InstantiateDirectives,
+    /// The whole document as a tree. `None` for an empty document.
+    pub tree: Option<ConfigNode>,
+    /// The top-level `defaults` list
+    pub defaults: Option<DefaultsList>,
+    /// The `# @package` header
+    pub package: Option<PackageHeader>,
 }
 
 /// Pre-extracted text from an inline `_args_: [...]` flow sequence.

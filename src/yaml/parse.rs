@@ -3,8 +3,10 @@
 use hashlink::LinkedHashMap;
 use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use std::collections::{HashMap, HashSet};
+use tower_lsp::lsp_types::Range;
 
 use super::comments::{HeaderDirectives, header_directives, inline_suppressions};
+use super::defaults::defaults_list;
 use super::keywords::{
     ARGS_KEY, CONVERT_KEY, ConvertMode, HYDRA_KEYWORDS, InstantiateFlag, InstantiateOptions,
     PARTIAL_KEY, RECURSIVE_KEY, TARGET_KEY,
@@ -14,10 +16,12 @@ use super::model::{
     ArgKind, ConfigValue, EntryKind, HydraObject, HydraParameter, InlineArgsText, LineEntry,
     MissingValue, Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,
 };
+use super::package::package_header;
 use super::position::{
     cp_to_utf16_col, entry_span, marker_to_line0, node_lsp_range, node_range, utf16_len,
 };
 use super::scalar::Scalar;
+use super::tree::ConfigNode;
 use crate::rules::DiagnosticRule;
 
 /// Convert a saphyr `MarkedYamlOwned` node to `YamlValue`
@@ -82,7 +86,10 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
     }
 
     let Some(document) = docs.first() else {
-        return Ok(ParsedContent::default());
+        return Ok(ParsedContent {
+            package: package_header(content),
+            ..ParsedContent::default()
+        });
     };
 
     let lines: Vec<&str> = content.lines().collect();
@@ -115,11 +122,17 @@ pub fn parse(content: &str) -> Result<ParsedContent, YamlParseError> {
 
     attach_suppressions(content, &mut hydra_objects);
 
+    let tree = ConfigNode::of(document, &lines, &scalars, Range::default());
+    let defaults = defaults_list(&tree);
+
     Ok(ParsedContent {
         hydra_objects,
         line_entries,
         file_suppressions,
         instantiate_directives,
+        tree: Some(tree),
+        defaults,
+        package: package_header(content),
     })
 }
 
