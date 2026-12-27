@@ -293,6 +293,13 @@ impl HydraObject {
         )
     }
 
+    /// The range of the dotted part `index` of the target value. `None` if the part is empty.
+    pub(crate) fn target_part_range(&self, index: usize) -> Option<Range> {
+        let part = target_segments(&self.target.value).nth(index)?;
+        let start = self.target.value_start + part.start;
+        (part.len > 0).then(|| line_range(self.target.line, start, start + part.len))
+    }
+
     /// The dotted prefix of the target value ending at the segment under the
     /// UTF-16 column `character`: `package.module` for a cursor on `module` in
     /// `package.module.Class`. A cursor right before a '.' belongs to the

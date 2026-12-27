@@ -1003,7 +1003,7 @@ fn test_an_unresolved_target_is_reported_where_it_is_written() {
     };
 
     resnet("my_app.models.Typo");
-    let expected = format!("conf/model/resnet.yaml:1:11: {typo}");
+    let expected = format!("conf/model/resnet.yaml:1:25: {typo}");
     for result in [
         call_in(dir.path(), &[]),
         check_in(dir.path(), &["conf/config.yaml"]),

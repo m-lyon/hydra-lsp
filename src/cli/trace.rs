@@ -32,7 +32,9 @@ pub(crate) fn trace_target_resolution(
             ResolveError::InvalidFormat(_) | ResolveError::UnresolvedModule(_) => {
                 eprintln!("  {} {}", "Error:".red(), err)
             }
-            ResolveError::UnresolvedSymbol { .. } => {
+            ResolveError::UnresolvedSymbol { .. }
+            | ResolveError::UnresolvedAttribute { .. }
+            | ResolveError::TargetIsModule(_) => {
                 eprintln!("  {} {}", "Warning:".yellow(), err)
             }
         },

@@ -1,9 +1,9 @@
 //! Resolving a `_target_` string to its definition: following re-exports,
 //! class attribute chains and base classes across files.
 
-use super::model::{ResolvedDefinition, TargetPath, split_target};
+use super::model::{ResolvedDefinition, TargetPath, TargetSymbolKind, split_target};
 
-use super::modules::{SymbolName, resolve_module_by_name};
+use super::modules::{SymbolName, module_exists, resolve_module_by_name};
 
 use super::extract::{extract_class_info, extract_function_signature, extract_method_info};
 use super::import_resolver::ImportResolver;
@@ -11,6 +11,7 @@ use super::model::{ClassInfo, DefinitionInfo, FunctionSignature, MethodInfo, Res
 use super::mro::{
     ClassKey, class_defining_method, class_parent_attribute, inherited_class_members,
 };
+use super::reachable::FileDefinitions;
 use ruff_db::files::File;
 use ty_module_resolver::ResolverEnvironment;
 
@@ -26,6 +27,15 @@ enum ClassAttributeChainResult {
     Class { file: File, class_name: String },
 }
 
+/// Where an attribute chain stops resolving.
+#[derive(Clone, Copy)]
+struct BrokenChain {
+    /// The index of the first attribute that does not resolve.
+    attribute: usize,
+    /// What the attribute is looked up on: a class or a method.
+    owner: TargetSymbolKind,
+}
+
 /// Resolve an attribute chain through classes.
 ///
 /// Given a starting class and an attribute chain like ["nested", "nested_class"],
@@ -37,7 +47,7 @@ fn resolve_attribute_chain<'db>(
     starting_class: &str,
     attribute_chain: &[&str],
     environment: ResolverEnvironment<'db>,
-) -> Option<ClassAttributeChainResult> {
+) -> Result<ClassAttributeChainResult, BrokenChain> {
     let mut current_file = file;
     let mut current_class = starting_class.to_string();
     let resolver = ImportResolver::new(db, environment);
@@ -46,10 +56,15 @@ fn resolve_attribute_chain<'db>(
         let is_last = i == attribute_chain.len() - 1;
 
         // The last attribute may be a method of the current class.
-        if is_last
-            && let Some(method) = method_in_mro(db, current_file, &current_class, attr, environment)
-        {
-            return Some(method);
+        if let Some(method) = method_in_mro(db, current_file, &current_class, attr, environment) {
+            return if is_last {
+                Ok(method)
+            } else {
+                Err(BrokenChain {
+                    attribute: i + 1,
+                    owner: TargetSymbolKind::Method,
+                })
+            };
         }
 
         // Otherwise it must be a class attribute, possibly inherited. The
@@ -58,24 +73,30 @@ fn resolve_attribute_chain<'db>(
         let class_key = ClassKey::new(db, current_file, current_class.as_str());
         let attr_key = SymbolName::new(db, attr.to_string());
         let cached_attr = class_parent_attribute(db, class_key, attr_key, environment);
-        let attribute = cached_attr.get()?;
+        let broken = BrokenChain {
+            attribute: i,
+            owner: TargetSymbolKind::Class,
+        };
+        let attribute = cached_attr.get().ok_or(broken)?;
         let value = attribute.info.value.as_str();
 
         if let Some((module_path, class_name)) = split_target(value) {
-            current_file = resolver.resolve_module_file(module_path)?;
+            current_file = resolver.resolve_module_file(module_path).ok_or(broken)?;
             current_class = class_name.to_string();
         } else if extract_class_info(db, attribute.file, value, environment).is_some() {
             current_file = attribute.file;
             current_class = value.to_string();
         } else {
             // A simple name imported into the file
-            let resolved = resolver.resolve_symbol(attribute.file, value)?;
+            let resolved = resolver
+                .resolve_symbol(attribute.file, value)
+                .ok_or(broken)?;
             current_file = resolved.file;
             current_class = resolved.name;
         }
     }
 
-    Some(ClassAttributeChainResult::Class {
+    Ok(ClassAttributeChainResult::Class {
         file: current_file,
         class_name: current_class,
     })
@@ -171,13 +192,8 @@ pub(super) fn extract_definition_info<'db>(
     };
     let symbol_start = target.split('.').count() - 1;
 
-    // Track whether we found the module but not the symbol
-    let mut module_found = false;
-
     // First try standard resolution: module.symbol where symbol is a function or class
     if let Some(file) = resolve_module_by_name(db, module_name, environment) {
-        module_found = true;
-
         // Try to extract as function first (with import resolution)
         if let Some((func_sig, resolved_file)) =
             extract_function_signature_with_imports(db, file, symbol_name, environment)
@@ -206,8 +222,10 @@ pub(super) fn extract_definition_info<'db>(
     // Try to interpret as Class.method pattern (e.g., "my_module.MyClass.from_config")
     // or nested pattern (e.g., "my_module.OuterClass.nested.nested_class.method")
     // or nested class pattern (e.g., "my_module.OuterClass.nested.nested_class")
-    match resolve_class_attribute_chain(db, target, environment) {
-        Some((
+    let chain = resolve_class_attribute_chain(db, target, environment);
+    let broken = chain.as_ref().err().copied().flatten();
+    match chain {
+        Ok((
             module_end,
             ClassAttributeChainResult::Method {
                 file: resolved_file,
@@ -230,7 +248,7 @@ pub(super) fn extract_definition_info<'db>(
                 ));
             }
         }
-        Some((
+        Ok((
             module_end,
             ClassAttributeChainResult::Class {
                 file: resolved_file,
@@ -248,17 +266,62 @@ pub(super) fn extract_definition_info<'db>(
                 ));
             }
         }
-        None => {}
+        Err(_) => {}
     }
 
-    // Return appropriate error based on whether module was found
-    if module_found {
-        Err(ResolveError::UnresolvedSymbol {
-            module: module_name.to_string(),
-            symbol: symbol_name.to_string(),
-        })
-    } else {
-        Err(ResolveError::UnresolvedModule(module_name.to_string()))
+    Err(unresolved_part(db, target, broken, environment))
+}
+
+/// Why `target`, which has at least two dotted parts, does not resolve. `broken` is where its
+/// attribute chain stops, if one of its parts is a class; the index counts the parts.
+fn unresolved_part<'db>(
+    db: &'db dyn ty_python_semantic::Db,
+    target: &str,
+    broken: Option<BrokenChain>,
+    environment: ResolverEnvironment<'db>,
+) -> ResolveError {
+    let parts: Vec<&str> = target.split('.').collect();
+    let path = |end: usize| parts[..end].join(".");
+    let attribute_error = |index: usize, kind| ResolveError::UnresolvedAttribute {
+        owner: path(index),
+        kind,
+        attribute: parts[index].to_string(),
+    };
+    if let Some(BrokenChain { attribute, owner }) = broken {
+        return attribute_error(attribute, owner);
+    }
+    let Some(module_end) = (1..=parts.len())
+        .rev()
+        .find(|&end| module_exists(db, &path(end), environment))
+    else {
+        return ResolveError::UnresolvedModule(path(1));
+    };
+    let module = path(module_end);
+    let Some(&symbol) = parts.get(module_end) else {
+        return ResolveError::TargetIsModule(module);
+    };
+    let file = resolve_module_by_name(db, &module, environment);
+    let is_last = module_end + 1 == parts.len();
+    if !is_last {
+        if let Some(file) = file
+            && extract_function_signature_with_imports(db, file, symbol, environment).is_some()
+        {
+            return attribute_error(module_end + 1, TargetSymbolKind::Function);
+        }
+        // In a package, a name with more parts after it is most likely a missing module.
+        let is_package = file.is_none_or(|file| {
+            let name = file.path(db).as_str();
+            name.ends_with("__init__.py") || name.ends_with("__init__.pyi")
+        });
+        let is_bound =
+            file.is_some_and(|file| FileDefinitions::new(db, file, environment).binds(symbol));
+        if is_package && !is_bound {
+            return ResolveError::UnresolvedModule(path(module_end + 1));
+        }
+    }
+    ResolveError::UnresolvedSymbol {
+        module,
+        symbol: symbol.to_string(),
     }
 }
 
@@ -271,16 +334,18 @@ pub(super) fn extract_definition_info<'db>(
 /// - Class defined in a class body: `module.OuterClass.Inner`
 ///
 /// Returns either a Method or Class result depending on what the chain resolves to, with the
-/// number of the target's dotted parts that name the module.
+/// number of the target's dotted parts that name the module. The error is where the chain of the
+/// class with the longest module path stops, with an index into the target's dotted parts.
 fn resolve_class_attribute_chain<'db>(
     db: &'db dyn ty_python_semantic::Db,
     target: &str,
     environment: ResolverEnvironment<'db>,
-) -> Option<(usize, ClassAttributeChainResult)> {
+) -> Result<(usize, ClassAttributeChainResult), Option<BrokenChain>> {
     let parts: Vec<&str> = target.split('.').collect();
     if parts.len() < 3 {
-        return None;
+        return Err(None);
     }
+    let mut broken = None;
 
     // Try progressively shorter module paths
     // For "a.b.c.D.e.f.method", try:
@@ -306,20 +371,27 @@ fn resolve_class_attribute_chain<'db>(
         // Check if this is a class
         if let Some((class_info, resolved_file)) =
             extract_class_info_with_imports(db, file, first_symbol, environment)
-            && let Some(result) = resolve_attribute_chain(
+        {
+            match resolve_attribute_chain(
                 db,
                 resolved_file,
                 &class_info.name,
                 &remaining_parts[1..],
                 environment,
-            )
-        {
-            // Class.method, Class.Nested, or Class.attr1.attr2...method_or_class
-            return Some((module_end_idx, result));
+            ) {
+                // Class.method, Class.Nested, or Class.attr1.attr2...method_or_class
+                Ok(result) => return Ok((module_end_idx, result)),
+                Err(stop) => {
+                    broken = broken.or(Some(BrokenChain {
+                        attribute: module_end_idx + 1 + stop.attribute,
+                        ..stop
+                    }));
+                }
+            }
         }
     }
 
-    None
+    Err(broken)
 }
 
 /// The method `method_name` of the class `class_name` in `file`, found on the
