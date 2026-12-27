@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - A `_target_` now resolves when its module imports it in `if TYPE_CHECKING:` and defines it in the `else` branch, or replaces itself through `sys.modules[__name__]`.
-- A target with overloads and no implementation, such as `sqlite3.connect` and other targets in stubs, now gets the argument diagnostics. A problem is reported if no overload accepts the arguments.
+- A target with overloads and no implementation, such as targets in stubs, now gets the argument diagnostics. A problem is reported if no overload accepts the arguments.
 
 ## [0.9.0]
 
