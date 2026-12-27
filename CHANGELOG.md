@@ -16,6 +16,7 @@
 - A mapping that merges onto an interpolation, such as `${train}` or `${.x}`, now merges onto a copy of its target, as in Hydra. If `hydrust` cannot resolve the interpolation, only that value is not checked.
 - In a runtime context, signature help and semantic tokens use the composed config, so they work on an argument whose `_target_` is in another config.
 - In a runtime context, `hydrust` reads the configs that the launching code and its imports store in `ConfigStore`, also in installed packages, and checks values against their dataclasses. A change to a frozen dataclass is an error, as in Hydra. Go to definition on a defaults-list entry opens the dataclass, or the `store` call. While the server still searches the installed packages, it shows only the diagnostics that a stored config cannot change.
+- Go to definition on a defaults-list entry opens the config file it selects, also with no runtime context. On `???`, it opens the option that the runtime context selects.
 - Added the `--no-config-store` option of `hydrust check` and the `enableConfigStore` setting of the server. They turn off the search for `ConfigStore` calls, for a project that does not use `ConfigStore`.
 - `_convert_: object` now passes a structured config as an instance of its dataclass.
 - Added the `no-runtime-context` diagnostic, a hint on the defaults list of a config that is checked with no runtime context.

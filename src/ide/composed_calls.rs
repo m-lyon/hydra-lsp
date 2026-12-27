@@ -7,9 +7,10 @@ use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{Position, Range};
 
 use crate::compose::{
-    ComposedKind, ComposedNode, Composition, OpenSet, PythonLocation, Resolution, Source,
-    resolve_default, same_path,
+    ComposedKind, ComposedNode, Composition, ConfigDocument, ConfigId, EditorOpen, Inclusion,
+    OpenSet, Resolution, ResolvedSearchPath, Source, resolve_default, same_path,
 };
+use crate::context::config_store::StoredConfig;
 use crate::context::{Context, load_project_file, parent_group};
 use crate::ide::diagnostics::{OpenLaunches, composed_object, launch_label};
 use crate::python::environment::PythonConfig;
@@ -121,19 +122,19 @@ impl DocumentCompositions {
         calls
     }
 
-    /// Where each stored config that the defaults-list entry at `position` selects is defined.
-    pub(crate) fn stored_definitions(
+    /// Where each config that the defaults-list entry at `position` selects is: a file, or the
+    /// Python code of a stored config.
+    pub(crate) fn default_locations(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         defaults: &DefaultsList,
         position: Position,
-    ) -> Vec<PythonLocation> {
-        let contains = |range: Range| range.start <= position && position <= range.end;
-        let Some(entry) = defaults.entries.iter().find(|entry| contains(entry.range)) else {
+    ) -> Vec<ConfigPlace> {
+        let Some(entry) = defaults.entry_at(position) else {
             return Vec::new();
         };
-        let mut found: Vec<PythonLocation> = Vec::new();
+        let mut found = Vec::new();
         for Launch {
             context,
             composition,
@@ -143,22 +144,30 @@ impl DocumentCompositions {
             let search_path = context.resolve(db, python, &self.open);
             for id in composition.configs_at(&self.path) {
                 let group = parent_group(&composition.config(id).config_path);
-                let selected = resolve_default(db, &search_path, &self.open, group, entry)
-                    .into_iter()
-                    .filter(|resolved| contains(resolved.range));
-                for config in selected.flat_map(|resolved| match resolved.resolution {
-                    Resolution::Stored(config) => vec![config],
-                    Resolution::MaybeStored(configs) => configs,
-                    _ => Vec::new(),
-                }) {
-                    let definition = config.definition();
-                    if !found.contains(definition) {
-                        found.push(definition.clone());
+                for resolved in resolve_default(db, &search_path, &self.open, group, entry) {
+                    if !contains(resolved.range, position) {
+                        continue;
+                    }
+                    match resolved.resolution {
+                        Resolution::Found(file) => found.push(start_of(file.path)),
+                        Resolution::Stored(config) => found.push(stored_place(&config)),
+                        Resolution::MaybeStored(configs) => {
+                            found.extend(configs.iter().map(|config| stored_place(config)));
+                        }
+                        Resolution::Opaque => {
+                            let file =
+                                search_path.find_config(db, &self.open, &resolved.config_path);
+                            found.extend(file.map(|file| start_of(file.path)));
+                        }
+                        Resolution::Dynamic => {
+                            found.extend(chosen_places(composition, id, entry.range));
+                        }
+                        Resolution::MissingOption | Resolution::UnknownGroup => {}
                     }
                 }
             }
         }
-        found
+        without_repeats(found)
     }
 
     /// The start and end of the mappings of the document that have a `_target_` in a launch.
@@ -185,6 +194,87 @@ impl DocumentCompositions {
         let (path, range) = composition.location(source)?;
         same_path(path, &self.path).then_some(range)
     }
+}
+
+/// A file to open, and the range to show in it.
+pub(crate) type ConfigPlace = (SystemPathBuf, Range);
+
+fn start_of(path: SystemPathBuf) -> ConfigPlace {
+    (path, Range::default())
+}
+
+fn stored_place(config: &StoredConfig) -> ConfigPlace {
+    let definition = config.definition();
+    (definition.path.clone(), definition.range)
+}
+
+/// The configs that the launch loads for the defaults-list entry at `entry` of the config `id`.
+fn chosen_places(
+    composition: &Composition,
+    id: ConfigId,
+    entry: Range,
+) -> impl Iterator<Item = ConfigPlace> {
+    composition
+        .configs
+        .iter()
+        .filter(move |config| {
+            matches!(&config.included_by, Inclusion::Entry { config, entry: range, .. }
+                if *config == id && *range == entry)
+        })
+        .map(|config| match (&config.stored, config.document) {
+            (Some(stored), ConfigDocument::Python(_)) => stored_place(stored),
+            _ => start_of(config.path.clone()),
+        })
+}
+
+/// The files that the defaults-list entry at `position` of `doc` can select, when no launch
+/// gives the search path. Its root is then the directory of the config, or one above it in the
+/// workspace.
+pub(crate) fn default_files_without_launch(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    doc: Document,
+    defaults: &DefaultsList,
+    position: Position,
+) -> Vec<ConfigPlace> {
+    let (Some(entry), Some(path)) = (defaults.entry_at(position), doc.path(db)) else {
+        return Vec::new();
+    };
+    let Some(directory) = path.parent() else {
+        return Vec::new();
+    };
+    let workspace = python.workspace_root(db);
+    let open = EditorOpen::new(db);
+    let above = directory.ancestors().skip(1);
+    let roots = std::iter::once(directory).chain(above.take_while(|it| it.starts_with(workspace)));
+    let mut found = Vec::new();
+    for root in roots {
+        let search_path = ResolvedSearchPath::from_directories([root.to_path_buf()]);
+        let Some(location) = search_path.locate(path) else {
+            continue;
+        };
+        for resolved in resolve_default(db, &search_path, &open, &location.group, entry) {
+            if contains(resolved.range, position) && resolved.resolution != Resolution::Dynamic {
+                let file = search_path.find_config(db, &open, &resolved.config_path);
+                found.extend(file.map(|file| start_of(file.path)));
+            }
+        }
+    }
+    without_repeats(found)
+}
+
+fn contains(range: Range, position: Position) -> bool {
+    range.start <= position && position <= range.end
+}
+
+fn without_repeats(places: Vec<ConfigPlace>) -> Vec<ConfigPlace> {
+    let mut unique = Vec::new();
+    for place in places {
+        if !unique.contains(&place) {
+            unique.push(place);
+        }
+    }
+    unique
 }
 
 /// Call `visit` with each node below `node`, and with its path.
