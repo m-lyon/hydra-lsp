@@ -18,7 +18,7 @@ mod scalar;
 mod tree;
 
 pub(crate) use comments::inline_suppressions;
-pub use completion::{COMPLETED_KEY, CompletedText, CompletionPlace, DefaultPlace, LineEdit};
+pub use completion::{CompletedText, CompletionPlace, DefaultPlace, LineEdit};
 pub use defaults::{
     DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, RangedText,
     normalize_config_path,

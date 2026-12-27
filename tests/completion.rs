@@ -40,6 +40,9 @@ class Optimizer:
 
 
 def positional(a, /, b, c): ...
+
+
+def literals(sign: Literal[-1, 0, 1], quoted: "Literal['a', 'b']"): ...
 "#;
 
 /// The files, with the cursor `|` in the last one, which is open in the editor.
@@ -142,8 +145,14 @@ fn with_keywords(names: &[&str]) -> Vec<String> {
 async fn a_target_path_completes_one_part_at_a_time() {
     for (path, expected) in [
         ("lib.|", &["Model", "models"][..]),
-        ("lib.models.|", &["Model", "Optimizer", "positional"]),
-        ("lib.models.Mo|", &["Model", "Optimizer", "positional"]),
+        (
+            "lib.models.|",
+            &["Model", "Optimizer", "literals", "positional"],
+        ),
+        (
+            "lib.models.Mo|",
+            &["Model", "Optimizer", "literals", "positional"],
+        ),
         ("lib.Model.|", &["small"]),
         ("\"lib.|", &["Model", "models"]),
         ("nothing.|", &[]),
@@ -254,6 +263,25 @@ async fn the_values_of_an_argument_complete() {
         ("activation: |", "a b", "  activation: 'a b'"),
     ] {
         assert_eq!(accepted(&entry(line), label).await, expected, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn negative_and_quoted_literals_complete() {
+    for (key, expected) in [("sign", &["-1", "0", "1"][..]), ("quoted", &["a", "b"])] {
+        let text = format!("m:\n  _target_: lib.models.literals\n  {key}: |\n");
+        assert_eq!(labels(&text).await, expected, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_value_in_a_nested_flow_mapping_uses_only_the_target_of_that_mapping() {
+    for (inner, expected) in [
+        ("{activation: |}", &[][..]),
+        ("{_target_: lib.Model, bias: |}", &["true", "false", "null"]),
+    ] {
+        let text = format!("m:\n  _target_: lib.Model\n  opts: {inner}\n");
+        assert_eq!(labels(&text).await, expected, "{inner}");
     }
 }
 
