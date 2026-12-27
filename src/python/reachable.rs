@@ -93,6 +93,16 @@ impl<'db> FileDefinitions<'db> {
         reachable_definitions(self.db, scope, name)
     }
 
+    /// The names that `scope` binds, also those that are not reachable.
+    pub(super) fn names(&self, scope: ScopeId<'db>) -> Vec<String> {
+        let table = self.index.place_table(scope.file_scope_id(self.db));
+        table
+            .symbols()
+            .filter(|symbol| symbol.is_bound())
+            .map(|symbol| symbol.name().to_string())
+            .collect()
+    }
+
     /// The node each of `definitions` is a definition of, where `node` picks
     /// it out of the definition's kind.
     fn nodes<'s, T>(

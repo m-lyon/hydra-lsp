@@ -15,7 +15,7 @@ use crate::ide::launches::{OpenLaunches, launch_label};
 use crate::launch::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
-use crate::yaml::{DefaultsList, HydraObject, contains};
+use crate::yaml::{DefaultsList, HydraObject, LineEdit, contains};
 
 /// How many launches a label names.
 const NAMED_LAUNCHES: usize = 3;
@@ -61,9 +61,31 @@ impl DocumentCompositions {
         open: &OpenSet,
         doc: Document,
     ) -> Option<Self> {
+        let launches = OpenLaunches::new(db, python, open).compositions(db, python, doc);
+        Self::of(db, open, doc, launches)
+    }
+
+    /// [`Self::find`] with `edit` made in `doc`.
+    pub(crate) fn find_edited(
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        open: &OpenSet,
+        doc: Document,
+        edit: LineEdit,
+    ) -> Option<Self> {
+        let launches = OpenLaunches::new(db, python, open);
+        let launches = launches.edited_compositions(db, python, doc, edit);
+        Self::of(db, open, doc, launches)
+    }
+
+    fn of(
+        db: &dyn ty_python_semantic::Db,
+        open: &OpenSet,
+        doc: Document,
+        launches: Vec<(Context, Arc<Composition>)>,
+    ) -> Option<Self> {
         let path = doc.path(db)?.to_path_buf();
-        let launches: Vec<Launch> = OpenLaunches::new(db, python, open)
-            .compositions(db, python, doc)
+        let launches: Vec<Launch> = launches
             .into_iter()
             .map(|(context, composition)| Launch {
                 label: launch_label(&context),
@@ -197,6 +219,26 @@ impl DocumentCompositions {
         without_repeats(found)
     }
 
+    /// The search path of each launch, for the defaults list of the document.
+    pub(crate) fn defaults_roots(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+    ) -> Vec<DefaultsRoot> {
+        let mut roots: Vec<DefaultsRoot> = Vec::new();
+        for launch in &self.launches {
+            let search_path = launch.context.resolve(db, python, &self.open);
+            for id in launch.composition.configs_at(&self.path) {
+                let group = parent_group(&launch.composition.config(id).config_path).to_string();
+                roots.push(DefaultsRoot {
+                    search_path: search_path.clone(),
+                    group,
+                });
+            }
+        }
+        roots
+    }
+
     /// The start and end of the mappings of the document that have a `_target_` in a launch.
     pub(crate) fn call_mappings(&self) -> BTreeSet<(Position, Position)> {
         let mut found = BTreeSet::new();
@@ -254,9 +296,40 @@ fn chosen_places(
         })
 }
 
+/// A search path that a defaults list can use.
+pub(crate) struct DefaultsRoot {
+    pub(crate) search_path: ResolvedSearchPath,
+    /// The group of the config that has the defaults list.
+    pub(crate) group: String,
+}
+
+/// The search paths of the defaults list of `doc` when no launch gives one. The root is then the
+/// directory of the config, or one above it in the workspace.
+pub(crate) fn roots_without_launch(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    doc: Document,
+) -> Vec<DefaultsRoot> {
+    let Some(path) = doc.path(db) else {
+        return Vec::new();
+    };
+    let Some(directory) = path.parent() else {
+        return Vec::new();
+    };
+    let workspace = python.workspace_root(db);
+    let above = directory.ancestors().skip(1);
+    let roots = std::iter::once(directory).chain(above.take_while(|it| it.starts_with(workspace)));
+    roots
+        .filter_map(|root| {
+            let search_path = ResolvedSearchPath::from_directories([root.to_path_buf()]);
+            let group = search_path.group_of(path)?;
+            Some(DefaultsRoot { search_path, group })
+        })
+        .collect()
+}
+
 /// The files that the defaults-list entry at `position` of `doc` can select, when no launch
-/// gives the search path. Its root is then the directory of the config, or one above it in the
-/// workspace.
+/// gives the search path.
 pub(crate) fn default_files_without_launch(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -264,22 +337,12 @@ pub(crate) fn default_files_without_launch(
     defaults: &DefaultsList,
     position: Position,
 ) -> Vec<ConfigPlace> {
-    let (Some(entry), Some(path)) = (defaults.entry_at(position), doc.path(db)) else {
+    let Some(entry) = defaults.entry_at(position) else {
         return Vec::new();
     };
-    let Some(directory) = path.parent() else {
-        return Vec::new();
-    };
-    let workspace = python.workspace_root(db);
     let open = EditorOpen::new(db);
-    let above = directory.ancestors().skip(1);
-    let roots = std::iter::once(directory).chain(above.take_while(|it| it.starts_with(workspace)));
     let mut found = Vec::new();
-    for root in roots {
-        let search_path = ResolvedSearchPath::from_directories([root.to_path_buf()]);
-        let Some(group) = search_path.group_of(path) else {
-            continue;
-        };
+    for DefaultsRoot { search_path, group } in roots_without_launch(db, python, doc) {
         for resolved in resolve_default(db, &search_path, &open, &group, entry) {
             if contains(resolved.range, position) && resolved.resolution != Resolution::Dynamic {
                 let file = search_path.find_config(db, &open, &resolved.config_path);

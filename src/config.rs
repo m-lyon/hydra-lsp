@@ -30,7 +30,7 @@ pub(crate) use schema::{
 pub use search_path::{ConfigSearchPath, SearchPathRoot};
 pub(crate) use search_path::{search_path_root, searchpath_override};
 pub use source::{ConfigDocument, NoOpenDocuments, OpenDocuments, OpenSet};
-pub(crate) use source::{EditorOpen, add_editor_document, create_editor_documents};
+pub(crate) use source::{EditedOpen, EditorOpen, add_editor_document, create_editor_documents};
 pub use tree::{ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, ConfigId, Source};
 pub(crate) use tree::{HYDRA_KEY, config_node, select, select_mut};
 pub(crate) use value::{

@@ -1,3 +1,4 @@
+pub(crate) mod annotation;
 mod classify;
 mod dataclass;
 pub(crate) mod definition;
@@ -8,6 +9,7 @@ pub(crate) mod extract;
 pub(crate) mod format;
 mod import_resolver;
 pub(crate) mod location;
+pub(crate) mod members;
 pub(crate) mod model;
 pub(crate) mod modules;
 pub(crate) mod mro;

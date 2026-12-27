@@ -219,12 +219,24 @@ impl ConfigStore {
 
     /// The names of the configs of `group`.
     pub(crate) fn options(&self, group: &str) -> impl Iterator<Item = &str> {
-        let prefix = format!("{}/", normalize_config_path(group));
+        self.paths_below(group).filter(|name| !name.contains('/'))
+    }
+
+    /// The names of the groups directly in `group`. They can repeat.
+    pub(crate) fn groups(&self, group: &str) -> impl Iterator<Item = &str> {
+        self.paths_below(group)
+            .filter_map(|path| Some(path.split_once('/')?.0))
+    }
+
+    fn paths_below(&self, group: &str) -> impl Iterator<Item = &str> {
+        let prefix = match normalize_config_path(group) {
+            group if group.is_empty() => group,
+            group => format!("{group}/"),
+        };
         self.configs
             .iter()
             .filter(|(_, candidates)| candidates.iter().any(|found| found.is_imported))
             .filter_map(move |(path, _)| path.strip_prefix(&prefix))
-            .filter(|name| !name.contains('/'))
     }
 
     /// Whether the code of two launches stores the same configs.

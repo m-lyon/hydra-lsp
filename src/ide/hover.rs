@@ -159,7 +159,7 @@ fn argument_text(
 
 /// The docstrings that can describe the parameters of `called`, `signature` or one of its
 /// overloads, the best one first.
-fn docstrings<'a>(
+pub(super) fn docstrings<'a>(
     definition_info: &'a DefinitionInfo,
     signature: &'a FunctionSignature,
     called: &'a FunctionSignature,
