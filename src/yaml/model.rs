@@ -489,7 +489,7 @@ pub(crate) enum EntryKind {
     /// A positional argument at the given index within `_args_`, on a line of
     /// its own.
     Positional(u32),
-    InstantiateFlag(InstantiateFlag),
+    InstantiateFlag,
     /// An inline `_args_` sequence (e.g. `_args_: [a, b, c]`). The cursor
     /// column is resolved to a positional index by counting commas.
     InlineArgs(InlineArgsText),

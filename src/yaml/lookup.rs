@@ -52,7 +52,7 @@ impl ParsedContent {
             |index| ResolvedParameterContext::positional(index, &hydra_object.parameters);
         let resolved = match &entry.kind {
             // Instantiate flags support completion, not Python signature help.
-            EntryKind::Target | EntryKind::InstantiateFlag(_) => return None,
+            EntryKind::Target | EntryKind::InstantiateFlag => return None,
             EntryKind::Keyword(key) => ResolvedParameterContext::Keyword(key.clone()),
             EntryKind::Positional(index) => positional(*index),
             EntryKind::InlineArgs(InlineArgsText {
