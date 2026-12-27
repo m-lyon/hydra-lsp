@@ -52,6 +52,7 @@ fn test_capability_block_shape_with_all_features() {
                 "enableGotoDefinition",
                 "enableSemanticTokens",
                 "enableDiagnostics",
+                "enableRename",
                 "enableConfigStore"
             ],
             "supportedRules": [
@@ -105,7 +106,7 @@ fn test_capability_block_shape_with_no_features() {
 
     // The rest of the block does not depend on negotiation.
     assert_eq!(value["protocolVersion"], 1);
-    assert_eq!(value["supportedSettings"].as_array().unwrap().len(), 13);
+    assert_eq!(value["supportedSettings"].as_array().unwrap().len(), 14);
     assert_eq!(
         value["supportedRules"].as_array().unwrap().len(),
         DiagnosticRule::all().len()
@@ -186,7 +187,7 @@ fn test_supported_settings_are_read_by_the_server() {
             "setting '{key}' is read by the server but not advertised"
         );
     }
-    assert_eq!(caps.supported_settings.len(), 13);
+    assert_eq!(caps.supported_settings.len(), 14);
 }
 
 #[tokio::test]
@@ -214,7 +215,7 @@ async fn test_initialize_advertises_no_features_for_a_bare_client() {
     let hydrust = hydrust_block(&result);
     assert_eq!(hydrust["features"], serde_json::json!([]));
     // The settings and rules lists are unaffected by negotiation.
-    assert_eq!(hydrust["supportedSettings"].as_array().unwrap().len(), 13);
+    assert_eq!(hydrust["supportedSettings"].as_array().unwrap().len(), 14);
     assert_eq!(
         hydrust["supportedRules"].as_array().unwrap().len(),
         DiagnosticRule::all().len()

@@ -1,5 +1,6 @@
 //! Where the text of a config comes from: an open editor buffer, or the file on disk.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -32,6 +33,15 @@ impl ConfigDocument {
             Self::Edited(doc, edit) => edited_yaml(db, doc, edit),
             Self::Disk(file) => parsed_yaml_file(db, file),
             Self::Python(_) => ParsedYaml::empty(),
+        }
+    }
+
+    pub(crate) fn text(self, db: &dyn ruff_db::Db) -> Cow<'_, str> {
+        match self {
+            Self::Open(doc) | Self::Edited(doc, _) => Cow::Borrowed(doc.text(db)),
+            Self::Disk(file) | Self::Python(file) => {
+                Cow::Owned(source_text(db, file).as_str().to_string())
+            }
         }
     }
 

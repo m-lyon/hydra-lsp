@@ -217,6 +217,16 @@ impl ConfigStore {
                 .is_some_and(|workspace| workspace.can_have_group(group))
     }
 
+    /// A config that an imported call stores in `group` or below it.
+    pub(crate) fn config_below(&self, group: &str) -> Option<&Arc<StoredConfig>> {
+        let prefix = format!("{group}/");
+        let mut configs = self.configs.iter();
+        configs.find_map(|(path, candidates)| {
+            let found = candidates.iter().find(|found| found.is_imported)?;
+            path.starts_with(&prefix).then_some(&found.config)
+        })
+    }
+
     /// The names of the configs of `group`.
     pub(crate) fn options(&self, group: &str) -> impl Iterator<Item = &str> {
         self.paths_below(group).filter(|name| !name.contains('/'))

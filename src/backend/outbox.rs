@@ -33,6 +33,7 @@ const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 /// One queued message, in the order it was handed over.
 enum ClientCall {
     Log(MessageType, String),
+    Show(MessageType, String),
     PublishDiagnostics {
         uri: Url,
         diagnostics: Vec<Diagnostic>,
@@ -67,6 +68,11 @@ impl ClientOutbox {
     /// Send a `window/logMessage`.
     pub fn log(&self, typ: MessageType, message: impl std::fmt::Display) {
         self.send(ClientCall::Log(typ, message.to_string()));
+    }
+
+    /// Send a `window/showMessage`.
+    pub fn show(&self, typ: MessageType, message: impl std::fmt::Display) {
+        self.send(ClientCall::Show(typ, message.to_string()));
     }
 
     /// Send a `textDocument/publishDiagnostics`.
@@ -137,6 +143,9 @@ async fn drain(client: Client, mut rx: mpsc::UnboundedReceiver<ClientCall>) {
         match call {
             ClientCall::Log(typ, message) => {
                 client.log_message(typ, message).await;
+            }
+            ClientCall::Show(typ, message) => {
+                client.show_message(typ, message).await;
             }
             ClientCall::PublishDiagnostics {
                 uri,

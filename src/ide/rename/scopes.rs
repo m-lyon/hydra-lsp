@@ -1,0 +1,668 @@
+//! The launches of the workspace, with a launch for each option of their groups.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
+use ruff_db::files::directory_listing;
+use ruff_db::system::{SystemPath, SystemPathBuf};
+use tower_lsp::lsp_types::Position;
+
+use super::written::Written;
+use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, compose};
+use crate::compose::{override_key, resolve_default};
+use crate::config::{
+    CONFIG_EXTENSION, ConfigDocument, ConfigId, ConfigSearchPath, Context, EditorOpen, EntryCode,
+    EntryPoint, HYDRA_KEY, OpenDocuments, OpenSet, Override, OverrideKind, SearchPathRoot,
+    VersionBase, YML_EXTENSION, parent_group, path_key, slashed, sweep_function,
+};
+use crate::context::{
+    ProjectFile, TomlText, WildcardOptions, block_texts, file_contexts, is_launch_flag,
+    load_project_file, located_arguments, long_flag,
+};
+use crate::database::HydraDatabase;
+use crate::ide::launches::shown_path;
+use crate::launch::{workspace_launches, yaml_files};
+use crate::python::environment::PythonConfig;
+use crate::yaml::document::Document;
+use crate::yaml::{ContextDirectives, DefaultKind, RunDirective, utf16_len};
+
+/// The search stops here.
+const MAX_SCOPES: usize = 5_000;
+
+/// A launch, and the files that name its configs.
+pub(super) struct Scope {
+    /// The launches of one app have the same number: a name is the same in all of them.
+    pub(super) app: usize,
+    /// `None` for a file that no launch loads.
+    pub(super) context: Option<Context>,
+    pub(super) composition: Arc<Composition>,
+    pub(super) search_path: ResolvedSearchPath,
+    pub(super) texts: Vec<LaunchText>,
+    /// The files of a config directory that the launch cannot load.
+    pub(super) fragments: Vec<(SystemPathBuf, ConfigDocument)>,
+}
+
+/// Where a file declares a launch.
+#[derive(Debug, Clone, Default)]
+pub(super) struct LaunchText {
+    pub(super) config_names: Vec<Written>,
+    pub(super) overrides: Vec<Written>,
+}
+
+/// A group whose options are launches of their own.
+struct Choice {
+    context: Context,
+    base: usize,
+    group: String,
+    key: String,
+    /// The `+group=option` override that selects the option.
+    added: Option<usize>,
+}
+
+struct Explorer<'a> {
+    db: &'a HydraDatabase,
+    python: PythonConfig,
+    open: EditorOpen<'a>,
+    /// A config with this text can have a mention.
+    wanted: &'a str,
+    visit: &'a mut dyn FnMut(&Scope),
+    visited: usize,
+    /// A launch for each primary config and search path, by its context with no override.
+    bases: Vec<Context>,
+    base_ids: HashMap<Context, usize>,
+    /// The configs that a launch loads: its base, the override key and the file.
+    chosen: HashSet<(usize, String, String)>,
+    loaded: HashSet<(usize, String)>,
+    choices: Vec<Choice>,
+    choice_keys: HashSet<(usize, String)>,
+}
+
+/// Call `visit` with each launch that can have the name `wanted`. Breaks if there are too many.
+pub(super) fn visit_scopes(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    open: &OpenSet,
+    doc: Document,
+    wanted: &str,
+    visit: &mut dyn FnMut(&Scope),
+) -> ControlFlow<()> {
+    let files = config_files(db, python, open);
+    let mut explorer = Explorer {
+        db,
+        python,
+        open: EditorOpen::new(db),
+        wanted,
+        visit,
+        visited: 0,
+        bases: Vec::new(),
+        base_ids: HashMap::new(),
+        chosen: HashSet::new(),
+        loaded: HashSet::new(),
+        choices: Vec::new(),
+        choice_keys: HashSet::new(),
+    };
+    for (context, texts) in declared_launches(db, python, open, &files) {
+        explorer.launch(context, texts)?;
+    }
+    explorer.launches_of_files(doc, &files)?;
+    explorer.options()?;
+    explorer.other_files(&files)?;
+    explorer.options()
+}
+
+/// Whether hydrust knows a launch that loads `path`. Call it with every scope of
+/// [`visit_scopes`].
+pub(super) fn loads(scope: &Scope, path: &SystemPath) -> bool {
+    scope.composition.loads(path) || scope.fragments.iter().any(|(own, _)| own.as_path() == path)
+}
+
+/// `doc` with no other config, for a file that no launch loads.
+pub(super) fn document_scope(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    doc: Document,
+) -> Option<Scope> {
+    let path = doc.path(db)?;
+    let document = ConfigDocument::Open(doc);
+    let parsed = document.parsed(db);
+    let content = parsed.result().ok()?;
+    let composition = Composition::of_document(doc, path.to_path_buf(), content.tree.as_ref()?);
+    let runs = content.context_directives.runs.iter();
+    let shown = shown_path(db, python, path);
+    Some(Scope {
+        app: usize::MAX,
+        context: None,
+        composition: Arc::new(composition),
+        search_path: ResolvedSearchPath::from_directories([]),
+        texts: runs.map(|run| directive_text(path, &shown, run)).collect(),
+        fragments: Vec::new(),
+    })
+}
+
+/// The open YAML files, then those of the workspace.
+fn config_files(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    open: &OpenSet,
+) -> Vec<(SystemPathBuf, ConfigDocument)> {
+    let documents = open.documents();
+    let documents = documents.filter_map(|doc| {
+        let path = doc.path(db)?.to_path_buf();
+        Some((path, ConfigDocument::Open(doc)))
+    });
+    let files = yaml_files(db, python);
+    let on_disk = files.iter().filter_map(|file| {
+        let path = file.path(db).as_system_path()?;
+        let is_open = open.open_document(path).is_some();
+        (!is_open).then(|| (path.to_path_buf(), ConfigDocument::Disk(*file)))
+    });
+    documents.chain(on_disk).collect()
+}
+
+/// Every launch that the config files, the project file and the Python files declare, with the
+/// texts that declare it.
+fn declared_launches(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    open: &OpenSet,
+    files: &[(SystemPathBuf, ConfigDocument)],
+) -> Vec<(Context, Vec<LaunchText>)> {
+    let mut launches: Vec<(Context, Vec<LaunchText>)> = Vec::new();
+    let mut known: HashMap<Context, usize> = HashMap::new();
+    let mut add = |context: Context, text: LaunchText| {
+        let index = *known.entry(context.clone()).or_insert_with(|| {
+            launches.push((context, Vec::new()));
+            launches.len() - 1
+        });
+        launches[index].1.push(text);
+    };
+
+    for (path, document) in files {
+        if !document.text(db).contains("hydrust:") {
+            continue;
+        }
+        let parsed = document.parsed(db);
+        let Ok(content) = parsed.result() else {
+            continue;
+        };
+        let shown = shown_path(db, python, path);
+        for run in &content.context_directives.runs {
+            let directives = ContextDirectives {
+                runs: vec![run.clone()],
+                fragment: None,
+            };
+            let wildcards = WildcardOptions::Expand;
+            let found = file_contexts(db, python, open, None, wildcards, path, &directives);
+            for found in found.contexts {
+                if found.origin.directive.is_some() {
+                    add(found.context, directive_text(path, &shown, run));
+                }
+            }
+        }
+    }
+
+    let project = load_project_file(db, python.workspace_root(db)).unwrap_or(None);
+    for (launch, text) in project
+        .iter()
+        .flat_map(|project| block_launches(db, python, project))
+    {
+        for (path, _) in files {
+            let found = launch.file_contexts(db, python, open, WildcardOptions::Expand, path);
+            for found in found.contexts {
+                add(found.context, text.clone());
+            }
+        }
+    }
+
+    for launch in workspace_launches(db, python).values().flatten() {
+        let call = launch.call.to_string();
+        let written = |text: String| Written::in_call(text, call.clone());
+        let text = LaunchText {
+            config_names: launch
+                .context
+                .primary_config
+                .clone()
+                .map(written)
+                .into_iter()
+                .collect(),
+            overrides: launch
+                .context
+                .overrides
+                .iter()
+                .map(|item| written(item.to_string()))
+                .collect(),
+        };
+        add(launch.context.clone(), text);
+    }
+    launches
+}
+
+fn directive_text(path: &SystemPath, shown: &str, run: &RunDirective) -> LaunchText {
+    let line = run.range.start.line;
+    let start = run.range.end.character - 1 - utf16_len(&run.text);
+    let mut text = LaunchText::default();
+    let arguments = located_arguments(&run.text).unwrap_or_default();
+    let mut arguments = arguments.into_iter().map(|argument| {
+        let written: String = argument.iter().map(|(_, char)| char).collect();
+        (written, argument)
+    });
+    let place = |argument: &[(usize, char)], skipped: usize| {
+        let mut written = String::new();
+        let mut characters = Vec::new();
+        for (offset, character) in &argument[skipped..] {
+            let column = start + utf16_len(&run.text[..*offset]);
+            characters.push((written.len(), Position::new(line, column)));
+            written.push(*character);
+        }
+        if written.is_empty() {
+            return Written::unclear("", shown, line);
+        }
+        Written::at(path, written, characters)
+    };
+    while let Some((written, argument)) = arguments.next() {
+        let flag = match written.split_once('=') {
+            Some((flag, _)) if flag.starts_with("--") => flag,
+            _ => written.as_str(),
+        };
+        if !is_launch_flag(flag) {
+            text.overrides.push(place(&argument, 0));
+            continue;
+        }
+        let value = if flag.len() < written.len() {
+            Some(place(&argument, flag.chars().count() + 1))
+        } else {
+            arguments.next().map(|(_, value)| place(&value, 0))
+        };
+        if long_flag(flag).unwrap_or(flag) == "--config-name" {
+            text.config_names.extend(value);
+        }
+    }
+    text
+}
+
+/// Each launch of `project` as a project file of its own, with its texts.
+fn block_launches(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    project: &ProjectFile,
+) -> Vec<(ProjectFile, LaunchText)> {
+    let Ok(file) = ruff_db::files::system_path_to_file(db, &project.path) else {
+        return Vec::new();
+    };
+    let source = ruff_db::source::source_text(db, file);
+    let source = source.as_str();
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let shown = shown_path(db, python, &project.path);
+    let position = |offset: usize| {
+        let line = line_starts.partition_point(|start| *start <= offset) - 1;
+        let column = utf16_len(&source[line_starts[line]..offset]);
+        Position::new(line as u32, column)
+    };
+    let written = |text: &TomlText| match &text.span {
+        Some(span) => {
+            let characters = text.text.char_indices();
+            let characters = characters.map(|(offset, _)| (offset, position(span.start + offset)));
+            Written::at(&project.path, text.text.clone(), characters.collect())
+        }
+        None => Written::unclear(&text.text, &shown, position(text.start).line),
+    };
+    let blocks = project.blocks.iter().zip(block_texts(source));
+    let launches = blocks.flat_map(|(block, texts)| {
+        let config_names: Vec<Written> = texts.config_names.iter().map(written).collect();
+        let launches = block.overrides.iter().zip(texts.overrides);
+        launches
+            .map(|(overrides, texts)| {
+                let mut block = block.clone();
+                block.overrides = vec![overrides.clone()];
+                let launch = ProjectFile {
+                    path: project.path.clone(),
+                    blocks: vec![block],
+                };
+                let text = LaunchText {
+                    config_names: config_names.clone(),
+                    overrides: texts.iter().map(written).collect(),
+                };
+                (launch, text)
+            })
+            .collect::<Vec<_>>()
+    });
+    launches.collect()
+}
+
+impl Explorer<'_> {
+    fn launch(&mut self, mut context: Context, texts: Vec<LaunchText>) -> ControlFlow<()> {
+        // A sweep function gives no option, and Hydra composes the rest without it.
+        context.overrides.retain(|item| {
+            let value = item.value.as_deref();
+            value.and_then(sweep_function).is_none()
+        });
+        let composition = compose(self.db, self.python, &context);
+        self.scope(context, composition, texts, Vec::new())
+    }
+
+    fn scope(
+        &mut self,
+        context: Context,
+        composition: Arc<Composition>,
+        texts: Vec<LaunchText>,
+        fragments: Vec<(SystemPathBuf, ConfigDocument)>,
+    ) -> ControlFlow<()> {
+        if self.visited == MAX_SCOPES {
+            return ControlFlow::Break(());
+        }
+        self.visited += 1;
+        let scope = Scope {
+            app: self.base(&context),
+            search_path: context.resolve(self.db, self.python, &self.open),
+            context: Some(context),
+            composition,
+            texts,
+            fragments,
+        };
+        (self.visit)(&scope);
+        self.record(&scope);
+        ControlFlow::Continue(())
+    }
+
+    fn base(&mut self, context: &Context) -> usize {
+        let mut base = context.clone();
+        base.overrides.clear();
+        base.unexpanded_wildcards = false;
+        *self.base_ids.entry(base).or_insert_with(|| {
+            self.bases.push(context.clone());
+            self.bases.len() - 1
+        })
+    }
+
+    /// Record the configs of `scope`, and the groups that they select from.
+    fn record(&mut self, scope: &Scope) {
+        let context = scope.context.as_ref().expect("a launch");
+        let base = scope.app;
+        let composition = &scope.composition;
+        let legacy = scope.search_path.version_base().loads_yml();
+        for (index, config) in composition.configs.iter().enumerate() {
+            let path = path_key(&config.path);
+            self.loaded.insert((base, path.clone()));
+            if let Inclusion::Override(index) = config.included_by {
+                let item = &context.overrides[index];
+                let group = item.key.trim_matches('/').to_string();
+                let key = item.with_value("").to_string();
+                self.chosen.insert((base, key.clone(), path));
+                self.add_choice(context, base, group, key, Some(index));
+            }
+            let Some(defaults) = config.defaults(self.db) else {
+                continue;
+            };
+            let holder = parent_group(&config.config_path);
+            for entry in &defaults.entries {
+                let DefaultKind::Group(group) = &entry.kind else {
+                    continue;
+                };
+                let path = group.group_path(holder);
+                let is_dynamic = group.group.text.contains("${");
+                if group.override_keyword.is_some() || is_dynamic || is_in_hydra(&path) {
+                    continue;
+                }
+                let key = override_key(group, holder, &config.package, legacy);
+                for other in &composition.configs {
+                    if let Inclusion::Entry {
+                        config,
+                        entry: range,
+                        ..
+                    } = &other.included_by
+                        && *config == ConfigId(index as u32)
+                        && *range == entry.range
+                    {
+                        self.chosen
+                            .insert((base, key.clone(), path_key(&other.path)));
+                    }
+                }
+                self.add_choice(context, base, path, key, None);
+            }
+        }
+    }
+
+    fn add_choice(
+        &mut self,
+        context: &Context,
+        base: usize,
+        group: String,
+        key: String,
+        added: Option<usize>,
+    ) {
+        if self.choice_keys.insert((base, key.clone())) {
+            self.choices.push(Choice {
+                context: context.clone(),
+                base,
+                group,
+                key,
+                added,
+            });
+        }
+    }
+
+    /// Whether a launch of the config `document` can have a new mention.
+    fn is_relevant(&self, document: ConfigDocument) -> bool {
+        let text = document.text(self.db);
+        text.contains(self.wanted) || text.contains("defaults:")
+    }
+
+    /// Visit a launch for each option of each group that no launch selects.
+    fn options(&mut self) -> ControlFlow<()> {
+        let mut next = 0;
+        while next < self.choices.len() {
+            let choice = &self.choices[next];
+            next += 1;
+            let search_path = choice.context.resolve(self.db, self.python, &self.open);
+            let mut launches = Vec::new();
+            for option in options_of(self.db, &search_path, &choice.group) {
+                let config_path = format!("{}/{option}", choice.group);
+                let Some(file) = search_path.find_config(self.db, &self.open, &config_path) else {
+                    continue;
+                };
+                let chosen = (choice.base, choice.key.clone(), path_key(&file.path));
+                if self.chosen.contains(&chosen) || !self.is_relevant(file.document) {
+                    continue;
+                }
+                let mut context = choice.context.clone();
+                match choice.added {
+                    Some(index) => {
+                        context.overrides[index] = context.overrides[index].with_value(&option);
+                    }
+                    None => {
+                        let Ok(item) = Override::parse(&format!("{}={option}", choice.key)) else {
+                            continue;
+                        };
+                        context.overrides.push(item);
+                    }
+                }
+                launches.push(context);
+            }
+            for context in launches {
+                self.launch(context, Vec::new())?;
+            }
+        }
+        self.choices.clear();
+        ControlFlow::Continue(())
+    }
+
+    /// Visit a launch for each file with the wanted name that is in a config directory, and that
+    /// no launch loads.
+    fn other_files(&mut self, files: &[(SystemPathBuf, ConfigDocument)]) -> ControlFlow<()> {
+        for base in 0..self.bases.len() {
+            let context = self.bases[base].clone();
+            let search_path = context.resolve(self.db, self.python, &self.open);
+            let loads_yml = search_path.version_base().loads_yml();
+            let mut fragments = Vec::new();
+            for (path, document) in files {
+                let mut directories = search_path.directories().iter().flatten();
+                let Some(relative) = directories.find_map(|it| path.strip_prefix(it).ok()) else {
+                    continue;
+                };
+                if self.loaded.contains(&(base, path_key(path)))
+                    || !document.text(self.db).contains(self.wanted)
+                {
+                    continue;
+                }
+                let relative = slashed(relative);
+                let config_path = match relative.strip_suffix(CONFIG_EXTENSION) {
+                    Some(stem) => stem,
+                    None if loads_yml => relative.as_str(),
+                    None => continue,
+                };
+                if !self.is_launched(&context, config_path, path)? {
+                    fragments.push((path.clone(), *document));
+                }
+            }
+            if !fragments.is_empty() {
+                let composition = compose(self.db, self.python, &context);
+                self.scope(context, composition, Vec::new(), fragments)?;
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Visit a launch of `context` that also loads the config `config_path`, the file `path`.
+    fn is_launched(
+        &mut self,
+        context: &Context,
+        config_path: &str,
+        path: &SystemPath,
+    ) -> ControlFlow<(), bool> {
+        if is_in_hydra(config_path) {
+            return ControlFlow::Continue(false);
+        }
+        let mut launches = Vec::new();
+        match config_path.rsplit_once('/') {
+            None => launches.push(Context {
+                primary_config: Some(config_path.to_string()),
+                overrides: Vec::new(),
+                ..context.clone()
+            }),
+            Some((group, option)) => {
+                for kind in [OverrideKind::Add, OverrideKind::Change] {
+                    let mut context = context.clone();
+                    context.overrides.push(Override {
+                        kind,
+                        key: group.to_string(),
+                        package: None,
+                        value: Some(option.to_string()),
+                    });
+                    launches.push(context);
+                }
+            }
+        }
+        for context in launches {
+            let composition = compose(self.db, self.python, &context);
+            if composition.loads(path) {
+                self.scope(context, composition, Vec::new(), Vec::new())?;
+                return ControlFlow::Continue(true);
+            }
+        }
+        ControlFlow::Continue(false)
+    }
+
+    /// Visit a launch of each file with a defaults list that is in no config directory of a
+    /// launch. The directory in which the list finds a config is then the config directory.
+    fn launches_of_files(
+        &mut self,
+        doc: Document,
+        files: &[(SystemPathBuf, ConfigDocument)],
+    ) -> ControlFlow<()> {
+        let Some(edited) = doc.path(self.db) else {
+            return ControlFlow::Continue(());
+        };
+        let mut roots: Vec<SystemPathBuf> = Vec::new();
+        for context in &self.bases {
+            let search_path = context.resolve(self.db, self.python, &self.open);
+            roots.extend(search_path.directories().iter().flatten().cloned());
+        }
+        if roots.iter().any(|root| edited.starts_with(root)) {
+            return ControlFlow::Continue(());
+        }
+        let workspace = self.python.workspace_root(self.db).clone();
+        // A primary config is above the groups, so it gives the directory first.
+        let mut files: Vec<_> = files.iter().collect();
+        files.sort_by_key(|(path, _)| (path.components().count(), path));
+        for (path, document) in files {
+            let is_known = roots.iter().any(|root| path.starts_with(root));
+            if is_known || !document.text(self.db).contains("defaults:") {
+                continue;
+            }
+            let parsed = document.parsed(self.db);
+            let defaults = parsed.result().ok().and_then(|it| it.defaults.clone());
+            let Some(defaults) = defaults else {
+                continue;
+            };
+            let above = path.ancestors().skip(1);
+            let mut above = above.take_while(|root| root.starts_with(&workspace));
+            let root = above.find(|root| {
+                let search_path = ResolvedSearchPath::from_directories([root.to_path_buf()]);
+                let Some(group) = search_path.group_of(path) else {
+                    return false;
+                };
+                defaults.entries.iter().any(|entry| {
+                    let found = resolve_default(self.db, &search_path, &self.open, &group, entry);
+                    let mut found = found.iter();
+                    found.any(|found| matches!(found.resolution, Resolution::Found(_)))
+                })
+            });
+            let Some(root) = root else {
+                continue;
+            };
+            roots.push(root.to_path_buf());
+            if !edited.starts_with(root) {
+                continue;
+            }
+            let relative = slashed(path.strip_prefix(root).unwrap_or(path));
+            let name = relative.strip_suffix(CONFIG_EXTENSION).unwrap_or(&relative);
+            let context = Context {
+                primary_config: Some(name.to_string()),
+                search_path: ConfigSearchPath::new(vec![SearchPathRoot::Directory(
+                    root.to_path_buf(),
+                )]),
+                overrides: Vec::new(),
+                base_directory: workspace.clone(),
+                // No code launches it.
+                entry: EntryPoint {
+                    path: root.join("__main__.py"),
+                    code: EntryCode::Main,
+                },
+                version_base: VersionBase::Unknown,
+                unexpanded_wildcards: false,
+            };
+            self.launch(context, Vec::new())?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn is_in_hydra(path: &str) -> bool {
+    path.split('/').next() == Some(HYDRA_KEY)
+}
+
+/// The names of the config files of `group`.
+fn options_of(db: &HydraDatabase, search_path: &ResolvedSearchPath, group: &str) -> Vec<String> {
+    let loads_yml = search_path.version_base().loads_yml();
+    let mut options = Vec::new();
+    for directory in search_path.directories().iter().flatten() {
+        let directory = SystemPath::absolute(group, directory);
+        let Ok(listing) = directory_listing(db, &directory) else {
+            continue;
+        };
+        for (name, _) in listing.iter() {
+            let option = match name.strip_suffix(CONFIG_EXTENSION) {
+                Some(stem) => stem,
+                None if loads_yml && name.ends_with(YML_EXTENSION) => name,
+                None => continue,
+            };
+            if listing.entry_is_file(db, &directory, name) {
+                options.push(option.to_string());
+            }
+        }
+    }
+    options
+}

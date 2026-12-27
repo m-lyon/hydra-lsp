@@ -20,8 +20,8 @@ mod tree;
 pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletedText, CompletionPlace, DefaultPlace, LineEdit};
 pub use defaults::{
-    DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, RangedText,
-    normalize_config_path,
+    DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault,
+    RangedText, normalize_config_path,
 };
 pub(crate) use defaults::{defaults_list, resolve_config_path};
 pub use detect::{is_hydra_text, is_yaml_path};
@@ -39,7 +39,7 @@ pub use model::{
     ArgKind, ConfigValue, ContextDirectives, HydraObject, HydraParameter, InstantiateDirectives,
     Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,
 };
-pub(crate) use model::{InlineArgsText, MissingValue};
+pub(crate) use model::{InlineArgsText, MissingValue, RunDirective};
 pub use package::PackageHeader;
 pub use parse::parse;
 pub(crate) use position::{

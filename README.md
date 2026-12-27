@@ -36,6 +36,9 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Argument names and values
   - Defaults-list groups and options
   - The keys of an interpolation
+- ✅ **Rename**: Renames a name in every config of the workspace that uses it:
+  - Keys, with the interpolations and the overrides that name them, and the same key in the other options of the group
+  - Defaults-list groups and options, with their directories and files
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features

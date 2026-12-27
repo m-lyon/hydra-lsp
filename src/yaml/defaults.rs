@@ -1,6 +1,5 @@
 //! The defaults list of a config: the top-level `defaults` key, parsed into typed entries.
 
-use saphyr::ScalarStyle;
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::position::{contains, line_range, utf16_len};
@@ -250,18 +249,11 @@ fn split_package(
 /// Falls back to the range of the whole node when the text cannot be mapped back to the
 /// source one character for one: a block scalar, one with escapes, or one over several lines.
 fn part_range(node: &ConfigNode, scalar: &Scalar, start: usize, end: usize) -> Range {
-    let quote = match scalar.style {
-        ScalarStyle::Plain => 0,
-        ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => 1,
-        _ => return node.range,
+    let Some(text) = scalar.text_range(node.range) else {
+        return node.range;
     };
-    let range = node.range;
-    let written = range.end.character.saturating_sub(range.start.character);
-    if range.start.line != range.end.line || written != utf16_len(&scalar.text) + 2 * quote {
-        return range;
-    }
-    let column = |byte: usize| range.start.character + quote + utf16_len(&scalar.text[..byte]);
-    line_range(range.start.line, column(start), column(end))
+    let column = |byte: usize| text.start.character + utf16_len(&scalar.text[..byte]);
+    line_range(text.start.line, column(start), column(end))
 }
 
 #[cfg(test)]

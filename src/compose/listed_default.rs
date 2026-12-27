@@ -3,7 +3,7 @@
 use super::error::{Cause, OverrideFix};
 use super::loaded_config::Inclusion;
 use crate::config::{option_list, parent_group, unquote};
-use crate::yaml::{PackageHeader, normalize_config_path, resolve_config_path};
+use crate::yaml::{GroupDefault, PackageHeader, normalize_config_path, resolve_config_path};
 
 const GLOBAL: &str = "_global_";
 
@@ -227,6 +227,26 @@ impl ListedDefault {
             })
             .collect()
     }
+}
+
+/// The override key of `entry`, in a config of the group `parent_group` at `parent_package`.
+pub(crate) fn override_key(
+    entry: &GroupDefault,
+    parent_group: &str,
+    parent_package: &str,
+    legacy: bool,
+) -> String {
+    let target = Target::Group {
+        group: entry.group.text.clone(),
+        option: None,
+    };
+    ListedDefault {
+        package: entry.package.as_ref().map(|package| package.text.clone()),
+        parent_group: parent_group.to_string(),
+        parent_package: parent_package.to_string(),
+        ..ListedDefault::at_root(target, Inclusion::Primary, Cause::Primary)
+    }
+    .override_key(legacy)
 }
 
 /// A group path as a package: `db/engine` gives `db.engine`.

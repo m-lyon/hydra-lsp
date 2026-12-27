@@ -3,6 +3,7 @@
 
 use super::HydraLspBackend;
 use super::pools::clamp_num_threads;
+use crate::ide::rename::ClientEdits;
 use crate::ide::semantic_tokens::SEMANTIC_TOKEN_LEGEND;
 use crate::rules::{DiagnosticRule, RuleLevel, RuleSeverities};
 use crate::yaml::InstantiateDefaults;
@@ -62,6 +63,7 @@ feature_toggles! {
     goto_definition => "enableGotoDefinition", "gotoDefinition",
     semantic_tokens => "enableSemanticTokens", "semanticTokens",
     diagnostics => "enableDiagnostics", "diagnostics",
+    rename => "enableRename", "rename",
     config_store => "enableConfigStore", "configStore",
 }
 
@@ -219,12 +221,18 @@ pub(crate) struct ClientFeatures {
     /// The client shows the `relatedInformation` of a diagnostic. Not advertised: without
     /// it, a diagnostic names the other file in its message.
     pub(crate) related_information: bool,
+    /// The client asks whether it can rename a name before it asks for the new one.
+    pub(crate) prepare_rename: bool,
+    /// What the edit of a rename can hold.
+    pub(crate) edits: ClientEdits,
 }
 
 impl ClientFeatures {
     /// Read the client capabilities the server branches on.
     pub(crate) fn from_capabilities(capabilities: &ClientCapabilities) -> Self {
         let workspace = capabilities.workspace.as_ref();
+        let edits = workspace.and_then(|w| w.workspace_edit.as_ref());
+        let document_changes = edits.and_then(|e| e.document_changes).unwrap_or(false);
         let watched_files_caps = workspace.and_then(|w| w.did_change_watched_files.as_ref());
         Self {
             negotiated: NegotiatedFeatures {
@@ -257,6 +265,19 @@ impl ClientFeatures {
                 .and_then(|t| t.publish_diagnostics.as_ref())
                 .and_then(|p| p.related_information)
                 .unwrap_or(false),
+            prepare_rename: capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.rename.as_ref())
+                .and_then(|r| r.prepare_support)
+                .unwrap_or(false),
+            edits: ClientEdits {
+                document_changes,
+                rename_files: document_changes
+                    && edits
+                        .and_then(|e| e.resource_operations.as_ref())
+                        .is_some_and(|kinds| kinds.contains(&ResourceOperationKind::Rename)),
+            },
         }
     }
 
@@ -384,6 +405,13 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
             work_done_progress_options: WorkDoneProgressOptions::default(),
         }),
         definition_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(match client.prepare_rename {
+            true => OneOf::Right(RenameOptions {
+                prepare_provider: Some(true),
+                work_done_progress_options: WorkDoneProgressOptions::default(),
+            }),
+            false => OneOf::Left(true),
+        }),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
                 legend: SemanticTokensLegend {
