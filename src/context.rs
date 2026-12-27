@@ -28,7 +28,8 @@ use crate::compose::{
     searchpath_override,
 };
 use crate::python::environment::PythonConfig;
-use crate::yaml::RunDirective;
+use crate::rules::DiagnosticRule;
+use crate::yaml::ContextDirectives;
 
 pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
 
@@ -123,16 +124,18 @@ pub enum WildcardOptions {
 pub enum FileStatus {
     /// The file has a context of its own.
     Runnable,
-    /// The file is in a declared config directory and no launch names it. Other configs
-    /// source it.
+    /// Other configs source the file. It has a `fragment` directive, or it is in a declared
+    /// config directory and no launch names it.
     Fragment,
     /// No declaration covers the file.
     Unknown,
 }
 
-/// A `run` directive that gives no context.
+/// A `run` directive that gives no context, or a directive that conflicts with another one or
+/// with the project file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectiveError {
+    pub rule: DiagnosticRule,
     /// The range of the directive.
     pub range: Range,
     pub message: String,
@@ -182,7 +185,8 @@ impl FileContexts {
 }
 
 /// Find the contexts that the config file `path` runs in, and its status: those of the
-/// project file and those of the `run` directives of the file, together.
+/// project file and those of the `run` directives of the file, together. A file with a
+/// `fragment` directive has no contexts.
 pub fn file_contexts(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
@@ -190,14 +194,47 @@ pub fn file_contexts(
     project: Option<&ProjectFile>,
     wildcards: WildcardOptions,
     path: &SystemPath,
-    run_directives: &[RunDirective],
+    directives: &ContextDirectives,
 ) -> FileContexts {
+    let conflict = |range: Range| DirectiveError {
+        rule: DiagnosticRule::InvalidHydraParameter,
+        range,
+        message: "A file cannot have both a 'run' and a 'fragment' directive".to_string(),
+    };
+    let run_is_first = |fragment: Range| {
+        directives
+            .runs
+            .first()
+            .is_some_and(|run| run.range.start < fragment.start)
+    };
+    if let Some(fragment) = directives.fragment
+        && !run_is_first(fragment)
+    {
+        let named = project
+            .filter(|project| project.names(db, python, path))
+            .map(|project| DirectiveError {
+                rule: DiagnosticRule::ConflictingFragment,
+                range: fragment,
+                message: format!(
+                    "A `config-name` in {} names this file, but the 'fragment' directive keeps it from running",
+                    project.path.file_name().unwrap_or("the project file")
+                ),
+            });
+        return FileContexts {
+            status: FileStatus::Fragment,
+            errors: named
+                .into_iter()
+                .chain(directives.runs.iter().map(|run| conflict(run.range)))
+                .collect(),
+            ..FileContexts::unknown()
+        };
+    }
     let mut found = match project {
         Some(project) => project.file_contexts(db, python, open, wildcards, path),
         None => FileContexts::unknown(),
     };
     let directory = path.parent().unwrap_or(path);
-    for directive in run_directives {
+    for directive in &directives.runs {
         match directive_contexts(db, python, open, directory, path, &directive.text) {
             Ok(contexts) => {
                 for context in contexts {
@@ -218,6 +255,7 @@ pub fn file_contexts(
                 }
             }
             Err(message) => found.errors.push(DirectiveError {
+                rule: DiagnosticRule::InvalidHydraParameter,
                 range: directive.range,
                 message,
             }),
@@ -226,6 +264,7 @@ pub fn file_contexts(
     if !found.contexts.is_empty() {
         found.status = FileStatus::Runnable;
     }
+    found.errors.extend(directives.fragment.map(conflict));
     found
 }
 
@@ -301,7 +340,7 @@ mod tests {
             None,
             WildcardOptions::Expand,
             &path,
-            &parsed.run_directives,
+            &parsed.context_directives,
         )
     }
 
@@ -420,7 +459,7 @@ mod tests {
                 Some(&project),
                 WildcardOptions::Skip,
                 &path,
-                &parse(&content).unwrap().run_directives,
+                &parse(&content).unwrap().context_directives,
             )
         };
 
@@ -444,6 +483,86 @@ mod tests {
             both.origins[1].directive.map(|range| range.start),
             Some(Position::new(0, 11))
         );
+    }
+
+    #[test]
+    fn a_fragment_directive_wins_over_the_project_file() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "hydrust.toml",
+            "[[context]]\nconfig-path = \"conf\"\nconfig-name = \"*\"\n",
+        );
+        fixture.write("conf/base.yaml", "# hydrust: fragment\na: 1\n");
+        fixture.write("other/base.yaml", "# hydrust: fragment\na: 1\n");
+        let (db, python) = env(&fixture);
+        let project = load_project_file(&db, &fixture.path(".")).unwrap().unwrap();
+        for path in ["conf/base.yaml", "other/base.yaml"] {
+            let path = fixture.path(path);
+            let content = std::fs::read_to_string(path.as_std_path()).unwrap();
+            let found = file_contexts(
+                &db,
+                python,
+                &NoOpenDocuments,
+                Some(&project),
+                WildcardOptions::Skip,
+                &path,
+                &parse(&content).unwrap().context_directives,
+            );
+            assert_eq!(
+                found,
+                FileContexts {
+                    status: FileStatus::Fragment,
+                    ..FileContexts::unknown()
+                },
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_second_of_a_run_and_a_fragment_directive_is_an_error() {
+        let fixture = Fixture::new();
+        let run = "# hydrust: run[-cp . -cn config]\n";
+        let fragment = "# hydrust: fragment\n";
+        let same_line = "# hydrust: fragment, run[-cp . -cn config]\n";
+        let cases = [
+            (format!("{run}{fragment}"), FileStatus::Runnable, vec![1]),
+            (
+                format!("{run}{fragment}{run}"),
+                FileStatus::Runnable,
+                vec![1],
+            ),
+            (
+                format!("{fragment}{run}{run}"),
+                FileStatus::Fragment,
+                vec![1, 2],
+            ),
+            (same_line.to_string(), FileStatus::Fragment, vec![0]),
+        ];
+        for (header, status, error_lines) in cases {
+            fixture.write("conf/config.yaml", &format!("{header}a: 1\n"));
+
+            let found = contexts_of(&fixture, "conf/config.yaml");
+
+            assert_eq!(found.status, status, "{header}");
+            assert_eq!(
+                found.contexts.is_empty(),
+                status == FileStatus::Fragment,
+                "{header}"
+            );
+            let lines: Vec<u32> = found
+                .errors
+                .iter()
+                .map(|error| error.range.start.line)
+                .collect();
+            assert_eq!(lines, error_lines, "{header}");
+            for message in messages(&found) {
+                assert_eq!(
+                    message,
+                    "A file cannot have both a 'run' and a 'fragment' directive"
+                );
+            }
+        }
     }
 
     #[test]
@@ -702,7 +821,7 @@ mod tests {
             None,
             WildcardOptions::Expand,
             &path,
-            &parsed.run_directives,
+            &parsed.context_directives,
         );
         let command_line = Launch::parse_line("-cp conf -cn config +experiment=*")
             .unwrap()

@@ -369,14 +369,22 @@ pub struct ParsedContent {
     pub file_suppressions: HashSet<DiagnosticRule>,
     /// File-wide `_convert_` and `_recursive_` directives from header comments
     pub instantiate_directives: InstantiateDirectives,
-    /// The `# hydrust: run[...]` directives from header comments, in order
-    pub run_directives: Vec<RunDirective>,
+    pub context_directives: ContextDirectives,
     /// The whole document as a tree. `None` for an empty document.
     pub tree: Option<ConfigNode>,
     /// The top-level `defaults` list
     pub defaults: Option<DefaultsList>,
     /// The `# @package` header
     pub package: Option<PackageHeader>,
+}
+
+/// The header directives that say how a file takes part in launches
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextDirectives {
+    /// The `# hydrust: run[...]` directives, in order
+    pub runs: Vec<RunDirective>,
+    /// The range of the first `# hydrust: fragment` directive
+    pub fragment: Option<Range>,
 }
 
 /// One `# hydrust: run[...]` header directive

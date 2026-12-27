@@ -31,8 +31,8 @@ pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
 pub use lookup::ResolvedParameterContext;
 pub(crate) use model::MissingValue;
 pub use model::{
-    ArgKind, ConfigValue, HydraObject, HydraParameter, InstantiateDirectives, Parameter,
-    ParsedContent, PositionedValue, RunDirective, YamlParseError, YamlValue,
+    ArgKind, ConfigValue, ContextDirectives, HydraObject, HydraParameter, InstantiateDirectives,
+    Parameter, ParsedContent, PositionedValue, RunDirective, YamlParseError, YamlValue,
 };
 pub use package::{PackageHeader, PackageSegment};
 pub use parse::parse;

@@ -15,19 +15,23 @@ use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
+use crate::context::FileStatus;
 use crate::python::model::DefinitionInfo;
 
 use crate::python::call_check::{DocumentCallChecks, call_checks};
 use crate::python::environment::PythonConfig;
 use crate::rules::{DiagnosticRule, RuleSeverities};
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions};
+use crate::yaml::{
+    ContextDirectives, HydraObject, InstantiateDefaults, ParsedContent, inline_suppressions,
+};
 use argument_types::argument_type_diagnostics;
 pub use composed::Place;
 use context::context_diagnostics;
 pub use context::{DocumentContexts, DocumentLaunches, document_file_contexts};
 pub(crate) use context::{EditorLaunches, document_key};
 use hydra_keywords::{validate_hydra_keywords, validate_instantiate_directives};
+use launch::rule_of;
 pub use launch::{LaunchCheck, LaunchDiagnostic, check_launch, label_disagreements};
 use missing_values::missing_value_diagnostics;
 use parameters::validate_parameters;
@@ -118,6 +122,13 @@ pub fn validate_document_in_contexts(
         checks.as_ref(),
         &launches.composed,
     );
+    let is_fragment = match document {
+        Some(document) => document.contexts.status == FileStatus::Fragment,
+        None => parsed_content.context_directives.fragment.is_some(),
+    };
+    if is_fragment {
+        diagnostics.retain(|found| rule_of(found) != Some(DiagnosticRule::MissingArgument));
+    }
     let suppressions = suppressed_rules(parsed_content, rule_levels);
     if let Some(document) = document {
         diagnostics.extend(context_diagnostics(
@@ -134,7 +145,7 @@ pub fn validate_document_in_contexts(
     let rule = DiagnosticRule::NoRuntimeContext;
     if !runnable
         && !launches.loaded
-        && parsed_content.run_directives.is_empty()
+        && parsed_content.context_directives == ContextDirectives::default()
         && !suppressions.contains(&rule)
         && let Some(defaults) = &parsed_content.defaults
     {

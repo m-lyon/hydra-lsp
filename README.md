@@ -172,6 +172,18 @@ Each block defines its own runtime contexts. A file that several blocks match is
 
 In a runtime context, the `_target_` and argument rules check the composed config.
 
+#### Fragments
+
+A **fragment** is a config that other configs source and that never runs alone, so another file can supply its missing arguments. Mark one in the header comments:
+
+```yaml
+# hydrust: fragment
+```
+
+Files in a config directory listed in `config-dir` are treated as fragments automatically if no `config-name` matches them.
+
+The mark takes precedence over the project file: a marked file gets no runtime context of its own from it. If a `config-name` names the file without a wildcard, the two disagree, and the mark gets a `conflicting-fragment` warning. A file cannot have both a `run` and a `fragment` directive: the second one is an error.
+
 #### Continuous integration
 
 `--output-format github` emits GitHub Actions workflow commands, so

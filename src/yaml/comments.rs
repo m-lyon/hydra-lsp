@@ -1,7 +1,7 @@
 //! `# hydrust:` comment directives.
 //!
-//! A directive comment holds a comma-separated list of `name[value]` directives, such as
-//! `# hydrust: convert[all], recursive[false], ignore[missing-argument, unknown-argument]`.
+//! A directive comment holds a comma-separated list of `name[value]` and `name` directives,
+//! such as `# hydrust: fragment, convert[all], ignore[missing-argument, unknown-argument]`.
 //! The header comments may hold any directive. A comment after YAML content on a
 //! `_target_` or parameter line may only hold `ignore`.
 
@@ -10,29 +10,38 @@ use std::collections::HashSet;
 use tower_lsp::lsp_types::{Position, Range};
 
 use super::keywords::ConvertMode;
-use super::model::{HydraParameter, InstantiateDirectives, RunDirective};
+use super::model::{ContextDirectives, HydraParameter, InstantiateDirectives, RunDirective};
 use super::position::{EntrySpan, utf16_len};
 use crate::rules::DiagnosticRule;
 
 const IGNORE: &str = "ignore";
 const RUN: &str = "run";
+const FRAGMENT: &str = "fragment";
 
 /// The directives in the header comments.
 #[derive(Debug, Default)]
 pub(super) struct HeaderDirectives {
     pub(super) suppressions: HashSet<DiagnosticRule>,
     pub(super) instantiate: InstantiateDirectives,
-    pub(super) runs: Vec<RunDirective>,
+    pub(super) context: ContextDirectives,
 }
 
 pub(super) fn header_directives(content: &str) -> HeaderDirectives {
     let mut header = HeaderDirectives::default();
     for (line_number, line) in header_comments(content) {
         for directive in directives(line) {
+            let Some(value) = &directive.value else {
+                if directive.name == FRAGMENT {
+                    let range = directive.range(line_number, FRAGMENT.len() as u32);
+                    header.context.fragment.get_or_insert(range);
+                }
+                continue;
+            };
             match directive.name {
-                IGNORE => header.suppressions.extend(ignored_rules(directive.value)),
+                IGNORE => header.suppressions.extend(ignored_rules(value.text)),
                 InstantiateDirectives::CONVERT => {
                     header.instantiate.convert = Some(directive.parameter(
+                        value,
                         line_number,
                         |value| value.parse().ok(),
                         ConvertMode::None,
@@ -40,16 +49,13 @@ pub(super) fn header_directives(content: &str) -> HeaderDirectives {
                 }
                 InstantiateDirectives::RECURSIVE => {
                     header.instantiate.recursive =
-                        Some(directive.parameter(line_number, parse_bool, true));
+                        Some(directive.parameter(value, line_number, parse_bool, true));
                 }
-                RUN => header.runs.push(RunDirective {
-                    text: directive.value.to_string(),
-                    range: Range::new(
-                        Position::new(line_number, directive.name_start),
-                        Position::new(
-                            line_number,
-                            directive.value_start + utf16_len(directive.value) + 1,
-                        ),
+                RUN => header.context.runs.push(RunDirective {
+                    text: value.text.to_string(),
+                    range: directive.range(
+                        line_number,
+                        value.start + utf16_len(value.text) + 1 - directive.name_start,
                     ),
                 }),
                 _ => {}
@@ -64,7 +70,8 @@ pub(crate) fn inline_suppressions(line: &str) -> HashSet<DiagnosticRule> {
     directives(line)
         .into_iter()
         .filter(|directive| directive.name == IGNORE)
-        .flat_map(|directive| ignored_rules(directive.value))
+        .filter_map(|directive| directive.value)
+        .flat_map(|value| ignored_rules(value.text))
         .collect()
 }
 
@@ -82,20 +89,34 @@ fn header_comments(content: &str) -> impl Iterator<Item = (u32, &str)> {
         })
 }
 
-/// One `name[value]` directive. The columns are UTF-16 offsets into its line.
+/// One `name[value]` or `name` directive. The columns are UTF-16 offsets into its line.
 #[derive(Debug, PartialEq, Eq)]
 struct Directive<'a> {
     name: &'a str,
-    value: &'a str,
     name_start: u32,
-    value_start: u32,
+    value: Option<DirectiveValue<'a>>,
+}
+
+/// The text between the brackets of a directive.
+#[derive(Debug, PartialEq, Eq)]
+struct DirectiveValue<'a> {
+    text: &'a str,
+    start: u32,
 }
 
 impl Directive<'_> {
+    fn range(&self, line_number: u32, length: u32) -> Range {
+        Range::new(
+            Position::new(line_number, self.name_start),
+            Position::new(line_number, self.name_start + length),
+        )
+    }
+
     /// This directive as a Hydra parameter. `parse` reads the trimmed value; when it returns
     /// `None` the parameter is marked invalid and carries `fallback` instead.
     fn parameter<T>(
         &self,
+        value: &DirectiveValue<'_>,
         line_number: u32,
         parse: impl FnOnce(&str) -> Option<T>,
         fallback: T,
@@ -103,18 +124,17 @@ impl Directive<'_> {
         let span = EntrySpan {
             line: line_number,
             key_start: self.name_start,
-            value_start: self.value_start,
-            value_end: self.value_start + utf16_len(self.value),
+            value_start: value.start,
+            value_end: value.start + utf16_len(value.text),
         };
-        match parse(self.value.trim()) {
+        match parse(value.text.trim()) {
             Some(value) => HydraParameter::new(value, false, span),
             None => HydraParameter::new(fallback, true, span),
         }
     }
 }
 
-/// The directives of the first `# hydrust:` comment on `line`. An entry that is not
-/// `name[value]` is skipped.
+/// The directives of the first `# hydrust:` comment on `line`. A malformed entry is skipped.
 fn directives(line: &str) -> Vec<Directive<'_>> {
     let Some(list_start) = directive_list_start(line) else {
         return Vec::new();
@@ -156,18 +176,24 @@ fn split_top_level(list: &str) -> impl Iterator<Item = (usize, &str)> {
 fn directive<'a>(line: &'a str, entry_start: usize, entry: &'a str) -> Option<Directive<'a>> {
     let trimmed = entry.trim();
     let name_start = entry_start + (entry.len() - entry.trim_start().len());
-    let (name, rest) = trimmed.split_once('[')?;
-    let value = rest.strip_suffix(']')?;
-    let name = name.trim_end();
+    let (name, value) = match trimmed.split_once('[') {
+        Some((name, rest)) => {
+            let value_start = name_start + trimmed.len() - rest.len();
+            let value = DirectiveValue {
+                text: rest.strip_suffix(']')?,
+                start: utf16_len(&line[..value_start]),
+            };
+            (name.trim_end(), Some(value))
+        }
+        None => (trimmed, None),
+    };
     if name.is_empty() {
         return None;
     }
-    let value_start = name_start + trimmed.len() - rest.len();
     Some(Directive {
         name,
-        value,
         name_start: utf16_len(&line[..name_start]),
-        value_start: utf16_len(&line[..value_start]),
+        value,
     })
 }
 
@@ -189,19 +215,19 @@ fn parse_bool(value: &str) -> Option<bool> {
 mod tests {
     use super::*;
 
-    fn names_and_values(line: &str) -> Vec<(&str, &str)> {
+    fn names_and_values(line: &str) -> Vec<(&str, Option<&str>)> {
         directives(line)
             .into_iter()
-            .map(|directive| (directive.name, directive.value))
+            .map(|directive| (directive.name, directive.value.map(|value| value.text)))
             .collect()
     }
 
     #[test]
     fn test_directives_are_comma_separated() {
         let expected = [
-            ("convert", "all"),
-            ("recursive", "false"),
-            ("ignore", "fake-rule, missing-argument"),
+            ("convert", Some("all")),
+            ("recursive", Some("false")),
+            ("ignore", Some("fake-rule, missing-argument")),
         ];
         for line in [
             "# hydrust: convert[all], recursive[false], ignore[fake-rule, missing-argument]",
@@ -214,13 +240,10 @@ mod tests {
 
     #[test]
     fn test_malformed_entries_are_skipped() {
+        assert_eq!(names_and_values("# hydrust: , [all], recursive[false"), []);
         assert_eq!(
-            names_and_values("# hydrust: convert, [all], recursive[false"),
-            []
-        );
-        assert_eq!(
-            names_and_values("# hydrust: bogus, ignore[unknown-argument]"),
-            [("ignore", "unknown-argument")]
+            names_and_values("# hydrust: [bogus], ignore[unknown-argument]"),
+            [("ignore", Some("unknown-argument"))]
         );
         assert_eq!(names_and_values("# just a comment"), []);
     }
@@ -229,8 +252,52 @@ mod tests {
     fn test_missing_comma_folds_into_the_first_value() {
         assert_eq!(
             names_and_values("# hydrust: convert[all] recursive[false]"),
-            [("convert", "all] recursive[false")]
+            [("convert", Some("all] recursive[false"))]
         );
+    }
+
+    #[test]
+    fn test_bare_words_are_directives_with_no_value() {
+        assert_eq!(
+            names_and_values("# hydrust: fragment ,ignore[unknown-argument], bogus"),
+            [
+                ("fragment", None),
+                ("ignore", Some("unknown-argument")),
+                ("bogus", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_fragment_directive_takes_no_value() {
+        let fragment = |content: &str| header_directives(content).context.fragment;
+        let range = |line, start, end| {
+            Some(Range::new(
+                Position::new(line, start),
+                Position::new(line, end),
+            ))
+        };
+        assert_eq!(fragment("# hydrust: fragment\na: 1\n"), range(0, 11, 19));
+        assert_eq!(
+            fragment("# @package db\n# hydrust: convert[all], fragment\n# hydrust: fragment\n"),
+            range(1, 25, 33)
+        );
+        for content in [
+            "# hydrust: fragment[]\n",
+            "# hydrust: fragments\n",
+            "a: 1\n# hydrust: fragment\n",
+        ] {
+            assert_eq!(fragment(content), None, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn test_directives_that_need_a_value_are_skipped_without_one() {
+        let header = header_directives("# hydrust: run, convert, recursive, ignore\na: 1\n");
+        assert!(header.context.runs.is_empty());
+        assert!(header.instantiate.convert.is_none());
+        assert!(header.instantiate.recursive.is_none());
+        assert!(header.suppressions.is_empty());
     }
 
     #[test]
@@ -239,7 +306,8 @@ mod tests {
         let directives = directives(line);
         let convert = &directives[1];
         assert_eq!(&line[convert.name_start as usize..][..7], "convert");
-        assert_eq!(&line[convert.value_start as usize..][..5], " all ");
+        let value = convert.value.as_ref().unwrap();
+        assert_eq!(&line[value.start as usize..][..5], " all ");
     }
 
     #[test]
@@ -275,17 +343,18 @@ mod tests {
              # hydrust: run[]\n\
              a: 1\n",
         );
-        let texts: Vec<&str> = header.runs.iter().map(|run| run.text.as_str()).collect();
+        let runs = &header.context.runs;
+        let texts: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
         assert_eq!(
             texts,
             ["-cp ../conf -cn config", "db=mysql,postgres dims=[1,2]", ""]
         );
         assert_eq!(
-            header.runs[0].range,
+            runs[0].range,
             Range::new(Position::new(0, 11), Position::new(0, 38))
         );
         assert_eq!(
-            header.runs[2].range,
+            runs[2].range,
             Range::new(Position::new(2, 11), Position::new(2, 16))
         );
         assert_eq!(

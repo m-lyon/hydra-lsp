@@ -252,6 +252,8 @@ struct BlockMatch {
     contexts: Vec<Context>,
     /// Whether the file is in a config directory of the block.
     inside: bool,
+    /// Whether a `config-name` of the block with no wildcard names the file.
+    named: bool,
 }
 
 impl ProjectFile {
@@ -308,6 +310,20 @@ impl ProjectFile {
             contexts,
             errors: Vec::new(),
         }
+    }
+}
+
+impl ProjectFile {
+    /// Whether a `config-name` with no wildcard names the config file `path`.
+    pub(super) fn names(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        path: &SystemPath,
+    ) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| block.match_file(db, python, self.directory(), path).named)
     }
 }
 
@@ -403,6 +419,9 @@ impl ContextBlock {
                 version_base,
             };
             found.inside |= launch.holds(path);
+            found.named |= launch.is_primary(path, |name| {
+                !has_wildcard(name) && self.config_names.iter().any(|written| written == name)
+            });
             for context in launch.contexts(path) {
                 if !found.contexts.contains(&context) {
                     found.contexts.push(context);
@@ -450,32 +469,46 @@ impl BlockLaunch<'_> {
         }
     }
 
+    /// `path` with no extension that Hydra adds: a `.yml` name is written whole.
+    fn stem<'p>(&self, path: &'p SystemPath) -> Option<&'p SystemPath> {
+        match path.as_str().strip_suffix(CONFIG_EXTENSION) {
+            Some(stem) => Some(SystemPath::new(stem)),
+            None => (self.version_base.loads_yml() && path.as_str().ends_with(YML_EXTENSION))
+                .then_some(path),
+        }
+    }
+
+    /// Whether one of the config names that `accepts` keeps matches the config file `path`.
+    fn is_primary(&self, path: &SystemPath, accepts: impl Fn(&str) -> bool) -> bool {
+        let (Some(stem), Some(primary_directory)) = (self.stem(path), self.primary_directory)
+        else {
+            return false;
+        };
+        self.config_names
+            .iter()
+            .filter(|name| accepts(name))
+            .any(|name| {
+                let pattern = normalize(&primary_directory.join(strip_extension(name)));
+                matches_absolute(&pattern, stem)
+            })
+    }
+
     /// The contexts that make the config file `path` runnable: as a primary config, else
     /// as the config that an override selects.
     fn contexts(&self, path: &SystemPath) -> Vec<Context> {
-        // The path with no extension that Hydra adds: a `.yml` name is written whole.
-        let stem = match path.as_str().strip_suffix(CONFIG_EXTENSION) {
-            Some(stem) => stem,
-            None if self.version_base.loads_yml() && path.as_str().ends_with(YML_EXTENSION) => {
-                path.as_str()
-            }
-            None => return Vec::new(),
+        let Some(stem) = self.stem(path) else {
+            return Vec::new();
         };
-        let stem = SystemPath::new(stem);
 
-        if let Some(primary_directory) = self.primary_directory {
-            let is_primary = self.config_names.iter().any(|name| {
-                let pattern = normalize(&primary_directory.join(strip_extension(name)));
-                matches_absolute(&pattern, stem)
-            });
-            if is_primary {
-                let primary = relative_from(stem, primary_directory);
-                return self
-                    .launches
-                    .iter()
-                    .map(|overrides| self.context(Some(primary.clone()), overrides.clone()))
-                    .collect();
-            }
+        if let Some(primary_directory) = self.primary_directory
+            && self.is_primary(path, |_| true)
+        {
+            let primary = relative_from(stem, primary_directory);
+            return self
+                .launches
+                .iter()
+                .map(|overrides| self.context(Some(primary.clone()), overrides.clone()))
+                .collect();
         }
 
         let primaries: Vec<Option<String>> = {
