@@ -16,8 +16,8 @@ use crate::python::docstring::parameter_docs;
 use crate::python::environment::PythonConfig;
 use crate::python::model::{DefaultStyle, DefinitionInfo, ParameterInfo, ParameterKind};
 use crate::yaml::{
-    ARGS_KEY, COMPLETED_KEY, CompletedText, ConfigScalar, ConvertMode, EntryArgument,
-    HYDRA_KEYWORDS, HydraObject, InstantiateFlag, ParsedContent, Scalar, TARGET_KEY,
+    ARGS_KEY, CompletedText, ConfigScalar, ConvertMode, HYDRA_KEYWORDS, HydraObject,
+    InstantiateFlag, ParsedContent, Scalar, TARGET_KEY,
 };
 
 /// Finds the call that an entry of the document is an argument of.
@@ -42,34 +42,29 @@ impl Lookup<'_> {
     /// that its mapping has. `None` if the mapping describes no call.
     fn arguments(&self, key_start: Position) -> Option<(Vec<Argument>, Vec<&str>)> {
         let content = self.content?;
-        for found in content.arguments_at(key_start) {
-            let mapping = found.entry.mapping;
-            let calls = self
-                .launches
-                .map(|launches| launches.calls(self.db, mapping));
-            let calls = calls.unwrap_or_default();
+        let found = content.arguments_at(key_start).into_iter().next()?;
+        let mapping = found.entry.mapping;
+        let calls = self
+            .launches
+            .map(|launches| launches.calls(self.db, mapping));
+        let calls = calls.unwrap_or_default();
+        let arguments = if !calls.is_empty() {
+            call_definitions(self.db, self.python_config, &calls, |def, call| {
+                call_arguments(&def.definition_info, &call.object)
+            })
+            .map(|found| found.into_iter().flat_map(|(_, found)| found).collect())
+        } else {
             let object = found
                 .target_key
                 .and_then(|key| content.object_with_target_at(key))
-                .filter(|object| !object.has_missing_target() && !object.has_interpolated_target());
-            let arguments = if !calls.is_empty() {
-                call_definitions(self.db, self.python_config, &calls, |def, call| {
-                    call_arguments(&def.definition_info, &call.object)
-                })
-                .map(|found| found.into_iter().flat_map(|(_, found)| found).collect())
-            } else if let Some(object) = object {
-                definition(self.db, self.python_config, &object.target.value, |def| {
-                    call_arguments(&def.definition_info, object)
-                })
-            } else {
-                if found.entry.argument == EntryArgument::Keyword(COMPLETED_KEY.to_string()) {
-                    return None;
-                }
-                continue;
-            };
-            return Some((arguments.unwrap_or_default(), content.keys_of(mapping)));
-        }
-        None
+                .filter(|object| {
+                    !object.has_missing_target() && !object.has_interpolated_target()
+                })?;
+            definition(self.db, self.python_config, &object.target.value, |def| {
+                call_arguments(&def.definition_info, object)
+            })
+        };
+        Some((arguments.unwrap_or_default(), content.keys_of(mapping)))
     }
 
     /// The names of the arguments that the mapping at `key_start` does not have, then the Hydra

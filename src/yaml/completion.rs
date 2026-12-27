@@ -75,7 +75,7 @@ pub enum Inserted {
 }
 
 /// The key that a [`LineEdit`] writes in place of the one that is being completed.
-pub const COMPLETED_KEY: &str = "__hydrust_completed_key__";
+const COMPLETED_KEY: &str = "__hydrust_completed_key__";
 
 impl CompletionPlace {
     /// The place at `position` of the document `text`.
