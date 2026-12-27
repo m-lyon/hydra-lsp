@@ -207,6 +207,12 @@ impl<'a> Mentions<'a> {
             self.add(name, Site::Blocked(reason));
             return;
         }
+        let store = scope.search_path.store();
+        let stored_call = |path: &str| {
+            let configs = store.find(path)?.into_configs();
+            configs.first().map(|config| config.call.to_string())
+        };
+        let is_stored = extension.is_some() && stored_call(path).is_some();
         let mut found = Vec::new();
         for directory in scope.search_path.directories().iter().flatten() {
             let relative = match &extension {
@@ -218,10 +224,8 @@ impl<'a> Mentions<'a> {
                 Some(_) => system.is_file(&full),
                 None => system.is_directory(&full),
             };
-            if !exists {
-                continue;
-            }
             if let Some(new_name) = self.new_name
+                && (exists || is_stored)
                 && let Some(parent) = full.parent()
             {
                 let new = match &extension {
@@ -233,15 +237,26 @@ impl<'a> Mentions<'a> {
                     found.push(Site::Blocked(reason));
                 }
             }
-            found.push(match &extension {
-                Some(_) => Site::File(full),
-                None => Site::Directory(full),
-            });
+            if exists {
+                found.push(match &extension {
+                    Some(_) => Site::File(full),
+                    None => Site::Directory(full),
+                });
+            }
         }
-        let unread = scope
-            .search_path
-            .store()
-            .unread_calls(path, extension.is_none());
+        if let Some(new_name) = self.new_name
+            && extension.is_some()
+            && (is_stored || !found.is_empty())
+        {
+            let new = normalize_config_path(&format!("{}/{new_name}", parent_group(path)));
+            if new != *path
+                && let Some(call) = stored_call(&new)
+            {
+                let reason = format!("The call at {call} already stores `{new}`");
+                found.push(Site::Blocked(reason));
+            }
+        }
+        let unread = store.unread_calls(path, extension.is_none());
         for call in unread {
             if self.is_in_file(call) {
                 found.push(Site::Call(call.to_string()));

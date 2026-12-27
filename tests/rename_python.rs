@@ -381,6 +381,47 @@ async fn the_names_of_a_stored_config_change() {
 }
 
 #[tokio::test]
+async fn an_option_cannot_get_the_name_of_another_config() {
+    let files = [
+        ("app.py", STORED),
+        ("conf/extra.yaml", "defaults:\n  - db: mysql\n"),
+        ("conf/more.yaml", "defaults:\n  - db: local\n"),
+        ("conf/typo.yaml", "defaults:\n  - db: absent\n"),
+        ("conf/db/other.yaml", "port: 3\n"),
+        ("conf/db/local.yaml", "port: 4\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let stored = "The call at app.py:26 already stores `db/plain`";
+    let file = "`conf/db/other.yaml` already exists";
+    for (path, cursor, new_name, message) in [
+        ("conf/extra.yaml", "my|sql", "plain", stored),
+        ("conf/extra.yaml", "my|sql", "other", file),
+        ("conf/more.yaml", "lo|cal", "plain", stored),
+    ] {
+        check_error(&mut ctx, path, cursor, new_name, message).await;
+    }
+    check(
+        &mut ctx,
+        &[
+            (
+                ("conf/extra.yaml", "my|sql", "maria"),
+                &[
+                    "app.py:19: defaults: list = field(default_factory=lambda: [{\"db\": \"maria\"}])",
+                    "app.py:25: cs.store(group=\"db\", name=\"maria\", node=MySQL(port=1))",
+                    "conf/extra.yaml:2: - db: maria",
+                ],
+            ),
+            (("conf/extra.yaml", "my|sql", "mysql"), &[]),
+            (
+                ("conf/typo.yaml", "ab|sent", "plain"),
+                &["conf/typo.yaml:2: - db: plain"],
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_name_of_an_installed_package_stays() {
     let mut ctx = with_files(&[
         (
