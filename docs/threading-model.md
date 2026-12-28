@@ -178,7 +178,7 @@ An edit of the document that cancels the job gives `ContentModified`, so the cli
 
 Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it resolves Python to complete targets and arguments. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
 
-Rename goes to the worker pool. It composes a launch for each option of each group, which can take seconds in a large project, and hover and completion must not wait for it.
+Rename goes to the worker pool. It composes a launch for each option of each group, which can take seconds in a large project.
 
 ### `semantic_tokens_full` uses snapshot + pool
 
