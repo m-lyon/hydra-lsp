@@ -14,8 +14,8 @@
 - Completion in a defaults list now suggests `.yml` configs.
 - A `ConfigStore` config that is stored or imported in `if not TYPE_CHECKING:` is now found.
 - If a file defines a class, a method or a function twice, hydrust now uses the last definition, as Python does.
-- If the branches of an `if` or a `try` define or import one name differently, and hydrust cannot tell which branch runs, it no longer uses one of them. An `unclear-python` information reports the `_target_`.
-- **Breaking:** the rule `unclear-import` is now `unclear-python`, which also covers a `_target_` or a `ConfigStore` schema with several definitions.
+- If the branches of an `if` or a `try` define or import one name differently, and hydrust cannot tell which branch runs, it no longer uses one of them. A `not-statically-known` information reports the `_target_`.
+- **Breaking:** the rule `unclear-import` is now `not-statically-known`, which also covers a `_target_` or a `ConfigStore` schema with several definitions.
 - If a file imports a name twice, hydrust now uses the last import, as Python does.
 
 ## [0.9.0]

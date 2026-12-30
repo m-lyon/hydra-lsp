@@ -630,7 +630,7 @@ fn test_the_last_call_that_the_launch_imports_wins() {
     assert_eq!(
         check_with("", "\nif FAST:\n    import other\n"),
         [
-            "conf/config.yaml:2:5: info: [unclear-python] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
+            "conf/config.yaml:2:5: info: [not-statically-known] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
         ]
     );
 }
@@ -652,7 +652,7 @@ fn test_a_class_of_an_unknown_branch_is_not_checked() {
         APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", store)
             .replace("cs =", &format!("{}\n\ncs =", branches(test)))
     };
-    let unread = "conf/config.yaml:2:5: info: [unclear-python] The composed config is not fully checked: hydrust does not know which definition of 'C' the stored config 'base_schema' uses (app.py:27)";
+    let unread = "conf/config.yaml:2:5: info: [not-statically-known] The composed config is not fully checked: hydrust does not know which definition of 'C' the stored config 'base_schema' uses (app.py:27)";
     for (test, key, expected) in [
         ("if len(sys.argv) > 1", "first", &[unread][..]),
         ("if len(sys.argv) > 1", "second", &[unread]),
@@ -687,12 +687,12 @@ fn test_a_stored_class_that_python_can_define_in_two_ways_is_unclear() {
         "if len(sys.argv) > 1:\n    from fast import D\nelse:\n    from slow import D\n";
     let module = "from dataclasses import dataclass\n\n@dataclass\nclass D:\n    a: int = 1\n";
     for (code, node, expected) in [
-        ("", "C()", "[unclear-python]"),
-        (two_imports, "D", "[unclear-python]"),
+        ("", "C()", "[not-statically-known]"),
+        (two_imports, "D", "[not-statically-known]"),
         (
             "@dataclass\nclass Child(C):\n    own: int = 1\n",
             "Child",
-            "[unclear-python]",
+            "[not-statically-known]",
         ),
         ("", "make()", "[incomplete-runtime-context]"),
     ] {
@@ -725,7 +725,7 @@ fn test_the_arguments_of_an_unknown_branch_are_not_checked() {
         ("build", "definition of 'lib.build' Python uses"),
     ] {
         let expected = format!(
-            "conf/config.yaml:1:11: info: [unclear-python] The arguments are not checked: hydrust does not know which {unclear}"
+            "conf/config.yaml:1:11: info: [not-statically-known] The arguments are not checked: hydrust does not know which {unclear}"
         );
         assert_eq!(check_target(target), [expected], "{target}");
     }
@@ -764,7 +764,7 @@ fn test_a_store_call_that_no_import_reaches_gives_a_hint() {
     assert_eq!(
         check(&files),
         [
-            "conf/config.yaml:2:5: info: [unclear-python] The composed config is not fully checked: hydrust does not know if test_train.py imports the code that stores the config 'base_schema' (conftest.py:14)"
+            "conf/config.yaml:2:5: info: [not-statically-known] The composed config is not fully checked: hydrust does not know if test_train.py imports the code that stores the config 'base_schema' (conftest.py:14)"
         ]
     );
 }

@@ -98,7 +98,7 @@ async fn shown(target: &str, header: &str) -> Shown {
 fn unclear(header: &str, what: &str) -> Vec<String> {
     let line = header.lines().count() + 1;
     vec![format!(
-        "{line}: unclear-python: The arguments are not checked: hydrust does not know which {what}"
+        "{line}: not-statically-known: The arguments are not checked: hydrust does not know which {what}"
     )]
 }
 
@@ -180,7 +180,7 @@ fn imports_of_different_definitions_are_unclear() {
         assert_eq!(
             checked(&library, target),
             [format!(
-                "conf/config.yaml:1:11: info: [unclear-python] The arguments are not checked: hydrust does not know which {what} of 'lib.{target}' Python {verb}"
+                "conf/config.yaml:1:11: info: [not-statically-known] The arguments are not checked: hydrust does not know which {what} of 'lib.{target}' Python {verb}"
             )],
             "{target}"
         );
@@ -215,7 +215,10 @@ fn imports_that_lead_to_one_definition_are_checked() {
     ] {
         let found = checked(&library, "run");
         assert_eq!(found.len(), 1, "{library}: {found:?}");
-        assert!(found[0].contains("unclear-python"), "{library}: {found:?}");
+        assert!(
+            found[0].contains("not-statically-known"),
+            "{library}: {found:?}"
+        );
     }
 }
 

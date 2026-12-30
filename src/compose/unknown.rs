@@ -121,7 +121,7 @@ impl Unknown {
         match self.kind {
             UnknownKind::StoredClassUnclear { .. }
             | UnknownKind::StoredTwice { .. }
-            | UnknownKind::StoredNotImported { .. } => DiagnosticRule::UnclearPython,
+            | UnknownKind::StoredNotImported { .. } => DiagnosticRule::NotStaticallyKnown,
             _ => DiagnosticRule::IncompleteRuntimeContext,
         }
     }
