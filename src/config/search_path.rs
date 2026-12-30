@@ -4,9 +4,10 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use super::glob::normalize;
 use super::overrides::{Override, OverrideKind};
-use super::tree::{HYDRA_KEY, Source};
+use super::tree::Source;
 use super::value::parse_value;
 use crate::yaml::ConfigNode;
+use crate::yaml::HYDRA_KEY;
 
 /// One root of a config search path, as it is declared.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

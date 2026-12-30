@@ -17,25 +17,12 @@ use tower_lsp::lsp_types::{
 use self::mentions::{Mentions, Name};
 use self::scopes::{document_scope, loads, visit_scopes};
 use self::written::Site;
-use crate::config::{ConfigDocument, HYDRA_KEY, OpenDocuments, OpenSet, YML_EXTENSION};
+use crate::config::{ConfigDocument, OpenDocuments, OpenSet, YML_EXTENSION};
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
 use crate::python::environment::{PythonConfig, site_packages};
 use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
-use crate::yaml::{
-    ConfigScalar, DEFAULTS_KEY, HYDRA_KEYWORDS, Scalar, contains, utf16_col_to_byte_offset,
-};
-
-/// The names that Hydra reads in a config, a package or a defaults list.
-const HYDRA_NAMES: [&str; 7] = [
-    HYDRA_KEY,
-    DEFAULTS_KEY,
-    "_self_",
-    "_global_",
-    "_group_",
-    "_here_",
-    "_name_",
-];
+use crate::yaml::{ConfigScalar, Scalar, contains, is_hydra_name, utf16_col_to_byte_offset};
 
 /// Why hydrust does not rename a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,10 +317,6 @@ fn text_in(text: &str, range: Range) -> Option<&str> {
     let line = text.lines().nth(range.start.line as usize)?;
     let byte = |column: u32| utf16_col_to_byte_offset(line, column as usize);
     line.get(byte(range.start.character)..byte(range.end.character))
-}
-
-fn is_hydra_name(name: &str) -> bool {
-    HYDRA_KEYWORDS.contains(&name) || HYDRA_NAMES.contains(&name)
 }
 
 /// Check that hydrust can change every place of `found`.

@@ -3,9 +3,8 @@
 use std::fmt;
 
 use super::glob::has_wildcard;
-use super::tree::HYDRA_KEY;
 use super::value::{nesting, split_top_level};
-use crate::yaml::MAX_DEPTH;
+use crate::yaml::{HYDRA_KEY, MAX_DEPTH};
 
 /// What the prefix of an override asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

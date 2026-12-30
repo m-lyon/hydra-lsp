@@ -362,10 +362,6 @@ impl ComposedMapping {
     }
 }
 
-/// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
-/// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
-pub(crate) const HYDRA_KEY: &str = "hydra";
-
 pub(crate) fn select_mut<'a, T: AsRef<str>>(
     root: &'a mut ComposedNode,
     path: &[T],

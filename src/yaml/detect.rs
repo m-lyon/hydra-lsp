@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::defaults::DEFAULTS_KEY;
+use super::keywords::DEFAULTS_KEY;
 use super::keywords::TARGET_KEY;
 
 /// Whether `path` has a YAML extension: `.yaml` or `.yml`, in any case.

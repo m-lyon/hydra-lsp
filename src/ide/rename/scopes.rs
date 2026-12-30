@@ -13,8 +13,8 @@ use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, com
 use crate::compose::{override_key, resolve_default};
 use crate::config::{
     CONFIG_EXTENSION, ConfigDocument, ConfigId, ConfigSearchPath, Context, EditorOpen, EntryCode,
-    EntryPoint, HYDRA_KEY, OpenDocuments, OpenSet, Override, OverrideKind, SearchPathRoot,
-    VersionBase, YML_EXTENSION, parent_group, path_key, slashed, sweep_function,
+    EntryPoint, OpenDocuments, OpenSet, Override, OverrideKind, SearchPathRoot, VersionBase,
+    YML_EXTENSION, parent_group, path_key, slashed, sweep_function,
 };
 use crate::context::{
     ProjectFile, TomlText, WildcardOptions, block_texts, file_contexts, is_launch_flag,
@@ -25,7 +25,7 @@ use crate::ide::launches::shown_path;
 use crate::launch::{workspace_launches, yaml_files};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
-use crate::yaml::{ContextDirectives, DefaultKind, RunDirective, utf16_len};
+use crate::yaml::{ContextDirectives, DefaultKind, HYDRA_KEY, RunDirective, utf16_len};
 
 /// The search stops here.
 const MAX_SCOPES: usize = 5_000;
