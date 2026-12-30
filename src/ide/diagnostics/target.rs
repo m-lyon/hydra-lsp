@@ -27,7 +27,17 @@ pub(super) fn validate_target(
     let target = TargetString::new(db, hydra_obj.target.value.clone());
     let cached = resolved_definition(db, python_config, target);
     match cached.get() {
-        Ok(def) => (diagnostics, Some(def.definition_info.clone())),
+        Ok(def) => {
+            let info = &def.definition_info;
+            let rule = DiagnosticRule::UnclearDefinition;
+            if let Some(unclear) = unclear_definition(info, &hydra_obj.target.value)
+                && !hydra_obj.rule_suppressed(rule, suppressions)
+            {
+                let msg = format!("The arguments are not checked: hydrust does not know {unclear}");
+                diagnostics.push(rule_diagnostic(hydra_obj.target_range(), rule, msg));
+            }
+            (diagnostics, Some(info.clone()))
+        }
         Err(err) => {
             let rule = err.rule();
             let msg = match err {
@@ -45,6 +55,18 @@ pub(super) fn validate_target(
             }
             (diagnostics, None)
         }
+    }
+}
+
+/// What hydrust does not know about the definition of `target`, if Python can define it in several
+/// ways.
+fn unclear_definition(info: &DefinitionInfo, target: &str) -> Option<String> {
+    if info.is_uncertain() {
+        Some(format!("which definition of '{target}' Python uses"))
+    } else if info.has_uncertain_constructor() {
+        Some(format!("which constructor of '{target}' Python calls"))
+    } else {
+        None
     }
 }
 

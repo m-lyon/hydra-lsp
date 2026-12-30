@@ -261,6 +261,7 @@ mod tests {
             new_signature: None,
             all_bases_resolved: true,
             is_uncertain: false,
+            has_uncertain_constructor: false,
             range: SourceRange::default(),
         }
     }

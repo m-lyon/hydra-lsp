@@ -115,7 +115,8 @@ fn add_definitions(
     }
 }
 
-/// The class methods, static methods and nested classes of the class that `target` names.
+/// The class methods, static methods and nested classes of the class that `target` names, without
+/// those of a class that Python can define in another way.
 fn class_members(
     db: &dyn ty_python_semantic::Db,
     config: PythonConfig,
@@ -130,6 +131,9 @@ fn class_members(
     let DefinitionInfo::Class(class) = &definition.definition_info else {
         return members;
     };
+    if class.is_uncertain {
+        return members;
+    }
     let mut shadowed = HashSet::new();
     let mut visited = HashSet::new();
     let mut classes = vec![ClassKey::new(db, definition.file, class.name.clone())];
@@ -144,6 +148,9 @@ fn class_members(
             classes.extend(found.map(|found| ClassKey::new(db, found.file, found.name)));
             continue;
         };
+        if info.is_uncertain {
+            continue;
+        }
         let names = definitions.find_for_name(class_name, |scope| {
             let class = definitions.classes(scope, class_name).into_iter().next()?;
             let scope = definitions.class_scope(class);
@@ -198,6 +205,10 @@ mod tests {
                 "lib/base.py",
                 "class Base:\n    @staticmethod\n    def load(): ...\n    @classmethod\n    def hidden(cls): ...\n",
             ),
+            (
+                "lib/branches.py",
+                "import sys\nfrom lib.base import Base\nif len(sys.argv) > 1:\n    class C:\n        @classmethod\n        def first(cls): ...\nelse:\n    class C: ...\nclass Child(C, Base): ...\n",
+            ),
             ("lib/data/plain.py", ""),
         ] {
             write_file(&tmp.path().join(path), text);
@@ -212,13 +223,15 @@ mod tests {
         };
         assert_eq!(
             shown("lib"),
-            "Linear Class, base Module, build Function, data Module, layers Module"
+            "Linear Class, base Module, branches Module, build Function, data Module, layers Module"
         );
         assert_eq!(shown("lib.layers"), "Linear Class, helper Function");
         assert_eq!(shown("lib.data"), "plain Module");
         for class in ["lib.Linear", "lib.layers.Linear"] {
             assert_eq!(shown(class), "Config Class, load Method, make Method");
         }
+        assert_eq!(shown("lib.branches.C"), "");
+        assert_eq!(shown("lib.branches.Child"), "hidden Method, load Method");
         assert_eq!(shown("lib.layers.helper"), "");
         assert_eq!(shown("nothing"), "");
         let top = target_members(&db, config, "");

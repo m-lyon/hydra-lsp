@@ -249,7 +249,7 @@ fn target_callable<'db>(
     let resolved = resolved_definition(db, config, target);
     let definition = resolved.get().ok()?;
     let info = &definition.definition_info;
-    if info.is_uncertain() {
+    if info.has_uncertain_call() {
         return None;
     }
     let name = info

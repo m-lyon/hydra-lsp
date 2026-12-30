@@ -49,12 +49,14 @@ pub(crate) fn hover_at(
         let texts = call_definitions(db, python_config, &calls, |def, call| {
             signature_text(def.definition_info.clone(), &call.object)
         })?;
+        if texts.is_empty() {
+            return Ok(None);
+        }
         return Ok(Some(launches_hover(texts, hydra_object.target_range())));
     }
     definition(db, python_config, &hydra_object.target.value, |def| {
         target_hover(def.definition_info.clone(), hydra_object)
     })
-    .map(Some)
 }
 
 /// The hover for `hydra_object`, whose `_target_` resolved to
@@ -114,7 +116,7 @@ fn argument_hover(
             let text = definition(db, python_config, &object.target.value, |def| {
                 argument_text(&def.definition_info, object, argument)
             })?;
-            return Ok(text.map(|text| markdown_hover(text, range)));
+            return Ok(text.flatten().map(|text| markdown_hover(text, range)));
         }
     }
     Ok(None)
@@ -211,15 +213,10 @@ fn launches_hover(texts: Vec<(String, String)>, range: Range) -> Hover {
 /// The signature of `hydra_object`, with the overloads that its arguments match.
 fn signature_text(mut definition_info: DefinitionInfo, hydra_object: &HydraObject) -> String {
     narrow_overloads(&mut definition_info, hydra_object);
-    let is_uncertain = definition_info.is_uncertain();
-    let text = match definition_info {
+    match definition_info {
         DefinitionInfo::Function(sig) => format_function(&sig),
         DefinitionInfo::Class(class_info) => format_class(&class_info),
         DefinitionInfo::Method(method_info) => format_method(&method_info),
-    };
-    match is_uncertain {
-        true => format!("{text}\n\nPython can also use another definition."),
-        false => text,
     }
 }
 

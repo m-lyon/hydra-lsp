@@ -148,9 +148,11 @@ pub struct ClassInfo {
     /// The class's own `__new__`, when it declares one.
     pub new_signature: Option<FunctionSignature>,
     pub all_bases_resolved: bool,
-    /// Whether another definition of the class, or of a class that gives its constructor, can be
-    /// the one that Python uses.
+    /// Whether another definition of the class can be the one that Python uses.
     pub is_uncertain: bool,
+    /// Whether another constructor can be the one that Python calls, such as with a base class
+    /// that is uncertain. `init_signature` is then `None`.
+    pub has_uncertain_constructor: bool,
     pub range: SourceRange,
 }
 
@@ -350,21 +352,31 @@ impl DefinitionInfo {
         }
     }
 
-    /// Whether hydrust cannot tell which signature Hydra calls.
+    /// Whether Python can use another definition of the target.
     pub fn is_uncertain(&self) -> bool {
-        let is_class_uncertain = match self {
-            DefinitionInfo::Class(class_info) => {
-                class_info.is_uncertain || class_info.constructor_is_uncertain()
-            }
-            DefinitionInfo::Function(_) | DefinitionInfo::Method(_) => false,
-        };
-        is_class_uncertain || self.call_signature().is_some_and(|it| it.is_uncertain)
+        match self {
+            DefinitionInfo::Function(signature) => signature.is_uncertain,
+            DefinitionInfo::Class(class_info) => class_info.is_uncertain,
+            DefinitionInfo::Method(method_info) => method_info.signature.is_uncertain,
+        }
+    }
+
+    /// See [`ClassInfo::has_uncertain_constructor`].
+    pub fn has_uncertain_constructor(&self) -> bool {
+        matches!(self, DefinitionInfo::Class(class_info) if class_info.has_uncertain_constructor)
+    }
+
+    /// Whether hydrust cannot tell which signature Hydra calls.
+    pub fn has_uncertain_call(&self) -> bool {
+        self.is_uncertain()
+            || self.has_uncertain_constructor()
+            || matches!(self, DefinitionInfo::Class(class_info) if class_info.constructor_is_uncertain())
     }
 
     /// The signature to check a call's arguments against, and the name diagnostics give
     /// it, such as `Model.__init__`. `None` when no signature is ok to check against.
     pub fn checked_call(&self) -> Option<(&FunctionSignature, String)> {
-        if self.is_uncertain() {
+        if self.has_uncertain_call() {
             return None;
         }
         let signature = self.call_signature()?;
@@ -615,6 +627,7 @@ mod tests {
             new_signature: None,
             all_bases_resolved: true,
             is_uncertain: false,
+            has_uncertain_constructor: false,
             range: SourceRange::default(),
         });
         assert_eq!(def.implicit_param(), Some("self"));
@@ -644,6 +657,7 @@ mod tests {
             new_signature: None,
             all_bases_resolved: true,
             is_uncertain: false,
+            has_uncertain_constructor: false,
             range: SourceRange::default(),
         });
         assert_eq!(def.implicit_param(), Some("this"));
@@ -659,6 +673,7 @@ mod tests {
             new_signature: None,
             all_bases_resolved: true,
             is_uncertain: false,
+            has_uncertain_constructor: false,
             range: SourceRange::default(),
         });
         assert_eq!(def.implicit_param(), None);

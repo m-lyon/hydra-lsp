@@ -324,6 +324,7 @@ fn extract_class_info_from_def(class_def: &ast::StmtClassDef, module: &Module) -
         new_signature,
         all_bases_resolved: true,
         is_uncertain: false,
+        has_uncertain_constructor: false,
         range: source_range(class_def.range, module.source),
     }
 }

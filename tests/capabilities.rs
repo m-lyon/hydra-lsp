@@ -76,6 +76,7 @@ fn test_capability_block_shape_with_all_features() {
                 "missing-default",
                 "incomplete-runtime-context",
                 "unclear-import",
+                "unclear-definition",
                 "unresolved-interpolation",
                 "unsupported-resolver",
             ],

@@ -685,8 +685,17 @@ fn test_the_arguments_of_an_unknown_branch_are_not_checked() {
         let config = format!("_target_: lib.{target}\nthird: a\n");
         check(&[("lib.py", &lib), ("conf/config.yaml", &config)])
     };
-    for target in ["C", "Child", "Data", "Method.make", "build"] {
-        assert_eq!(check_target(target), NONE, "{target}");
+    for (target, unclear) in [
+        ("C", "definition of 'lib.C' Python uses"),
+        ("Child", "constructor of 'lib.Child' Python calls"),
+        ("Data", "constructor of 'lib.Data' Python calls"),
+        ("Method.make", "definition of 'lib.Method.make' Python uses"),
+        ("build", "definition of 'lib.build' Python uses"),
+    ] {
+        let expected = format!(
+            "conf/config.yaml:1:11: info: [unclear-definition] The arguments are not checked: hydrust does not know which {unclear}"
+        );
+        assert_eq!(check_target(target), [expected], "{target}");
     }
     assert_eq!(check_target("Own").len(), 2);
     // The name itself is still checked.

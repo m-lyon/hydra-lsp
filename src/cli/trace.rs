@@ -72,6 +72,13 @@ fn trace_definition(db: &HydraDatabase, definition: &ResolvedDefinition) {
     }
 
     let info = &definition.definition_info;
+    if info.is_uncertain() {
+        field(
+            "Type:",
+            "Unknown: Python can use one of several definitions",
+        );
+        return;
+    }
     let implicit_param = info.implicit_param();
     match info {
         DefinitionInfo::Function(signature) => {
@@ -84,6 +91,10 @@ fn trace_definition(db: &HydraDatabase, definition: &ResolvedDefinition) {
                 Some(init) => field(
                     &format!("{}:", init.name),
                     format_params_brief(init, implicit_param),
+                ),
+                None if class.has_uncertain_constructor => field(
+                    "__init__:",
+                    "Unknown: Python can use one of several definitions",
                 ),
                 None => field("__init__:", "(no __init__ found)"),
             }

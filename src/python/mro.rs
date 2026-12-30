@@ -87,7 +87,7 @@ impl InheritedClassMembers {
         self.inner.all_bases_resolved
     }
 
-    /// See [`ClassInfo::is_uncertain`](crate::python::model::ClassInfo::is_uncertain).
+    /// Whether hydrust cannot tell which class gives the constructor.
     pub fn is_uncertain(&self) -> bool {
         self.inner.is_uncertain
     }
@@ -200,10 +200,13 @@ pub(super) fn inherited_class_members<'db>(
         }
     };
 
+    if class_info.is_uncertain {
+        return InheritedClassMembers::new(None, None, None, true, true);
+    }
     let mut docstring = class_info.docstring;
     let mut init = class_info.init_signature;
     let mut new_signature = class_info.new_signature;
-    let mut is_uncertain = class_info.is_uncertain;
+    let mut is_uncertain = false;
 
     // `@dataclass` does not replace an `__init__` that the class defines.
     let mut has_unread_init = false;
@@ -215,7 +218,7 @@ pub(super) fn inherited_class_members<'db>(
     }
 
     if docstring.is_some() && init.is_some() {
-        return InheritedClassMembers::new(docstring, init, new_signature, true, is_uncertain);
+        return InheritedClassMembers::new(docstring, init, new_signature, true, false);
     }
 
     // Tracks whether the walk saw the whole hierarchy. Only meaningful when it
@@ -231,7 +234,8 @@ pub(super) fn inherited_class_members<'db>(
         all_bases_resolved &= parent_docs.all_bases_resolved();
         is_uncertain |= init.is_none() && parent_docs.is_uncertain();
         parent_docs.fill_missing(&mut docstring, &mut init, &mut new_signature);
-        if docstring.is_some() && init.is_some() {
+        // An uncertain parent can also define what a later parent defines.
+        if parent_docs.is_uncertain() || docstring.is_some() && init.is_some() {
             break;
         }
     }

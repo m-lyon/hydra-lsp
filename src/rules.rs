@@ -83,6 +83,7 @@ diagnostic_rules! {
     MissingDefault => "missing-default", WARNING,
     IncompleteRuntimeContext => "incomplete-runtime-context", HINT,
     UnclearImport => "unclear-import", INFORMATION,
+    UnclearDefinition => "unclear-definition", INFORMATION,
     UnresolvedInterpolation => "unresolved-interpolation", ERROR,
     UnsupportedResolver => "unsupported-resolver", HINT,
 }
