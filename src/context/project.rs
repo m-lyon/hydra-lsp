@@ -14,10 +14,9 @@ use super::inferred::{can_find_primary_of, is_loaded_by_stored, leaves_out};
 use super::launch::root_directory;
 use super::{ContextOrigin, FileContext, FileContexts, FileStatus, WildcardOptions};
 use crate::config::{
-    CONFIG_EXTENSION, ConfigSearchPath, Context, EntryPoint, OpenDocuments, Override,
-    SearchPathRoot, VersionBase, YML_EXTENSION, expand_sweeps, has_wildcard, matches_absolute,
-    matches_path, matching_ancestors, normalize, relative_from, search_path_root, slashed,
-    strip_extension,
+    ConfigSearchPath, Context, EntryPoint, OpenDocuments, Override, SearchPathRoot, VersionBase,
+    config_name, expand_sweeps, has_wildcard, matches_absolute, matches_path, matching_ancestors,
+    normalize, relative_from, search_path_root, slashed, strip_extension,
 };
 use crate::launch::{EntryError, NamedCode};
 use crate::python::environment::PythonConfig;
@@ -543,11 +542,7 @@ impl BlockLaunch<'_> {
 
     /// `path` with no extension that Hydra adds: a `.yml` name is written whole.
     fn stem<'p>(&self, path: &'p SystemPath) -> Option<&'p SystemPath> {
-        match path.as_str().strip_suffix(CONFIG_EXTENSION) {
-            Some(stem) => Some(SystemPath::new(stem)),
-            None => (self.version_base.loads_yml() && path.as_str().ends_with(YML_EXTENSION))
-                .then_some(path),
-        }
+        config_name(path.as_str(), self.version_base.loads_yml()).map(SystemPath::new)
     }
 
     /// Whether one of the config names that `accepts` keeps matches the config file `path`.

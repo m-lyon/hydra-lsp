@@ -105,11 +105,11 @@ pub fn resolve_default(
         .collect()
 }
 
-pub(super) fn is_dynamic(text: &str) -> bool {
+pub(crate) fn is_dynamic(text: &str) -> bool {
     text == MISSING || text.contains("${")
 }
 
-pub(super) fn in_hydra_group(group_path: &str) -> bool {
+pub(crate) fn in_hydra_group(group_path: &str) -> bool {
     group_path.split('/').next() == Some(HYDRA_KEY)
 }
 

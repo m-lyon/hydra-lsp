@@ -16,7 +16,7 @@ mod view;
 pub(crate) use composition::compose_with;
 pub use composition::{Composition, NotComposed, compose};
 pub use defaults::Resolution;
-pub(crate) use defaults::resolve_default;
+pub(crate) use defaults::{in_hydra_group, is_dynamic, resolve_default};
 pub use error::{Cause, ComposeErrorKind};
 pub(crate) use listed_default::override_key;
 pub use loaded_config::{ComposedConfig, Inclusion};

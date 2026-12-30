@@ -36,4 +36,6 @@ pub(crate) use tree::{config_node, select, select_mut};
 pub(crate) use value::{
     as_override_value, equal_in_python, parse_value, split_top_level, sweep_function,
 };
-pub(crate) use version_base::{CONFIG_EXTENSION, VersionBase, YML_EXTENSION, strip_extension};
+pub(crate) use version_base::{
+    CONFIG_EXTENSION, VersionBase, YML_EXTENSION, config_name, strip_extension,
+};

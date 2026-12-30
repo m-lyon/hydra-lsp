@@ -84,6 +84,15 @@ pub(crate) fn strip_extension(name: &str) -> &str {
     name.strip_suffix(CONFIG_EXTENSION).unwrap_or(name)
 }
 
+/// The name that a defaults list uses for the config file `file_name`: a `.yml` name is written
+/// whole.
+pub(crate) fn config_name(file_name: &str, loads_yml: bool) -> Option<&str> {
+    match file_name.strip_suffix(CONFIG_EXTENSION) {
+        Some(stem) => Some(stem),
+        None => (loads_yml && file_name.ends_with(YML_EXTENSION)).then_some(file_name),
+    }
+}
+
 pub(crate) const CONFIG_EXTENSION: &str = ".yaml";
 
 #[cfg(test)]

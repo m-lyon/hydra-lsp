@@ -13,11 +13,11 @@ use tower_lsp::lsp_types::{Position, Range};
 
 use super::scopes::{LaunchText, Scope};
 use super::written::{Site, Written, span_in, text_in, text_range};
-use crate::compose::{ComposedConfig, Inclusion, NamedKey};
+use crate::compose::{ComposedConfig, Inclusion, NamedKey, is_dynamic};
 use crate::config::{
     ComposedKind, ComposedNode, ConfigDocument, ConfigId, Override, OverrideKind, Source,
-    has_wildcard, is_group_key, is_hydra_key, key_argument, option_list, parent_group, same_path,
-    select, split_top_level, strip_extension, sweep_function, unquote,
+    YML_EXTENSION, has_wildcard, is_group_key, is_hydra_key, key_argument, option_list,
+    parent_group, same_path, select, split_top_level, strip_extension, sweep_function, unquote,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::{launch_label, shown_path};
@@ -28,9 +28,8 @@ use crate::python::names::{NameFinder, Named, Parameters, Symbol};
 use crate::python::reachable::parsed_file_for_config;
 use crate::yaml::{
     ConfigEntry, ConfigNode, DEFAULTS_KEY, DefaultKind, DefaultsEntry, GLOBAL_PACKAGE,
-    GROUP_PACKAGE, HERE_PACKAGE, HYDRA_KEY, InterpolationKind, InterpolationPath, MISSING,
-    NAME_PACKAGE, NodeKind, RangedText, Scalar, TARGET_KEY, interpolations, normalize_config_path,
-    utf16_col_to_byte_offset, utf16_len,
+    GROUP_PACKAGE, HERE_PACKAGE, HYDRA_KEY, InterpolationKind, InterpolationPath, NAME_PACKAGE,
+    NodeKind, RangedText, Scalar, TARGET_KEY, interpolations, normalize_config_path, utf16_len,
 };
 
 /// The functions whose argument `path` names Python code.
@@ -905,7 +904,7 @@ impl ScopeReader<'_, '_> {
     /// `option` with no extension of a config file.
     fn stem<'t>(&self, option: &'t str) -> &'t str {
         let stem = strip_extension(option);
-        match stem.strip_suffix(".yml") {
+        match stem.strip_suffix(YML_EXTENSION) {
             Some(stem) if self.legacy => stem,
             _ => stem,
         }
@@ -1413,14 +1412,6 @@ fn keys(package: &str) -> Vec<String> {
     parts.map(str::to_string).collect()
 }
 
-fn is_dynamic(text: &str) -> bool {
-    text == MISSING || text.contains("${")
-}
-
 fn text_at(db: &HydraDatabase, document: ConfigDocument, range: Range) -> Option<String> {
-    let text = document.text(db);
-    let line = text.lines().nth(range.start.line as usize)?;
-    let byte = |column: u32| utf16_col_to_byte_offset(line, column as usize);
-    (range.start.line == range.end.line)
-        .then(|| line[byte(range.start.character)..byte(range.end.character)].to_string())
+    text_in(&document.text(db), range).map(str::to_string)
 }
