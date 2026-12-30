@@ -10,6 +10,7 @@ use ruff_python_ast::{self as ast, Expr, InterpolatedStringElement, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{Db as _, HasType, ProgramEnvironment, SemanticModel};
 
+use super::python::parsed_with;
 use super::written::span_in;
 use crate::database::HydraDatabase;
 use crate::launch::workspace_python_files;
@@ -70,17 +71,15 @@ pub(super) fn uses(
     let names = NameFinder::new(db, python);
     let owned = owned(db, python, changed);
     for file in workspace_python_files(db, python).iter() {
-        let text = source_text(db, *file);
-        if !text.as_str().contains(wanted) {
+        let Some(parsed) = parsed_with(db, python, *file, wanted) else {
             continue;
-        }
-        let parsed = parsed_file_for_config(db, python, *file);
+        };
         let mut finder = UseFinder {
             db,
             names: &names,
             model: SemanticModel::new(db, db.program_file(*file)),
             file: *file,
-            text,
+            text: source_text(db, *file),
             wanted,
             changed,
             owned: &owned,

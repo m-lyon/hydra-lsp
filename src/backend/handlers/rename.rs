@@ -13,7 +13,9 @@ use crate::backend::HydraLspBackend;
 use crate::backend::session::open_set;
 use crate::config::OpenSet;
 use crate::database::HydraDatabase;
-use crate::ide::rename::{ClientEdits, OpenFiles, RenameError, prepare_rename_at, rename_at};
+use crate::ide::rename::{
+    ClientEdits, OpenFiles, RenameError, is_same_text, prepare_rename_at, rename_at,
+};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
 
@@ -100,12 +102,11 @@ impl HydraLspBackend {
 
 /// The files of `texts`, the open files, whose text is not on disk.
 fn unsaved_files(texts: &HashMap<PathBuf, String>) -> BTreeSet<SystemPathBuf> {
-    let without_mark = |text: &str| text.trim_start_matches('\u{feff}').to_string();
     texts
         .iter()
         .filter(|(path, text)| {
             let saved = std::fs::read_to_string(path);
-            !saved.is_ok_and(|saved| without_mark(&saved) == without_mark(text))
+            !saved.is_ok_and(|saved| is_same_text(&saved, text))
         })
         .filter_map(|(path, _)| SystemPathBuf::from_path_buf(path.clone()).ok())
         .collect()

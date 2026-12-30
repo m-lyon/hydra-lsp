@@ -17,7 +17,7 @@ use super::main_decorator::{
     CONFIG_NAME, ConfigPathArgument, config_root, is_hydra_main, read_decorator,
 };
 use super::python_files::{mentions, python_files};
-use super::python_names::{Literal, OVERRIDES, PythonNames, argument, lsp_range, ranged_text};
+use super::python_names::{Literal, OVERRIDES, PythonNames, argument, ranged_text};
 use super::scope::{Scope, function_name, is_within};
 use crate::config::{
     ConfigSearchPath, Context, EntryCode, EntryPoint, Override, SearchPathRoot, VersionBase,
@@ -25,6 +25,7 @@ use crate::config::{
 };
 use crate::python::environment::PythonConfig;
 use crate::python::extract::has_unpacking;
+use crate::python::location::lsp_range;
 use crate::python::reachable::parsed_file_for_config;
 use crate::rules::DiagnosticRule;
 use crate::yaml::{RangedText, inline_suppressions};

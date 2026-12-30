@@ -5,9 +5,8 @@ use std::collections::HashMap;
 use ruff_python_ast as ast;
 use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{Expr, Stmt, visitor};
-use ruff_source_file::{LineIndex, PositionEncoding};
 use ruff_text_size::TextRange;
-use tower_lsp::lsp_types::{Position, Range};
+use tower_lsp::lsp_types::Range;
 
 use crate::config::VersionBase;
 use crate::yaml::RangedText;
@@ -38,17 +37,6 @@ impl<'a> Literal<'a> {
             Self::Text(literal) => Some(literal.value.to_str()),
         }
     }
-}
-
-pub(crate) fn lsp_range(range: TextRange, lines: &LineIndex, text: &str) -> Range {
-    let position = |offset| {
-        let place = lines.source_location(offset, text, PositionEncoding::Utf16);
-        Position::new(
-            place.line.to_zero_indexed() as u32,
-            place.character_offset.to_zero_indexed() as u32,
-        )
-    };
-    Range::new(position(range.start()), position(range.end()))
 }
 
 /// The text of `literal`, at its range with no quotes. A literal in several parts keeps its whole

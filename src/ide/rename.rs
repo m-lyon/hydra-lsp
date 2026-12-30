@@ -228,10 +228,9 @@ pub(crate) fn rename_at(
         ));
     }
     if !found.dependents.is_empty() {
-        let places: Vec<&str> = found.dependents.iter().map(String::as_str).collect();
         note.push(format!(
             "The defaults-list entries at {} use `{}` in the name of a config. Check the files that they select.",
-            places.join(", "),
+            list(&found.dependents),
             found.name
         ));
     }
@@ -657,9 +656,14 @@ fn workspace_edit(
 
 /// A client that does not watch files does not report a change, so `text` can be old.
 fn is_on_disk(db: &HydraDatabase, path: &SystemPath, text: &str) -> bool {
-    let without_mark = |text: &str| text.trim_start_matches('\u{feff}').to_string();
     let saved = db.system().read_to_string(path);
-    saved.is_ok_and(|saved| without_mark(&saved) == without_mark(text))
+    saved.is_ok_and(|saved| is_same_text(&saved, text))
+}
+
+/// Whether two texts are equal without their byte order marks.
+pub(crate) fn is_same_text(one: &str, other: &str) -> bool {
+    let without_mark = |text: &str| text.trim_start_matches('\u{feff}').to_string();
+    without_mark(one) == without_mark(other)
 }
 
 fn url(path: &SystemPath) -> Result<Url, RenameError> {

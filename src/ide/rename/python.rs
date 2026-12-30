@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ruff_db::files::File;
+use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::source::{is_notebook, line_index, source_text};
 use ruff_db::system::SystemPath;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
@@ -16,10 +17,13 @@ use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
 use crate::launch::{stub_files, workspace_python_files};
 use crate::python::environment::{PythonConfig, site_packages};
-use crate::python::location::ClassRef;
+use crate::python::location::{ClassRef, lsp_range};
 use crate::python::names::{NameFinder, Symbol};
 use crate::python::reachable::parsed_file_for_config;
 use crate::yaml::RangedText;
+
+/// The ranges of a name in each file.
+type Places = HashMap<File, HashSet<TextRange>>;
 
 /// Whether `path` is a file of the workspace, and not of an installed package.
 pub(super) fn is_own(db: &HydraDatabase, python: PythonConfig, path: &SystemPath) -> bool {
@@ -137,7 +141,7 @@ impl<'a> PythonPlaces<'a> {
         self.db.index_python_files();
         // ty does not check the new name.
         let found = ty_ide::rename(self.db, file, symbol.range.start(), self.wanted);
-        let mut places: HashMap<File, HashSet<TextRange>> = HashMap::new();
+        let mut places = Places::new();
         places.entry(symbol.file).or_default().insert(symbol.range);
         for target in found.into_iter().flatten() {
             if is_notebook(self.db, target.file()) {
@@ -174,27 +178,18 @@ impl<'a> PythonPlaces<'a> {
         let lines = line_index(self.db, file);
         let written = RangedText {
             text: self.wanted.to_string(),
-            range: crate::launch::lsp_range(range, &lines, text.as_str()),
+            range: lsp_range(range, &lines, text.as_str()),
         };
         Written::in_python(self.db, self.python, file, &written).site(0..self.wanted.len())
     }
 
     /// Link `symbol`, which is at `places`, to the other side of each import that keeps its name.
     /// ty takes `Net as Net` for a new name.
-    fn imports(
-        &mut self,
-        mentions: &mut Mentions<'_>,
-        symbol: Symbol,
-        places: &HashMap<File, HashSet<TextRange>>,
-    ) {
+    fn imports(&mut self, mentions: &mut Mentions<'_>, symbol: Symbol, places: &Places) {
         let imports = self
             .imports
             .get_or_insert_with(|| kept_imports(self.db, self.python, self.wanted));
-        let is_place = |it: &Symbol| {
-            places
-                .get(&it.file)
-                .is_some_and(|ranges| ranges.contains(&it.range))
-        };
+        let is_place = |it: &Symbol| has_place(places, it);
         for import in imports {
             let mut sides = import.places.iter().chain(&import.sources);
             if !sides.any(is_place) {
@@ -214,20 +209,14 @@ impl<'a> PythonPlaces<'a> {
     }
 
     /// Add the strings in the `__all__` of each module that has `symbol`, which is at `places`.
-    fn exports(
-        &mut self,
-        mentions: &mut Mentions<'_>,
-        symbol: Symbol,
-        places: &HashMap<File, HashSet<TextRange>>,
-    ) {
+    fn exports(&mut self, mentions: &mut Mentions<'_>, symbol: Symbol, places: &Places) {
         // ty finds no place in a module that has the name only from a star import.
         let mut files: HashSet<File> = places.keys().copied().collect();
         files.extend(workspace_python_files(self.db, self.python).iter());
         for file in files {
-            if !source_text(self.db, file).as_str().contains(self.wanted) {
+            let Some(parsed) = parsed_with(self.db, self.python, file, self.wanted) else {
                 continue;
-            }
-            let parsed = parsed_file_for_config(self.db, self.python, file);
+            };
             let mut exports = Exports {
                 wanted: self.wanted,
                 in_all: false,
@@ -238,11 +227,7 @@ impl<'a> PythonPlaces<'a> {
                 continue;
             }
             let bound = NameFinder::new(self.db, self.python).module_symbols(file, self.wanted);
-            let is_place = |it: &Symbol| {
-                places
-                    .get(&it.file)
-                    .is_some_and(|ranges| ranges.contains(&it.range))
-            };
+            let is_place = |it: &Symbol| has_place(places, it);
             if bound.iter().any(is_place) {
                 for range in exports.strings {
                     self.add(mentions, symbol, file, range);
@@ -273,6 +258,22 @@ impl<'a> PythonPlaces<'a> {
     }
 }
 
+fn has_place(places: &Places, symbol: &Symbol) -> bool {
+    let ranges = places.get(&symbol.file);
+    ranges.is_some_and(|ranges| ranges.contains(&symbol.range))
+}
+
+/// The code of `file`, if its text has `name`.
+pub(super) fn parsed_with(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    file: File,
+    name: &str,
+) -> Option<ParsedModuleRef> {
+    let has_name = source_text(db, file).as_str().contains(name);
+    has_name.then(|| parsed_file_for_config(db, python, file))
+}
+
 fn link(mentions: &mut Mentions<'_>, symbol: Symbol, other: Symbol) {
     mentions.add_python(symbol, Site::Symbol(other));
     mentions.add_python(other, Site::Symbol(other));
@@ -286,10 +287,9 @@ pub(super) fn members(
 ) -> Vec<(ClassRef, Symbol)> {
     let mut found = Vec::new();
     for file in workspace_python_files(db, python).iter() {
-        if !source_text(db, *file).as_str().contains(name) {
+        let Some(parsed) = parsed_with(db, python, *file, name) else {
             continue;
-        }
-        let parsed = parsed_file_for_config(db, python, *file);
+        };
         let mut classes = Classes(Vec::new());
         classes.visit_body(parsed.suite());
         for class in classes.0 {
@@ -318,10 +318,9 @@ fn kept_imports(db: &HydraDatabase, python: PythonConfig, name: &str) -> Vec<Kep
     let mut found = Vec::new();
     let (files, stubs) = (workspace_python_files(db, python), stub_files(db, python));
     for file in files.iter().chain(stubs.iter()) {
-        if !source_text(db, *file).as_str().contains(name) {
+        let Some(parsed) = parsed_with(db, python, *file, name) else {
             continue;
-        }
-        let parsed = parsed_file_for_config(db, python, *file);
+        };
         let mut imports = Imports(Vec::new());
         imports.visit_body(parsed.suite());
         for import in imports.0 {

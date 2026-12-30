@@ -3,10 +3,9 @@
 use std::collections::HashSet;
 
 use ruff_db::files::File;
-use ruff_db::source::source_text;
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_body, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Stmt};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_module_resolver::ResolverEnvironment;
 use ty_python_semantic::types::TypeDefinition;
 use ty_python_semantic::{HasType, ProgramEnvironment, SemanticModel};
@@ -14,13 +13,14 @@ use ty_python_semantic::{HasType, ProgramEnvironment, SemanticModel};
 use super::dataclass::is_dataclass;
 use super::definition::{TargetString, resolved_definition};
 use super::environment::{PythonConfig, resolver_environment};
-use super::extract::{expr_to_string, source_range};
+use super::extract::expr_to_string;
 use super::import_resolver::{ImportResolver, from_module};
 use super::location::ClassRef;
-use super::model::{DefinitionInfo, SourcePosition};
+use super::model::DefinitionInfo;
 use super::modules::{module_exists, resolve_module_by_name};
 use super::mro::parent_keys;
 use super::reachable::FileDefinitions;
+use super::stub_mapping::text_offset;
 
 /// A name at a place in a Python file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,7 +191,7 @@ impl<'db> NameFinder<'db> {
 
     fn own_member(&self, class: &ClassRef, name: &str) -> Vec<Symbol> {
         let definitions = self.definitions(class.file);
-        let Some(statement) = class_statement(&definitions, &class.name) else {
+        let Some(statement) = definitions.class_statement(&class.name) else {
             return Vec::new();
         };
         let ranges = definitions.name_ranges(definitions.class_scope(statement), name);
@@ -204,7 +204,7 @@ impl<'db> NameFinder<'db> {
 
     fn bases(&self, class: &ClassRef) -> Vec<ClassRef> {
         let definitions = self.definitions(class.file);
-        let Some(statement) = class_statement(&definitions, &class.name) else {
+        let Some(statement) = definitions.class_statement(&class.name) else {
             return Vec::new();
         };
         let written: Vec<String> = statement.bases().iter().map(expr_to_string).collect();
@@ -262,7 +262,7 @@ impl<'db> NameFinder<'db> {
         let mut found = Vec::new();
         for class in self.ancestors(class) {
             let definitions = self.definitions(class.file);
-            let Some(statement) = class_statement(&definitions, &class.name) else {
+            let Some(statement) = definitions.class_statement(&class.name) else {
                 continue;
             };
             let fields = statement.body.iter().filter_map(Stmt::as_ann_assign_stmt);
@@ -299,10 +299,8 @@ impl<'db> NameFinder<'db> {
             }
             info @ (DefinitionInfo::Function(_) | DefinitionInfo::Method(_)) => {
                 let definitions = self.definitions(file);
-                let text = source_text(self.db, file);
                 let mut finder = FunctionFinder {
-                    start: info.range().start,
-                    text: text.as_str(),
+                    start: text_offset(self.db, file, info.range().start),
                     found: Vec::new(),
                 };
                 finder.visit_body(definitions.parsed().suite());
@@ -323,7 +321,7 @@ impl<'db> NameFinder<'db> {
             return None;
         }
         let definitions = self.definitions(class.file);
-        let statement = class_statement(&definitions, &class.name)?;
+        let statement = definitions.class_statement(&class.name)?;
         let functions = definitions.functions(definitions.class_scope(statement), method);
         let inherited = |seen: &mut HashSet<ClassRef>| {
             let bases = self.bases(class);
@@ -346,15 +344,6 @@ impl<'db> NameFinder<'db> {
         }
         inherited(seen)
     }
-}
-
-fn class_statement<'a>(
-    definitions: &'a FileDefinitions<'_>,
-    name: &str,
-) -> Option<&'a ast::StmtClassDef> {
-    definitions.find_for_name(name, |scope| {
-        definitions.classes(scope, name).into_iter().next()
-    })
 }
 
 fn parameters_of(file: File, functions: &[&ast::StmtFunctionDef], name: &str) -> Parameters {
@@ -393,16 +382,14 @@ impl<'a> StatementVisitor<'a> for ImportFinder<'a> {
 
 /// Finds the function at `start`, with the other functions of its name in the same block.
 struct FunctionFinder<'a> {
-    start: SourcePosition,
-    text: &'a str,
+    start: TextSize,
     found: Vec<&'a ast::StmtFunctionDef>,
 }
 
 impl<'a> StatementVisitor<'a> for FunctionFinder<'a> {
     fn visit_body(&mut self, body: &'a [Stmt]) {
         let functions = || body.iter().filter_map(Stmt::as_function_def_stmt);
-        let found = functions()
-            .find(|function| source_range(function.range(), self.text).start == self.start);
+        let found = functions().find(|function| function.start() == self.start);
         if let Some(found) = found {
             self.found = functions()
                 .filter(|function| function.name == found.name)

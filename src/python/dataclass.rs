@@ -228,9 +228,7 @@ impl<'db> ClassSource<'db> {
     }
 
     fn class(&self, name: &str) -> Option<&ast::StmtClassDef> {
-        self.definitions.find_for_name(name, |scope| {
-            self.definitions.classes(scope, name).into_iter().next()
-        })
+        self.definitions.class_statement(name)
     }
 
     fn is_dataclass(&self, name: &str) -> bool {

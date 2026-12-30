@@ -231,6 +231,11 @@ impl<'db> FileDefinitions<'db> {
         }
     }
 
+    /// The first reachable `class` statement of `name`.
+    pub(super) fn class_statement(&self, name: &str) -> Option<&ast::StmtClassDef> {
+        self.find_for_name(name, |scope| self.classes(scope, name).into_iter().next())
+    }
+
     /// The number of reachable `class` statements named `name` in all the
     /// file's scopes.
     pub(super) fn count_classes(&self, name: &str) -> usize {

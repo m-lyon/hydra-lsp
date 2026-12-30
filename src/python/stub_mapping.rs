@@ -168,7 +168,7 @@ fn map_definition_at(
 
 /// The byte offset of `position`, a zero-based line and UTF-16 column, in
 /// `file`.
-fn text_offset(db: &dyn ruff_db::Db, file: File, position: SourcePosition) -> TextSize {
+pub(super) fn text_offset(db: &dyn ruff_db::Db, file: File, position: SourcePosition) -> TextSize {
     let location = SourceLocation {
         line: OneIndexed::from_zero_indexed(position.line as usize),
         character_offset: OneIndexed::from_zero_indexed(position.column as usize),
