@@ -7,7 +7,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{CompletionItem, CompletionItemKind, Range};
 
 use super::{item, spaced};
-use crate::config::{CONFIG_EXTENSION, same_path};
+use crate::config::{config_name, same_path};
 use crate::database::HydraDatabase;
 use crate::ide::composed_calls::{DefaultsRoot, DocumentCompositions, roots_without_launch};
 use crate::python::environment::PythonConfig;
@@ -110,6 +110,7 @@ fn names_in(
     group: &str,
     own_path: Option<&SystemPath>,
 ) -> Vec<(String, Named)> {
+    let loads_yml = root.search_path.version_base().loads_yml();
     let mut names = Vec::new();
     for directory in root.search_path.directories().iter().flatten() {
         let directory = SystemPath::absolute(group, directory);
@@ -121,13 +122,13 @@ fn names_in(
                 continue;
             }
             let path = directory.join(file_name);
-            if let Some(name) = file_name.strip_suffix(CONFIG_EXTENSION) {
+            if let Some(name) = config_name(file_name, loads_yml) {
                 let is_own = own_path.is_some_and(|own| same_path(own, &path));
                 if !is_own && listing.entry_is_file(db, &directory, file_name) {
                     names.push((name.to_string(), Named::Config));
                 }
             } else if listing.entry_is_directory(db, &directory, file_name)
-                && has_config(db, &path, MAX_GROUP_DEPTH)
+                && has_config(db, &path, loads_yml, MAX_GROUP_DEPTH)
             {
                 names.push((file_name.to_string(), Named::Group));
             }
@@ -142,17 +143,22 @@ fn names_in(
 }
 
 /// Whether `directory`, or a directory in it, has a config.
-fn has_config(db: &HydraDatabase, directory: &SystemPathBuf, depth: usize) -> bool {
+fn has_config(
+    db: &HydraDatabase,
+    directory: &SystemPathBuf,
+    loads_yml: bool,
+    depth: usize,
+) -> bool {
     let Ok(listing) = directory_listing(db, directory) else {
         return false;
     };
     listing
         .iter()
-        .any(|(name, _)| name.ends_with(CONFIG_EXTENSION))
+        .any(|(name, _)| config_name(name, loads_yml).is_some())
         || depth > 0
             && listing.iter().any(|(name, _)| {
                 !name.starts_with('.')
                     && listing.entry_is_directory(db, directory, name)
-                    && has_config(db, &directory.join(name), depth - 1)
+                    && has_config(db, &directory.join(name), loads_yml, depth - 1)
             })
 }

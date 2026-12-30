@@ -421,6 +421,36 @@ async fn the_defaults_list_completes_its_groups_configs_and_options() {
 }
 
 #[tokio::test]
+async fn the_defaults_list_completes_the_yml_configs_that_the_launch_loads() {
+    let launch = |version: &str| {
+        format!(
+            "import hydra\n\n\n@hydra.main({version}config_path=\"conf\", config_name=\"config\")\ndef main(cfg): ...\n"
+        )
+    };
+    let all = ["mysql", "sqlite.yml"];
+    for (version, item, expected) in [
+        ("", "- db: |", &all[..]),
+        ("version_base=\"1.1\", ", "- db: |", &all),
+        ("version_base=None, ", "- db: |", &["mysql"]),
+        ("", "- |", &["db", "old"]),
+        ("version_base=None, ", "- |", &["db"]),
+    ] {
+        let text = format!(
+            "# hydrust: run[--main yml_launch:main -cp . -cn config]\ndefaults:\n  {item}\n"
+        );
+        let mut editor = Editor::new(&[
+            ("yml_launch.py", &launch(version)),
+            ("conf/db/mysql.yaml", "port: 1\n"),
+            ("conf/db/sqlite.yml", "port: 2\n"),
+            ("conf/old/one.yml", "port: 3\n"),
+            ("conf/config.yaml", &text),
+        ])
+        .await;
+        assert_eq!(editor.labels().await, expected, "{version}{item}");
+    }
+}
+
+#[tokio::test]
 async fn an_entry_of_a_group_starts_at_that_group() {
     for (item, expected) in [
         ("- |", &["one"][..]),
