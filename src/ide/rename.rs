@@ -27,24 +27,13 @@ use self::python::{PythonPlaces, is_own};
 use self::scopes::{config_files, declared_launches, document_scope, loads, visit_scopes};
 use self::uses::{Changed, uses};
 use self::written::{Site, text_in};
-use crate::config::{ConfigDocument, HYDRA_KEY, OpenDocuments, OpenSet, YML_EXTENSION};
+use crate::config::{ConfigDocument, OpenDocuments, OpenSet, YML_EXTENSION};
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
 use crate::python::environment::PythonConfig;
 use crate::python::names::Symbol;
 use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
-use crate::yaml::{ConfigScalar, DEFAULTS_KEY, HYDRA_KEYWORDS, Scalar, contains};
-
-/// The names that Hydra reads in a config, a package or a defaults list.
-const HYDRA_NAMES: [&str; 7] = [
-    HYDRA_KEY,
-    DEFAULTS_KEY,
-    "_self_",
-    "_global_",
-    "_group_",
-    "_here_",
-    "_name_",
-];
+use crate::yaml::{ConfigScalar, Scalar, contains, is_hydra_name};
 
 /// The label of the changes that the user has to confirm.
 const UNCERTAIN: &str = "hydrust-uncertain";
@@ -489,10 +478,6 @@ fn text_range(site: &Site) -> Option<Range> {
         )),
         _ => None,
     }
-}
-
-fn is_hydra_name(name: &str) -> bool {
-    HYDRA_KEYWORDS.contains(&name) || HYDRA_NAMES.contains(&name)
 }
 
 /// Check that hydrust can change every place of `found`.

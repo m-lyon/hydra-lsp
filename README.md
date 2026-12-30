@@ -36,10 +36,11 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Argument names and values
   - Defaults-list groups and options
   - The keys of an interpolation
-- ✅ **Rename**: Renames a name in every config of the workspace that uses it:
-  - Keys, with the interpolations and the overrides that name them, and the same key in the other options of the group. A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, does not change
-  - Defaults-list groups and options, with their directories and files
-  - The classes, functions and arguments of a `_target_`, and the names of a `ConfigStore` config, also in the Python code
+- ✅ **Rename**: Group renaming of variables that reference the same object:
+  - Hydra `yaml` keys, including interpolations and the overrides that refer to them.
+    - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, does not change
+  - Defaults-list entries, including the directory and filenames that they refer to.
+  - The classes, functions and arguments of a `_target_`, and the names of a `ConfigStore` config, including the Python code that defines them.
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features

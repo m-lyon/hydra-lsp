@@ -6,10 +6,10 @@ use tower_lsp::lsp_types::{Diagnostic, Range};
 
 use super::launch_diagnostic::{LaunchDiagnostic, Place};
 use crate::compose::{Composition, NamedKey, UnknownKind};
-use crate::config::{ComposedKind, ConfigDocument, HYDRA_KEY, Override, Source, resolver_type};
+use crate::config::{ComposedKind, ConfigDocument, Override, Source, resolver_type};
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{InterpolationKind, InterpolationPath, interpolations};
+use crate::yaml::{HYDRA_KEY, InterpolationKind, InterpolationPath, interpolations};
 
 pub(super) fn interpolation_diagnostics(
     db: &dyn ty_python_semantic::Db,

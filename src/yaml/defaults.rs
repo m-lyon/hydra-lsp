@@ -2,12 +2,11 @@
 
 use tower_lsp::lsp_types::{Position, Range};
 
+use super::keywords::{DEFAULTS_KEY, SELF_ENTRY};
 use super::position::{contains, line_range, utf16_len};
 use super::scalar::{ConfigScalar, Scalar};
 use super::tree::{ConfigNode, NodeKind};
 
-pub const DEFAULTS_KEY: &str = "defaults";
-const SELF: &str = "_self_";
 const OPTIONAL: &str = "optional";
 const OVERRIDE: &str = "override";
 
@@ -163,7 +162,7 @@ fn config_default(item: &ConfigNode, scalar: &Scalar) -> Option<DefaultKind> {
     let ConfigScalar::Str(text) = scalar.config_value() else {
         return None;
     };
-    if text == SELF {
+    if text == SELF_ENTRY {
         return Some(DefaultKind::SelfConfig);
     }
     let (path, package) = split_package(item, scalar, 0, text.len());

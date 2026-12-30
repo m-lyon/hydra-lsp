@@ -2,8 +2,7 @@
 
 use tower_lsp::lsp_types::{Position, Range};
 
-use super::defaults::DEFAULTS_KEY;
-use super::keywords::{ARGS_KEY, HYDRA_KEYWORDS, TARGET_KEY};
+use super::keywords::{ARGS_KEY, DEFAULTS_KEY, HYDRA_KEYWORDS, TARGET_KEY};
 use super::model::{
     ArgKind, EntryKind, HydraObject, InlineArgsText, LineEntry, Parameter, ParsedContent,
 };

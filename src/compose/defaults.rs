@@ -5,9 +5,11 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::Range;
 
 use super::search_path::{ConfigFile, FoundConfig, ResolvedSearchPath};
-use crate::config::{HYDRA_KEY, OpenDocuments, parent_group};
+use crate::config::{OpenDocuments, parent_group};
 use crate::launch::{Stored, StoredConfig};
-use crate::yaml::{DefaultKind, DefaultsEntry, MISSING, RangedText, normalize_config_path};
+use crate::yaml::{
+    DefaultKind, DefaultsEntry, HYDRA_KEY, MISSING, RangedText, normalize_config_path,
+};
 
 /// One config that a defaults-list entry selects, and what it resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]

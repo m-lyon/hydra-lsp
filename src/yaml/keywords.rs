@@ -1,4 +1,4 @@
-//! The Hydra keywords and the instantiate options they set.
+//! The names that Hydra reads in a config, and the instantiate options that the keywords set.
 
 use hashlink::LinkedHashMap;
 use saphyr::MarkedYamlOwned;
@@ -20,6 +20,32 @@ pub const HYDRA_KEYWORDS: &[&str] = &[
     RECURSIVE_KEY,
     CONVERT_KEY,
 ];
+
+pub const DEFAULTS_KEY: &str = "defaults";
+/// The key of Hydra's own config. Its content comes from `pkg://hydra.conf`, plugins and
+/// `ConfigStore`, which hydrust does not read, and Hydra takes it out of the job config.
+pub(crate) const HYDRA_KEY: &str = "hydra";
+/// The entry of a defaults list for the config that has the list.
+pub(crate) const SELF_ENTRY: &str = "_self_";
+pub(crate) const GLOBAL_PACKAGE: &str = "_global_";
+pub(crate) const GROUP_PACKAGE: &str = "_group_";
+pub(crate) const HERE_PACKAGE: &str = "_here_";
+/// The part of a package for the name of the config, below `version_base="1.2"`.
+pub(crate) const NAME_PACKAGE: &str = "_name_";
+
+/// Whether Hydra gives `name` a meaning in a config, a package or a defaults list.
+pub(crate) fn is_hydra_name(name: &str) -> bool {
+    let others = [
+        DEFAULTS_KEY,
+        HYDRA_KEY,
+        SELF_ENTRY,
+        GLOBAL_PACKAGE,
+        GROUP_PACKAGE,
+        HERE_PACKAGE,
+        NAME_PACKAGE,
+    ];
+    HYDRA_KEYWORDS.contains(&name) || others.contains(&name)
+}
 
 /// A Hydra keyword that sets how a node is instantiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

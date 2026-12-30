@@ -4,6 +4,7 @@ use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::Range;
 
 use crate::config::Override;
+use crate::yaml::SELF_ENTRY;
 
 /// What causes a problem of a launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,7 +221,7 @@ impl ComposeError {
                 "Could not delete `{key}={written}`: the value of this key is `{value}`. To delete the key, use `~{key}`"
             ),
             DuplicateSelf => {
-                "The defaults list has more than one `_self_` entry. Keep only one".to_string()
+                format!("The defaults list has more than one `{SELF_ENTRY}` entry. Keep only one")
             }
             KeyNotInClass { key, class } => {
                 format!("`{key}` is not in the structured config `{class}`")

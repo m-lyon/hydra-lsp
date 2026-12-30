@@ -15,9 +15,9 @@ use super::scopes::{LaunchText, Scope};
 use super::written::{Site, Written, span_in, text_in, text_range};
 use crate::compose::{ComposedConfig, Inclusion, NamedKey};
 use crate::config::{
-    ComposedKind, ComposedNode, ConfigDocument, ConfigId, HYDRA_KEY, Override, OverrideKind,
-    Source, has_wildcard, is_group_key, is_hydra_key, key_argument, option_list, parent_group,
-    same_path, select, split_top_level, strip_extension, sweep_function, unquote,
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Override, OverrideKind, Source,
+    has_wildcard, is_group_key, is_hydra_key, key_argument, option_list, parent_group, same_path,
+    select, split_top_level, strip_extension, sweep_function, unquote,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::{launch_label, shown_path};
@@ -27,12 +27,12 @@ use crate::python::location::ClassRef;
 use crate::python::names::{NameFinder, Named, Parameters, Symbol};
 use crate::python::reachable::parsed_file_for_config;
 use crate::yaml::{
-    ConfigEntry, ConfigNode, DEFAULTS_KEY, DefaultKind, DefaultsEntry, InterpolationKind,
-    InterpolationPath, MISSING, NodeKind, RangedText, Scalar, TARGET_KEY, interpolations,
-    normalize_config_path, utf16_col_to_byte_offset, utf16_len,
+    ConfigEntry, ConfigNode, DEFAULTS_KEY, DefaultKind, DefaultsEntry, GLOBAL_PACKAGE,
+    GROUP_PACKAGE, HERE_PACKAGE, HYDRA_KEY, InterpolationKind, InterpolationPath, MISSING,
+    NAME_PACKAGE, NodeKind, RangedText, Scalar, TARGET_KEY, interpolations, normalize_config_path,
+    utf16_col_to_byte_offset, utf16_len,
 };
 
-const GLOBAL: &str = "_global_";
 /// The functions whose argument `path` names Python code.
 const GETTERS: [&str; 4] = [
     "hydra.utils.get_class",
@@ -924,16 +924,16 @@ impl ScopeReader<'_, '_> {
         site: &dyn Fn(Span<usize>) -> Site,
     ) {
         let package = &text[span];
-        let mut path = match package.contains("_group_") {
+        let mut path = match package.contains(GROUP_PACKAGE) {
             true => Vec::new(),
             false => parent.to_vec(),
         };
         let config_path = config_path.filter(|_| self.legacy);
         for part in package.split('.') {
             match (part, group, config_path) {
-                (GLOBAL, ..) => path.clear(),
-                ("_here_", ..) if part == package => {}
-                ("_group_", Some(group), _) => {
+                (GLOBAL_PACKAGE, ..) => path.clear(),
+                (HERE_PACKAGE, ..) if part == package => {}
+                (GROUP_PACKAGE, Some(group), _) => {
                     let group = normalize_config_path(group);
                     let mut above = String::new();
                     for part in group.split('/') {
@@ -948,7 +948,7 @@ impl ScopeReader<'_, '_> {
                         above.push('/');
                     }
                 }
-                ("_name_", _, Some(config_path)) => {
+                (NAME_PACKAGE, _, Some(config_path)) => {
                     let option = strip_extension(config_path);
                     let name = self.stem(option.rsplit('/').next().unwrap_or(option));
                     path.push(name.to_string());
@@ -1163,7 +1163,7 @@ impl ScopeReader<'_, '_> {
             let parsed = config.document.parsed(self.mentions.db);
             let header = parsed.result().ok().and_then(|it| it.package.clone());
             // Hydra reads no `_group_` header below 1.2: it is the default.
-            if let Some(header) = header.filter(|it| !self.legacy || it.package != "_group_") {
+            if let Some(header) = header.filter(|it| !self.legacy || it.package != GROUP_PACKAGE) {
                 let text = RangedText {
                     text: header.package,
                     range: header.range,
