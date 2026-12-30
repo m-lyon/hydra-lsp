@@ -7,7 +7,7 @@ mod env;
 pub(crate) mod environment;
 pub(crate) mod extract;
 pub(crate) mod format;
-mod import_resolver;
+pub(crate) mod import_resolver;
 pub(crate) mod location;
 pub(crate) mod members;
 pub(crate) mod model;

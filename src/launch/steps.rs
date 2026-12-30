@@ -18,6 +18,7 @@ use super::store_object::{is_store_call, module_at};
 use crate::config::{ComposedKind, config_node, slashed, strip_extension};
 use crate::python::environment::{PythonConfig, site_packages};
 use crate::python::extract::has_unpacking;
+use crate::python::import_resolver::TypeCheckingTests;
 use crate::python::location::PythonLocation;
 use crate::python::reachable::parsed_file_for_config;
 use crate::structured_config::PythonModule;
@@ -149,6 +150,7 @@ fn find_steps(
         python,
         file,
         names: PythonNames::of(parsed.suite()),
+        type_checking: TypeCheckingTests::of(parsed.suite()),
         module: OnceCell::new(),
         call: |range| StoreCall {
             location: PythonLocation {
@@ -174,6 +176,7 @@ struct StepFinder<'a, 'db, C> {
     python: PythonConfig,
     file: File,
     names: PythonNames<'a>,
+    type_checking: TypeCheckingTests<'a>,
     /// Read for the first `store` call.
     module: OnceCell<Option<PythonModule<'db>>>,
     call: C,
@@ -223,10 +226,13 @@ impl<'a, C: Fn(Range) -> StoreCall> StepFinder<'a, '_, C> {
             .elif_else_clauses
             .iter()
             .map(|clause| &clause.body);
-        if is_type_checking(&statement.test) {
+        let type_checking = self.type_checking.value(&statement.test);
+        if type_checking == Some(true) {
             for body in others {
                 self.visit_body(body);
             }
+        } else if type_checking == Some(false) {
+            self.visit_body(&statement.body);
         } else if is_script_test(&statement.test) {
             let around = std::mem::replace(&mut self.is_script_only, true);
             self.visit_body(&statement.body);
@@ -311,14 +317,6 @@ impl<'a, C: Fn(Range) -> StoreCall> StepFinder<'a, '_, C> {
         });
         let block = self.block;
         self.push(call.start(), Action::Store { config, block });
-    }
-}
-
-fn is_type_checking(test: &Expr) -> bool {
-    match test {
-        Expr::Name(name) => name.id.as_str() == "TYPE_CHECKING",
-        Expr::Attribute(attribute) => attribute.attr.as_str() == "TYPE_CHECKING",
-        _ => false,
     }
 }
 

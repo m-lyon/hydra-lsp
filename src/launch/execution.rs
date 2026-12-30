@@ -427,12 +427,27 @@ mod tests {
     }
 
     #[test]
+    fn a_type_checking_test_can_have_an_alias_or_a_not() {
+        for app in [
+            "from typing import TYPE_CHECKING\nif not TYPE_CHECKING:\n    import a\n",
+            "from typing import TYPE_CHECKING as TC\nif not TC:\n    import a\n",
+            "from typing import TYPE_CHECKING as TC\nif TC:\n    pass\nelse:\n    import a\n",
+            "import typing as t\nif not t.TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
+        ] {
+            let files = [("app.py", app), ("a.py", X), ("b.py", X)];
+            assert_eq!(from_main(&files), "a.py:2", "{app}");
+        }
+    }
+
+    #[test]
     fn a_config_that_no_import_reaches_is_only_possible() {
         for app in [
             "",
             "if FAST:\n    import a\n",
             "def later():\n    import a\n",
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\n",
+            "from typing import TYPE_CHECKING as TC\nif TC:\n    import a\n",
+            "from typing import TYPE_CHECKING\nif not TYPE_CHECKING:\n    pass\nelse:\n    import a\n",
         ] {
             assert_eq!(
                 from_main(&[("app.py", app), ("a.py", X)]),

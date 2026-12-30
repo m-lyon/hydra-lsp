@@ -408,36 +408,68 @@ impl<'db> ImportResolver<'db> {
     }
 }
 
+/// Reads the tests of a module for `TYPE_CHECKING`.
+pub(crate) struct TypeCheckingTests<'a> {
+    suite: &'a [Stmt],
+    aliases: OnceCell<TypingAliases>,
+}
+
+impl<'a> TypeCheckingTests<'a> {
+    pub(crate) fn of(suite: &'a [Stmt]) -> Self {
+        Self {
+            suite,
+            aliases: OnceCell::new(),
+        }
+    }
+
+    /// The value of `test` for a type checker: true for `TYPE_CHECKING`, false for
+    /// `not TYPE_CHECKING`, and `None` for any other test.
+    pub(crate) fn value(&self, test: &Expr) -> Option<bool> {
+        match test {
+            Expr::UnaryOp(not) if not.op == ast::UnaryOp::Not => {
+                self.is_name(&not.operand).then_some(false)
+            }
+            _ => self.is_name(test).then_some(true),
+        }
+    }
+
+    fn is_name(&self, test: &Expr) -> bool {
+        let aliases = || {
+            self.aliases
+                .get_or_init(|| collect_typing_aliases(self.suite))
+        };
+        match test {
+            Expr::Name(name) => {
+                name.id.as_str() == "TYPE_CHECKING"
+                    || aliases().type_checking.contains(name.id.as_str())
+            }
+            Expr::Attribute(attr) => {
+                attr.attr.as_str() == "TYPE_CHECKING"
+                    && matches!(
+                        attr.value.as_ref(),
+                        Expr::Name(base) if aliases().modules.contains(base.id.as_str())
+                    )
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The module-level statement lists in `suite` that only type checkers read: the body of
 /// `if TYPE_CHECKING:`, and the `else` of `if not TYPE_CHECKING:`.
 fn type_checking_bodies(suite: &[Stmt]) -> Vec<&[Stmt]> {
-    let aliases = OnceCell::new();
-    let aliases = || aliases.get_or_init(|| collect_typing_aliases(suite));
-    let is_guard = |test: &Expr| match test {
-        Expr::Name(name) => {
-            name.id.as_str() == "TYPE_CHECKING"
-                || aliases().type_checking.contains(name.id.as_str())
-        }
-        Expr::Attribute(attr) => {
-            attr.attr.as_str() == "TYPE_CHECKING"
-                && matches!(
-                    attr.value.as_ref(),
-                    Expr::Name(base) if aliases().modules.contains(base.id.as_str())
-                )
-        }
-        _ => false,
-    };
+    let tests = TypeCheckingTests::of(suite);
     suite
         .iter()
         .filter_map(Stmt::as_if_stmt)
-        .filter_map(|if_stmt| match if_stmt.test.as_ref() {
-            Expr::UnaryOp(not) if not.op == ast::UnaryOp::Not && is_guard(&not.operand) => {
-                match if_stmt.elif_else_clauses.as_slice() {
-                    [clause] if clause.test.is_none() => Some(clause.body.as_slice()),
-                    _ => None,
-                }
+        .filter_map(|if_stmt| {
+            if tests.value(&if_stmt.test)? {
+                return Some(if_stmt.body.as_slice());
             }
-            test => is_guard(test).then_some(if_stmt.body.as_slice()),
+            match if_stmt.elif_else_clauses.as_slice() {
+                [clause] if clause.test.is_none() => Some(clause.body.as_slice()),
+                _ => None,
+            }
         })
         .collect()
 }
