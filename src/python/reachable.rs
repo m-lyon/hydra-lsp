@@ -129,20 +129,55 @@ impl<'db> FileDefinitions<'db> {
             .collect()
     }
 
-    /// The reachable `def` statements of `name` in `scope`, in source order.
+    /// The reachable `def` statements of `name` in `scope`, in source order, without a plain one
+    /// that a later statement replaces. The parts of an overload set or a property have decorators.
     pub(super) fn functions(&self, scope: ScopeId<'db>, name: &str) -> Vec<&ast::StmtFunctionDef> {
-        self.nodes(self.definitions(scope, name), |kind, parsed| match kind {
+        let definitions = self.definitions(scope, name);
+        let functions = self.nodes(definitions, |kind, parsed| match kind {
             DefinitionKind::Function(function) => Some(function.node(parsed)),
             _ => None,
-        })
+        });
+        self.without_replaced(scope, name, functions, |it| it.decorator_list.is_empty())
     }
 
-    /// The reachable `class` statements of `name` in `scope`, in source order.
+    /// The reachable `class` statements of `name` in `scope`, in source order, without one that a
+    /// later statement replaces.
     pub(crate) fn classes(&self, scope: ScopeId<'db>, name: &str) -> Vec<&ast::StmtClassDef> {
-        self.nodes(self.definitions(scope, name), |kind, parsed| match kind {
+        let definitions = self.definitions(scope, name);
+        let classes = self.nodes(definitions, |kind, parsed| match kind {
             DefinitionKind::Class(class) => Some(class.node(parsed)),
             _ => None,
-        })
+        });
+        self.without_replaced(scope, name, classes, |_| true)
+    }
+
+    /// `statements`, without those that `can_replace` accepts and that do not give `name` its value
+    /// at the end of `scope`. All of them if none does, as after `name = decorate(name)`.
+    fn without_replaced<'s, T: Ranged>(
+        &self,
+        scope: ScopeId<'db>,
+        name: &str,
+        statements: Vec<&'s T>,
+        can_replace: impl Fn(&T) -> bool,
+    ) -> Vec<&'s T> {
+        let scope = scope.file_scope_id(self.db);
+        let symbol = self.index.place_table(scope).symbol_id(name);
+        let (Some(symbol), 2..) = (symbol, statements.len()) else {
+            return statements;
+        };
+        let last: Vec<TextRange> = self
+            .index
+            .use_def_map(scope)
+            .end_of_scope_symbol_bindings(symbol)
+            .filter_map(|binding| binding.binding.definition())
+            .map(|definition| definition.full_range(self.db, &self.parsed).range())
+            .collect();
+        let is_last = |statement: &T| last.contains(&statement.range());
+        if !statements.iter().any(|it| is_last(it)) {
+            return statements;
+        }
+        let kept = statements.into_iter();
+        kept.filter(|it| is_last(it) || !can_replace(it)).collect()
     }
 
     /// Whether the module scope may bind `name` at all: by a definition, an
@@ -627,5 +662,40 @@ def method(top): ...
         let function = expect_function(resolve("shim.helper", &roots, PythonVersion::PY313));
         assert_eq!(parameter_names(&function), ["real"]);
         expect_class(resolve("shim.Thing", &roots, PythonVersion::PY313));
+    }
+
+    /// Python uses the last of two plain definitions. hydrust cannot tell which branch of an `if`
+    /// runs, so it uses the first.
+    #[test]
+    fn test_a_later_definition_replaces_an_earlier_one() {
+        let dir = TempDir::new().expect("tempdir");
+        write_file(
+            &dir.path().join("again.py"),
+            "def function(old): ...\n\
+             def function(new): ...\n\
+             class Holder:\n    \
+                 def method(self, old): ...\n\
+             class Holder:\n    \
+                 def method(self, older): ...\n    \
+                 def method(self, new): ...\n\
+             if FAST:\n    \
+                 def branch(first): ...\n\
+             else:\n    \
+                 def branch(second): ...\n\
+             def wrapped(inner): ...\n\
+             wrapped = decorate(wrapped)\n",
+        );
+        let roots = [dir.path().to_path_buf()];
+        let resolve = |target: &str| resolve(target, &roots, PythonVersion::PY313);
+        for (name, parameter) in [
+            ("function", "new"),
+            ("branch", "first"),
+            ("wrapped", "inner"),
+        ] {
+            let function = expect_function(resolve(&format!("again.{name}")));
+            assert_eq!(parameter_names(&function), [parameter]);
+        }
+        let method = expect_method(resolve("again.Holder.method"));
+        assert_eq!(parameter_names(&method.signature), ["self", "new"]);
     }
 }
