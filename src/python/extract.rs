@@ -50,27 +50,30 @@ impl Module<'_> {
         scope: ScopeId<'_>,
         name: &str,
     ) -> Option<(FunctionSignature, MethodKind)> {
-        declared_signature(
+        let (mut signature, kind) = declared_signature(
             self.db,
             self.definitions.program_file(),
             self.source,
             &self.definitions.functions(scope, name),
-        )
+        )?;
+        signature.is_uncertain = self.definitions.is_uncertain(scope, name);
+        Some((signature, kind))
     }
 
     /// The first class named `name` for which `find` gives a result, searching
     /// the module's body, then nested bodies if the module does not bind
-    /// `name`.
+    /// `name`. `find` also gets whether Python can use another definition of `name`.
     fn find_class<T>(
         &self,
         name: &str,
-        mut find: impl FnMut(&ast::StmtClassDef) -> Option<T>,
+        mut find: impl FnMut(&ast::StmtClassDef, bool) -> Option<T>,
     ) -> Option<T> {
         self.definitions.find_for_name(name, |scope| {
+            let is_uncertain = self.definitions.is_uncertain(scope, name);
             self.definitions
                 .classes(scope, name)
                 .into_iter()
-                .find_map(&mut find)
+                .find_map(|class| find(class, is_uncertain))
         })
     }
 }
@@ -115,8 +118,10 @@ pub(super) fn extract_class_info(
     environment: ResolverEnvironment<'_>,
 ) -> Option<ClassInfo> {
     find_in_module(db, file, environment, |module| {
-        module.find_class(class_name, |class_def| {
-            Some(extract_class_info_from_def(class_def, module))
+        module.find_class(class_name, |class_def, is_uncertain| {
+            let mut class = extract_class_info_from_def(class_def, module);
+            class.is_uncertain = is_uncertain;
+            Some(class)
         })
     })
 }
@@ -130,9 +135,10 @@ pub(super) fn extract_method_info(
     environment: ResolverEnvironment<'_>,
 ) -> Option<MethodInfo> {
     find_in_module(db, file, environment, |module| {
-        module.find_class(class_name, |class_def| {
+        module.find_class(class_name, |class_def, is_uncertain| {
             let scope = module.definitions.class_scope(class_def);
-            let (signature, kind) = module.declared_signature(scope, method_name)?;
+            let (mut signature, kind) = module.declared_signature(scope, method_name)?;
+            signature.is_uncertain |= is_uncertain;
             Some(MethodInfo {
                 class_name: class_name.to_string(),
                 method_name: method_name.to_string(),
@@ -169,7 +175,7 @@ pub(super) fn extract_class_attribute(
         })
     };
     find_in_module(db, file, environment, |module| {
-        let value = module.find_class(class_name, |class_def| {
+        let value = module.find_class(class_name, |class_def, _| {
             class_attribute_value(module, class_def, attribute_name)
         })?;
         Some(match value {
@@ -288,6 +294,7 @@ pub(super) fn extract_function_signature_from_def(
         return_type,
         docstring,
         is_overloaded: false,
+        is_uncertain: false,
         overloads: Vec::new(),
         range: source_range(func_def.range, source),
     }
@@ -316,6 +323,7 @@ fn extract_class_info_from_def(class_def: &ast::StmtClassDef, module: &Module) -
         init_signature,
         new_signature,
         all_bases_resolved: true,
+        is_uncertain: false,
         range: source_range(class_def.range, module.source),
     }
 }

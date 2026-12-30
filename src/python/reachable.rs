@@ -151,6 +151,30 @@ impl<'db> FileDefinitions<'db> {
         self.without_replaced(scope, name, classes, |_| true)
     }
 
+    /// Whether `name` can have the value of one of several statements at the end of `scope`, such as
+    /// one in each branch of an `if` with a test that ty cannot evaluate.
+    pub(crate) fn is_uncertain(&self, scope: ScopeId<'db>, name: &str) -> bool {
+        self.last_definitions(scope, name).len() > 1
+    }
+
+    /// The reachable definitions that can give `name` its value at the end of `scope`.
+    fn last_definitions(&self, scope: ScopeId<'db>, name: &str) -> Vec<Definition<'db>> {
+        let file_scope = scope.file_scope_id(self.db);
+        let Some(symbol) = self.index.place_table(file_scope).symbol_id(name) else {
+            return Vec::new();
+        };
+        let bindings = self
+            .index
+            .use_def_map(file_scope)
+            .end_of_scope_symbol_bindings(symbol);
+        let last: Vec<_> = bindings
+            .filter_map(|binding| binding.binding.definition())
+            .collect();
+        let mut definitions = self.definitions(scope, name);
+        definitions.retain(|definition| last.contains(definition));
+        definitions
+    }
+
     /// `statements`, without those that `can_replace` accepts and that do not give `name` its value
     /// at the end of `scope`. All of them if none does, as after `name = decorate(name)`.
     fn without_replaced<'s, T: Ranged>(
@@ -160,16 +184,11 @@ impl<'db> FileDefinitions<'db> {
         statements: Vec<&'s T>,
         can_replace: impl Fn(&T) -> bool,
     ) -> Vec<&'s T> {
-        let scope = scope.file_scope_id(self.db);
-        let symbol = self.index.place_table(scope).symbol_id(name);
-        let (Some(symbol), 2..) = (symbol, statements.len()) else {
+        if statements.len() < 2 {
             return statements;
-        };
-        let last: Vec<TextRange> = self
-            .index
-            .use_def_map(scope)
-            .end_of_scope_symbol_bindings(symbol)
-            .filter_map(|binding| binding.binding.definition())
+        }
+        let last = self.last_definitions(scope, name).into_iter();
+        let last: Vec<TextRange> = last
             .map(|definition| definition.full_range(self.db, &self.parsed).range())
             .collect();
         let is_last = |statement: &T| last.contains(&statement.range());
@@ -268,7 +287,23 @@ impl<'db> FileDefinitions<'db> {
 
     /// The first reachable `class` statement of `name`.
     pub(super) fn class_statement(&self, name: &str) -> Option<&ast::StmtClassDef> {
-        self.find_for_name(name, |scope| self.classes(scope, name).into_iter().next())
+        self.class_statements(name).into_iter().next()
+    }
+
+    /// The `class` statements that can give `name` its value: one, or one for each branch.
+    pub(super) fn class_statements(&self, name: &str) -> Vec<&ast::StmtClassDef> {
+        let found = self.find_for_name(name, |scope| {
+            let classes = self.classes(scope, name);
+            (!classes.is_empty()).then_some(classes)
+        });
+        found.unwrap_or_default()
+    }
+
+    /// See [`Self::is_uncertain`].
+    pub(super) fn is_class_uncertain(&self, name: &str) -> bool {
+        let find = |scope| (!self.classes(scope, name).is_empty()).then_some(scope);
+        let scope = self.find_for_name(name, find);
+        scope.is_some_and(|scope| self.is_uncertain(scope, name))
     }
 
     /// The number of reachable `class` statements named `name` in all the
@@ -664,8 +699,8 @@ def method(top): ...
         expect_class(resolve("shim.Thing", &roots, PythonVersion::PY313));
     }
 
-    /// Python uses the last of two plain definitions. hydrust cannot tell which branch of an `if`
-    /// runs, so it uses the first.
+    /// Python uses the last of two plain definitions. The first of two branches is
+    /// uncertain.
     #[test]
     fn test_a_later_definition_replaces_an_earlier_one() {
         let dir = TempDir::new().expect("tempdir");
@@ -687,13 +722,14 @@ def method(top): ...
         );
         let roots = [dir.path().to_path_buf()];
         let resolve = |target: &str| resolve(target, &roots, PythonVersion::PY313);
-        for (name, parameter) in [
-            ("function", "new"),
-            ("branch", "first"),
-            ("wrapped", "inner"),
+        for (name, parameter, is_uncertain) in [
+            ("function", "new", false),
+            ("branch", "first", true),
+            ("wrapped", "inner", false),
         ] {
             let function = expect_function(resolve(&format!("again.{name}")));
             assert_eq!(parameter_names(&function), [parameter]);
+            assert_eq!(function.is_uncertain, is_uncertain, "{name}");
         }
         let method = expect_method(resolve("again.Holder.method"));
         assert_eq!(parameter_names(&method.signature), ["self", "new"]);

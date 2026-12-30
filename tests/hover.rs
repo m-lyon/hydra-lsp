@@ -41,6 +41,24 @@ test:
     insta::assert_snapshot!("hover_on_function", text);
 }
 
+#[tokio::test]
+async fn test_hover_on_a_target_that_two_branches_define() {
+    let mut ctx = TestContext::started(TestWorkspace::Simple).await;
+    ctx.write(
+        "branches.py",
+        "import sys\nif len(sys.argv) > 1:\n    def run(first): ...\nelse:\n    def run(second): ...\n",
+    );
+    ctx.open_document("test.yaml", "_target_: branches.run\n")
+        .await;
+    let text = ctx.hover_text("test.yaml", Position::new(0, 13)).await;
+    let text = text.expect("a hover");
+    assert!(text.contains("first"), "{text}");
+    assert!(
+        text.ends_with("Python can also use another definition."),
+        "{text}"
+    );
+}
+
 /// The hover text and its columns for each `|` of `node`, the lines of a mapping.
 async fn argument_hovers(ctx: &mut TestContext, node: &str) -> Vec<Option<(String, u32, u32)>> {
     let content = format!("# @hydra\ntest:\n{node}");

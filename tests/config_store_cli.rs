@@ -635,6 +635,64 @@ fn test_the_last_call_that_the_launch_imports_wins() {
     );
 }
 
+/// `C` with `first` in one branch and with `second` in the other one.
+fn branches(test: &str) -> String {
+    let class = |field: &str| format!("    @dataclass\n    class C:\n        {field}: int = 1\n");
+    format!(
+        "import sys\nfrom dataclasses import dataclass\n\n{test}:\n{}else:\n{}",
+        class("first"),
+        class("second")
+    )
+}
+
+#[test]
+fn test_a_class_of_an_unknown_branch_is_not_checked() {
+    let app = |test: &str| {
+        let store = "cs.store(name=\"base_schema\", node=C)\n";
+        APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", store)
+            .replace("cs =", &format!("{}\n\ncs =", branches(test)))
+    };
+    let unread = "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust cannot read the content of the stored config 'base_schema' (app.py:27)";
+    for (test, key, expected) in [
+        ("if len(sys.argv) > 1", "first", &[unread][..]),
+        ("if len(sys.argv) > 1", "second", &[unread]),
+        ("if len(sys.argv) > 1", "third", &[unread]),
+        ("if sys.version_info >= (3, 8)", "first", &NONE),
+        (
+            "if sys.version_info >= (3, 8)",
+            "second",
+            &[
+                "conf/config.yaml:4:1: error: [invalid-runtime-context] Hydra rejects this runtime context: `second` is not in the structured config `C`",
+            ],
+        ),
+    ] {
+        let config = format!("{PRIMARY}{key}: 20\n");
+        assert_eq!(
+            check(&[("app.py", &app(test)), ("conf/config.yaml", &config)]),
+            expected,
+            "{test} {key}"
+        );
+    }
+}
+
+#[test]
+fn test_the_arguments_of_an_unknown_branch_are_not_checked() {
+    let lib = format!(
+        "{}\n\nclass Child(C): ...\n\n\n@dataclass\nclass Data(C):\n    own: int = 1\n\n\nclass Own(C):\n    def __init__(self, own): ...\n\n\nclass Method:\n    if len(sys.argv) > 1:\n        @classmethod\n        def make(cls, first): ...\n    else:\n        @classmethod\n        def make(cls, second): ...\n\n\ntry:\n    import absent\n\n    def build(first): ...\nexcept ImportError:\n    def build(second): ...\n",
+        branches("if len(sys.argv) > 1")
+    );
+    let check_target = |target: &str| {
+        let config = format!("_target_: lib.{target}\nthird: a\n");
+        check(&[("lib.py", &lib), ("conf/config.yaml", &config)])
+    };
+    for target in ["C", "Child", "Data", "Method.make", "build"] {
+        assert_eq!(check_target(target), NONE, "{target}");
+    }
+    assert_eq!(check_target("Own").len(), 2);
+    // The name itself is still checked.
+    assert_eq!(check_target("D").len(), 1);
+}
+
 #[test]
 fn test_each_launch_has_the_configs_that_its_own_code_imports() {
     let other = APP

@@ -14,6 +14,9 @@ pub struct FunctionSignature {
     pub is_overloaded: bool,
     /// Every `@overload` declaration, in source order; empty if not overloaded.
     pub overloads: Vec<FunctionSignature>,
+    /// Whether another definition can be the one that Python calls, such as in the other branch of
+    /// an `if`.
+    pub is_uncertain: bool,
     pub range: SourceRange,
 }
 
@@ -145,6 +148,9 @@ pub struct ClassInfo {
     /// The class's own `__new__`, when it declares one.
     pub new_signature: Option<FunctionSignature>,
     pub all_bases_resolved: bool,
+    /// Whether another definition of the class, or of a class that gives its constructor, can be
+    /// the one that Python uses.
+    pub is_uncertain: bool,
     pub range: SourceRange,
 }
 
@@ -344,14 +350,25 @@ impl DefinitionInfo {
         }
     }
 
+    /// Whether hydrust cannot tell which signature Hydra calls.
+    pub fn is_uncertain(&self) -> bool {
+        let is_class_uncertain = match self {
+            DefinitionInfo::Class(class_info) => {
+                class_info.is_uncertain || class_info.constructor_is_uncertain()
+            }
+            DefinitionInfo::Function(_) | DefinitionInfo::Method(_) => false,
+        };
+        is_class_uncertain || self.call_signature().is_some_and(|it| it.is_uncertain)
+    }
+
     /// The signature to check a call's arguments against, and the name diagnostics give
     /// it, such as `Model.__init__`. `None` when no signature is ok to check against.
     pub fn checked_call(&self) -> Option<(&FunctionSignature, String)> {
+        if self.is_uncertain() {
+            return None;
+        }
         let signature = self.call_signature()?;
         let name = match self {
-            DefinitionInfo::Class(class_info) if class_info.constructor_is_uncertain() => {
-                return None;
-            }
             DefinitionInfo::Class(class_info) => format!("{}.{}", class_info.name, signature.name),
             DefinitionInfo::Function(_) | DefinitionInfo::Method(_) => signature.name.clone(),
         };
@@ -559,6 +576,7 @@ mod tests {
             return_type: None,
             docstring: None,
             is_overloaded: false,
+            is_uncertain: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
         });
@@ -590,11 +608,13 @@ mod tests {
                 return_type: None,
                 docstring: None,
                 is_overloaded: false,
+                is_uncertain: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
             }),
             new_signature: None,
             all_bases_resolved: true,
+            is_uncertain: false,
             range: SourceRange::default(),
         });
         assert_eq!(def.implicit_param(), Some("self"));
@@ -617,11 +637,13 @@ mod tests {
                 return_type: None,
                 docstring: None,
                 is_overloaded: false,
+                is_uncertain: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
             }),
             new_signature: None,
             all_bases_resolved: true,
+            is_uncertain: false,
             range: SourceRange::default(),
         });
         assert_eq!(def.implicit_param(), Some("this"));
@@ -636,6 +658,7 @@ mod tests {
             init_signature: None,
             new_signature: None,
             all_bases_resolved: true,
+            is_uncertain: false,
             range: SourceRange::default(),
         });
         assert_eq!(def.implicit_param(), None);
@@ -657,6 +680,7 @@ mod tests {
                 return_type: None,
                 docstring: None,
                 is_overloaded: false,
+                is_uncertain: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
             },
@@ -682,6 +706,7 @@ mod tests {
                 return_type: None,
                 docstring: None,
                 is_overloaded: false,
+                is_uncertain: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
             },
@@ -707,6 +732,7 @@ mod tests {
                 return_type: None,
                 docstring: None,
                 is_overloaded: false,
+                is_uncertain: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
             },
@@ -732,6 +758,7 @@ mod tests {
                 return_type: None,
                 docstring: None,
                 is_overloaded: false,
+                is_uncertain: false,
                 overloads: Vec::new(),
                 range: SourceRange::default(),
             },

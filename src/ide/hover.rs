@@ -211,10 +211,15 @@ fn launches_hover(texts: Vec<(String, String)>, range: Range) -> Hover {
 /// The signature of `hydra_object`, with the overloads that its arguments match.
 fn signature_text(mut definition_info: DefinitionInfo, hydra_object: &HydraObject) -> String {
     narrow_overloads(&mut definition_info, hydra_object);
-    match definition_info {
+    let is_uncertain = definition_info.is_uncertain();
+    let text = match definition_info {
         DefinitionInfo::Function(sig) => format_function(&sig),
         DefinitionInfo::Class(class_info) => format_class(&class_info),
         DefinitionInfo::Method(method_info) => format_method(&method_info),
+    };
+    match is_uncertain {
+        true => format!("{text}\n\nPython can also use another definition."),
+        false => text,
     }
 }
 

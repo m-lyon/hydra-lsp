@@ -135,6 +135,7 @@ pub(super) fn generated_init<'db>(
         return_type: None,
         docstring: None,
         is_overloaded: false,
+        is_uncertain: false,
         overloads: Vec::new(),
         range,
     }))
@@ -173,6 +174,10 @@ fn class_fields<'db>(
     let mut orders = Vec::new();
     for base in parent_keys(db, file, &bases, environment) {
         let base = base?;
+        let base_source = ClassSource::new(db, base.file(db), environment);
+        if base_source.definitions.is_class_uncertain(base.class(db)) {
+            return None;
+        }
         let id = (base.file(db), base.class(db).clone());
         let mut order = vec![id.clone()];
         order.extend(

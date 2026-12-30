@@ -14,6 +14,7 @@
 - Completion in a defaults list now suggests `.yml` configs, if the launch can load them.
 - A `ConfigStore` config that is stored or imported in `if not TYPE_CHECKING:` is now found. `TYPE_CHECKING` can also have an import alias.
 - If a file defines a class, a method or a function twice, hydrust now uses the last definition, as Python does.
+- If the branches of an `if` or a `try` define one name differently, and hydrust cannot tell which branch runs, it no longer checks the arguments or the structured config against one of them. The hover says that Python can use another definition.
 
 ## [0.9.0]
 

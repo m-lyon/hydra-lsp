@@ -13,7 +13,6 @@ use ty_python_semantic::types::Type;
 use super::value_type::{ContainerTypes, ValueTypes};
 use crate::python::definition::{TargetString, resolved_definition};
 use crate::python::environment::{PythonConfig, program};
-use crate::python::model::DefinitionInfo;
 use crate::yaml::document::{Document, parsed_yaml};
 use crate::yaml::{ConfigValue, ConvertMode, HydraObject, InstantiateDefaults};
 
@@ -250,9 +249,7 @@ fn target_callable<'db>(
     let resolved = resolved_definition(db, config, target);
     let definition = resolved.get().ok()?;
     let info = &definition.definition_info;
-    if let DefinitionInfo::Class(class) = info
-        && class.constructor_is_uncertain()
-    {
+    if info.is_uncertain() {
         return None;
     }
     let name = info

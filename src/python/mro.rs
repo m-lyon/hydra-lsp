@@ -37,6 +37,7 @@ struct ClassMembers {
     init_signature: Option<FunctionSignature>,
     new_signature: Option<FunctionSignature>,
     all_bases_resolved: bool,
+    is_uncertain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ impl InheritedClassMembers {
         init_signature: Option<FunctionSignature>,
         new_signature: Option<FunctionSignature>,
         all_bases_resolved: bool,
+        is_uncertain: bool,
     ) -> Self {
         Self {
             inner: Arc::new(ClassMembers {
@@ -57,6 +59,7 @@ impl InheritedClassMembers {
                 init_signature,
                 new_signature,
                 all_bases_resolved,
+                is_uncertain,
             }),
         }
     }
@@ -82,6 +85,11 @@ impl InheritedClassMembers {
     /// Whether every base class along the walked MRO was found.
     pub fn all_bases_resolved(&self) -> bool {
         self.inner.all_bases_resolved
+    }
+
+    /// See [`ClassInfo::is_uncertain`](crate::python::model::ClassInfo::is_uncertain).
+    pub fn is_uncertain(&self) -> bool {
+        self.inner.is_uncertain
     }
 
     /// Fill each `None` slot from these docs.
@@ -183,11 +191,11 @@ pub(super) fn inherited_class_members<'db>(
                 Some(resolved) => {
                     let resolved_key = ClassKey::new(db, resolved.file, resolved.name);
                     if resolved_key == class_key {
-                        return InheritedClassMembers::new(None, None, None, false);
+                        return InheritedClassMembers::new(None, None, None, false, false);
                     }
                     inherited_class_members(db, resolved_key, environment)
                 }
-                None => InheritedClassMembers::new(None, None, None, false),
+                None => InheritedClassMembers::new(None, None, None, false, false),
             };
         }
     };
@@ -195,6 +203,7 @@ pub(super) fn inherited_class_members<'db>(
     let mut docstring = class_info.docstring;
     let mut init = class_info.init_signature;
     let mut new_signature = class_info.new_signature;
+    let mut is_uncertain = class_info.is_uncertain;
 
     // `@dataclass` does not replace an `__init__` that the class defines.
     let mut has_unread_init = false;
@@ -206,7 +215,7 @@ pub(super) fn inherited_class_members<'db>(
     }
 
     if docstring.is_some() && init.is_some() {
-        return InheritedClassMembers::new(docstring, init, new_signature, true);
+        return InheritedClassMembers::new(docstring, init, new_signature, true, is_uncertain);
     }
 
     // Tracks whether the walk saw the whole hierarchy. Only meaningful when it
@@ -220,6 +229,7 @@ pub(super) fn inherited_class_members<'db>(
         };
         let parent_docs = inherited_class_members(db, parent_key, environment);
         all_bases_resolved &= parent_docs.all_bases_resolved();
+        is_uncertain |= init.is_none() && parent_docs.is_uncertain();
         parent_docs.fill_missing(&mut docstring, &mut init, &mut new_signature);
         if docstring.is_some() && init.is_some() {
             break;
@@ -229,7 +239,13 @@ pub(super) fn inherited_class_members<'db>(
         (init, new_signature, all_bases_resolved) = (None, None, false);
     }
 
-    InheritedClassMembers::new(docstring, init, new_signature, all_bases_resolved)
+    InheritedClassMembers::new(
+        docstring,
+        init,
+        new_signature,
+        all_bases_resolved,
+        is_uncertain,
+    )
 }
 
 fn inherited_class_members_cycle(
@@ -238,7 +254,7 @@ fn inherited_class_members_cycle(
     _class_key: ClassKey,
     _environment: ResolverEnvironment,
 ) -> InheritedClassMembers {
-    InheritedClassMembers::new(None, None, None, true)
+    InheritedClassMembers::new(None, None, None, true, false)
 }
 
 /// Cached class-attribute lookup, walking the MRO when not found directly.
@@ -453,12 +469,14 @@ mod tests {
             Some(test_sig("__init__", 1)),
             None,
             true,
+            false,
         );
         let b = InheritedClassMembers::new(
             Some("doc".to_string()),
             Some(test_sig("__init__", 1)),
             None,
             true,
+            false,
         );
         assert_eq!(a, b, "equal contents must compare equal (value equality)");
 
@@ -469,6 +487,7 @@ mod tests {
             Some(test_sig("__init__", 1)),
             None,
             true,
+            false,
         );
         assert_ne!(a, diff_doc, "different docstring must compare unequal");
         let diff_init = InheritedClassMembers::new(
@@ -476,6 +495,7 @@ mod tests {
             Some(test_sig("__init__", 2)),
             None,
             true,
+            false,
         );
         assert_ne!(
             a, diff_init,

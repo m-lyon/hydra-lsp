@@ -91,9 +91,14 @@ impl<'db> PythonModule<'db> {
         }
     }
 
+    /// `None` if Python can use another definition of `name`.
     fn class_definition(&self, name: &str) -> Option<&ast::StmtClassDef> {
-        self.definitions
-            .find_for_name(name, |scope| self.definitions.classes(scope, name).pop())
+        self.definitions.find_for_name(name, |scope| {
+            let mut classes = self.definitions.classes(scope, name);
+            classes
+                .pop()
+                .filter(|_| !self.definitions.is_uncertain(scope, name))
+        })
     }
 
     /// The class that `expr` names.

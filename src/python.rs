@@ -190,6 +190,7 @@ pub(crate) mod test_support {
             return_type: None,
             docstring: None,
             is_overloaded: false,
+            is_uncertain: false,
             overloads: Vec::new(),
             range: SourceRange::default(),
         }

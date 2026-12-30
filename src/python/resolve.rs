@@ -136,6 +136,7 @@ fn extract_class_info_with_imports<'db>(
             &mut class_info.new_signature,
         );
         class_info.all_bases_resolved = parent_docs.all_bases_resolved();
+        class_info.is_uncertain = parent_docs.is_uncertain();
     }
 
     if class_info.init_signature.is_none() {
