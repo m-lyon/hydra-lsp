@@ -244,6 +244,17 @@ impl<'db> FileDefinitions<'db> {
             .collect()
     }
 
+    /// The ranges of the imports at module level that can give `name` its value at the end of the
+    /// module: of an alias, or of a whole star import.
+    pub(super) fn last_imports(&self, name: &str) -> Vec<TextRange> {
+        let last = self.last_definitions(self.module_scope(), name).into_iter();
+        last.filter_map(|definition| match definition.kind(self.db) {
+            DefinitionKind::StarImport(star) => Some(star.import(&self.parsed).range()),
+            _ => Some(self.import(definition)?.alias().range()),
+        })
+        .collect()
+    }
+
     fn import(&self, definition: Definition<'db>) -> Option<Import<'_>> {
         match definition.kind(self.db) {
             DefinitionKind::Import(import) => Some(Import::Module(import.alias(&self.parsed))),

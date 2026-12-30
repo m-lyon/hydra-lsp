@@ -104,6 +104,9 @@ impl<'db> PythonModule<'db> {
     /// The class that `expr` names.
     pub(crate) fn class(&self, expr: &Expr) -> Option<ClassRef> {
         let found = resolve_base_class(self.db, self.file, &dotted_name(expr)?, self.environment)?;
+        if found.is_uncertain {
+            return None;
+        }
         let class = ClassRef {
             file: found.file,
             name: found.name,

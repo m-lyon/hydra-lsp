@@ -630,7 +630,7 @@ fn test_the_last_call_that_the_launch_imports_wins() {
     assert_eq!(
         check_with("", "\nif FAST:\n    import other\n"),
         [
-            "conf/config.yaml:2:5: info: [unclear-import] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
+            "conf/config.yaml:2:5: info: [unclear-python] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
         ]
     );
 }
@@ -693,7 +693,7 @@ fn test_the_arguments_of_an_unknown_branch_are_not_checked() {
         ("build", "definition of 'lib.build' Python uses"),
     ] {
         let expected = format!(
-            "conf/config.yaml:1:11: info: [unclear-definition] The arguments are not checked: hydrust does not know which {unclear}"
+            "conf/config.yaml:1:11: info: [unclear-python] The arguments are not checked: hydrust does not know which {unclear}"
         );
         assert_eq!(check_target(target), [expected], "{target}");
     }
@@ -732,7 +732,7 @@ fn test_a_store_call_that_no_import_reaches_gives_a_hint() {
     assert_eq!(
         check(&files),
         [
-            "conf/config.yaml:2:5: info: [unclear-import] The composed config is not fully checked: hydrust does not know if test_train.py imports the code that stores the config 'base_schema' (conftest.py:14)"
+            "conf/config.yaml:2:5: info: [unclear-python] The composed config is not fully checked: hydrust does not know if test_train.py imports the code that stores the config 'base_schema' (conftest.py:14)"
         ]
     );
 }

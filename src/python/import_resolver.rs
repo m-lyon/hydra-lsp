@@ -79,10 +79,31 @@ pub(super) struct ImportResolver<'db> {
 pub(crate) struct ResolvedSymbol {
     pub(crate) file: File,
     pub(crate) name: String,
+    /// Whether another import can give the symbol another definition, such as in the other branch
+    /// of an `if`.
+    pub(crate) is_uncertain: bool,
+}
+
+/// Where an import leads. The name is `None` when it leads to a module.
+#[derive(Clone)]
+struct Found {
+    file: File,
+    name: Option<String>,
+    is_uncertain: bool,
+}
+
+impl Found {
+    fn new(file: File, name: Option<String>) -> Self {
+        Self {
+            file,
+            name,
+            is_uncertain: false,
+        }
+    }
 }
 
 /// The cycle and depth state of one [`ImportResolver::resolve_symbol`] call.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ImportWalk {
     visited_files: FxHashSet<File>,
     depth: usize,
@@ -173,7 +194,7 @@ impl<'db> ImportResolver<'db> {
     fn find_imports_for_symbol(
         definitions: &FileDefinitions<'_>,
         symbol_name: &str,
-    ) -> Vec<ImportInfo> {
+    ) -> Vec<(TextRange, ImportInfo)> {
         let imports = definitions.runtime_imports(symbol_name);
         if imports.is_empty() {
             return Vec::new();
@@ -185,8 +206,8 @@ impl<'db> ImportResolver<'db> {
         let type_only = type_checking_bodies(definitions.parsed().suite());
         imports
             .into_iter()
-            .filter(|import| !is_within(&type_only, import.alias().range()))
-            .map(|import| ImportInfo::new(import, symbol_name))
+            .map(|import| (import.alias().range(), ImportInfo::new(import, symbol_name)))
+            .filter(|(range, _)| !is_within(&type_only, *range))
             .collect()
     }
 
@@ -236,28 +257,31 @@ impl<'db> ImportResolver<'db> {
     }
 
     /// The star imports through which the file of `definitions` may bind
-    /// `symbol_name`, as `(module, level)` pairs.
+    /// `symbol_name`, as `(module, level)` pairs with their ranges.
     fn find_star_imports(
         definitions: &FileDefinitions<'_>,
         symbol_name: &str,
-    ) -> Vec<(String, u32)> {
+    ) -> Vec<(TextRange, (String, u32))> {
         let unconditional = definitions
             .parsed()
             .suite()
             .iter()
             .filter_map(Stmt::as_import_from_stmt)
             .filter(|import| import.names.iter().any(|alias| alias.name.as_str() == "*"));
-        let mut star_imports: Vec<(String, u32)> = Vec::new();
+        let mut star_imports: Vec<(TextRange, (String, u32))> = Vec::new();
         for import in definitions
             .star_imports(symbol_name)
             .into_iter()
             .chain(unconditional)
         {
-            let star_import = (from_module(import), import.level);
-            if !star_imports.contains(&star_import) {
-                star_imports.push(star_import);
+            if !star_imports
+                .iter()
+                .any(|(range, _)| *range == import.range())
+            {
+                star_imports.push((import.range(), (from_module(import), import.level)));
             }
         }
+        star_imports.sort_by_key(|(range, _)| range.start());
         star_imports
     }
 
@@ -272,10 +296,66 @@ impl<'db> ImportResolver<'db> {
         starting_file: File,
         symbol_name: &str,
     ) -> Option<ResolvedSymbol> {
-        let (file, name) = self.resolve(&mut ImportWalk::default(), starting_file, symbol_name)?;
+        let found = self.resolve(&mut ImportWalk::default(), starting_file, symbol_name)?;
         Some(ResolvedSymbol {
-            file,
-            name: name.unwrap_or_else(|| symbol_name.to_string()),
+            file: found.file,
+            name: found.name.unwrap_or_else(|| symbol_name.to_string()),
+            is_uncertain: found.is_uncertain,
+        })
+    }
+
+    /// Where the first of `imports` that `follow` resolves leads. `imports` are those of
+    /// `symbol_name` in `file`. One that a later import replaces is used only if no other resolves.
+    fn choose<T>(
+        &self,
+        file: File,
+        definitions: &FileDefinitions<'_>,
+        symbol_name: &str,
+        imports: Vec<(TextRange, T)>,
+        mut follow: impl FnMut(&T) -> Option<Found>,
+    ) -> Option<Found> {
+        let last = definitions.last_imports(symbol_name);
+        let (last, replaced): (Vec<_>, Vec<_>) = imports
+            .into_iter()
+            .partition(|(range, _)| last.contains(range));
+        let mut found = last
+            .iter()
+            .filter_map(|(range, import)| Some((*range, follow(import)?)));
+        let Some((used, mut first)) = found.next() else {
+            return replaced.iter().find_map(|(_, import)| follow(import));
+        };
+        let suite = definitions.parsed().suite();
+        first.is_uncertain |= found.any(|(range, other)| {
+            (other.file, &other.name) != (first.file, &first.name)
+                && !self.is_unused_fallback(file, suite, used, range)
+        });
+        Some(first)
+    }
+
+    /// Whether `fallback` is in an `except` clause that does not run, because each import in the
+    /// body of its `try`, with `used`, resolves.
+    fn is_unused_fallback(
+        &self,
+        file: File,
+        suite: &[Stmt],
+        used: TextRange,
+        fallback: TextRange,
+    ) -> bool {
+        let mut finder = TryFinder {
+            used,
+            fallback,
+            body: None,
+        };
+        finder.visit_body(suite);
+        let resolves = |module: &str, level| self.module_file(file, module, level).is_some();
+        finder.body.is_some_and(|body| {
+            body.iter().all(|statement| match statement {
+                Stmt::Import(import) => import.names.iter().all(|it| resolves(&it.name, 0)),
+                Stmt::ImportFrom(import) => resolves(&from_module(import), import.level),
+                Stmt::Assign(assign) => assign.value.is_literal_expr(),
+                Stmt::Pass(_) => true,
+                _ => false,
+            })
         })
     }
 
@@ -283,38 +363,40 @@ impl<'db> ImportResolver<'db> {
     pub(super) fn resolve_attribute(&self, file: File, path: &str) -> Option<ResolvedSymbol> {
         let (owner, symbol) = path.rsplit_once('.')?;
         let (name, rest) = owner.split_once('.').unwrap_or((owner, ""));
-        let imports = Self::find_imports_for_symbol(&self.definitions(file), name);
-        let module = imports.into_iter().find_map(|import| {
+        let definitions = self.definitions(file);
+        let imports = Self::find_imports_for_symbol(&definitions, name);
+        let module = self.choose(file, &definitions, name, imports, |import| {
             let (mut module, level) = match import {
                 ImportInfo::FromImport {
                     module,
                     name,
                     level,
                 } => match module.is_empty() {
-                    true => (name, level),
-                    false => (format!("{module}.{name}"), level),
+                    true => (name.clone(), *level),
+                    false => (format!("{module}.{name}"), *level),
                 },
-                ImportInfo::Import { module } => (module, 0),
+                ImportInfo::Import { module } => (module.clone(), 0),
             };
             if !rest.is_empty() {
                 module = format!("{module}.{rest}");
             }
-            self.module_file(file, &module, level)
+            Some(Found::new(self.module_file(file, &module, level)?, None))
         })?;
-        self.resolve_symbol(module, symbol)
+        let mut found = self.resolve_symbol(module.file, symbol)?;
+        found.is_uncertain |= module.is_uncertain;
+        Some(found)
     }
 
     /// One hop of [`Self::resolve_symbol`], with the depth limit and cycle
-    /// check around it. The name is `None` when the chain ends on a module.
+    /// check around it.
     ///
-    /// A file is entered at most once per walk, even on a different branch
-    /// of the search.
+    /// A file is entered at most once per walk. See also [`Self::resolve_branch`].
     fn resolve(
         &self,
         walk: &mut ImportWalk,
         starting_file: File,
         symbol_name: &str,
-    ) -> Option<(File, Option<String>)> {
+    ) -> Option<Found> {
         // Check for cycles and depth limit
         if walk.depth >= MAX_IMPORT_DEPTH || !walk.visited_files.insert(starting_file) {
             return None;
@@ -326,6 +408,17 @@ impl<'db> ImportResolver<'db> {
         result
     }
 
+    /// [`Self::resolve`] for one of several imports. An import that resolves does not stop another
+    /// one from entering the same files, because both can lead to the same definition.
+    fn resolve_branch(&self, walk: &mut ImportWalk, file: File, name: &str) -> Option<Found> {
+        let mut own = walk.clone();
+        let found = self.resolve(&mut own, file, name);
+        if found.is_none() {
+            *walk = own;
+        }
+        found
+    }
+
     /// Look for `symbol_name` in `starting_file`: defined there at module
     /// level, imported explicitly, exported lazily, or re-exported through a
     /// star import. A method or nested class of the same name does not count,
@@ -335,16 +428,22 @@ impl<'db> ImportResolver<'db> {
         walk: &mut ImportWalk,
         starting_file: File,
         symbol_name: &str,
-    ) -> Option<(File, Option<String>)> {
+    ) -> Option<Found> {
         let definitions = self.definitions(starting_file);
         if definitions.defines_class_or_function(symbol_name) {
-            return Some((starting_file, Some(symbol_name.to_string())));
+            return Some(Found::new(starting_file, Some(symbol_name.to_string())));
         }
 
-        for import_info in Self::find_imports_for_symbol(&definitions, symbol_name) {
-            if let Some(result) = self.follow_import(walk, starting_file, &import_info) {
-                return Some(result);
-            }
+        let imports = Self::find_imports_for_symbol(&definitions, symbol_name);
+        let found = self.choose(
+            starting_file,
+            &definitions,
+            symbol_name,
+            imports,
+            |import| self.follow_import(walk, starting_file, import),
+        );
+        if found.is_some() {
+            return found;
         }
 
         // A type-only import that the module does not have at runtime stays unresolved.
@@ -361,10 +460,9 @@ impl<'db> ImportResolver<'db> {
         }
 
         // Check star imports to see if the symbol is re-exported from another module
-        for (module, level) in Self::find_star_imports(&definitions, symbol_name) {
-            let Some(module_file) = self.module_file(starting_file, &module, level) else {
-                continue;
-            };
+        let imports = Self::find_star_imports(&definitions, symbol_name);
+        let mut follow = |(module, level): &(String, u32)| {
+            let module_file = self.module_file(starting_file, module, *level)?;
 
             // Check if this symbol is exported from the star-imported module.
             // If __all__ is defined, check if symbol is in it;
@@ -374,12 +472,25 @@ impl<'db> ImportResolver<'db> {
                 None => !symbol_name.starts_with('_'),
             };
 
-            if is_exported && let Some(result) = self.resolve(walk, module_file, symbol_name) {
-                return Some(result);
+            is_exported
+                .then(|| self.resolve_branch(walk, module_file, symbol_name))
+                .flatten()
+        };
+        let suite = definitions.parsed().suite();
+        let mut found = Vec::new();
+        for (range, import) in imports.into_iter().rev() {
+            let Some(result) = follow(&import) else {
+                continue;
+            };
+            found.push((range, result));
+            // ty does not know that a star import outside a branch replaces the earlier ones.
+            if suite.iter().any(|statement| statement.range() == range) {
+                break;
             }
         }
-
-        None
+        found.reverse();
+        let follow = |found: &Found| Some(found.clone());
+        self.choose(starting_file, &definitions, symbol_name, found, follow)
     }
 
     /// Follow an import to find where a symbol is defined
@@ -388,7 +499,7 @@ impl<'db> ImportResolver<'db> {
         walk: &mut ImportWalk,
         current_file: File,
         import: &ImportInfo,
-    ) -> Option<(File, Option<String>)> {
+    ) -> Option<Found> {
         match import {
             ImportInfo::FromImport {
                 module,
@@ -398,11 +509,11 @@ impl<'db> ImportResolver<'db> {
                 let module_file = self.module_file(current_file, module, *level)?;
 
                 // Recursively resolve the symbol in the imported module
-                self.resolve(walk, module_file, name)
+                self.resolve_branch(walk, module_file, name)
             }
             ImportInfo::Import { module } => {
                 let module_file = self.resolve_module_file(module)?;
-                Some((module_file, None))
+                Some(Found::new(module_file, None))
             }
         }
     }
@@ -480,6 +591,27 @@ fn is_within(bodies: &[&[Stmt]], range: TextRange) -> bool {
         body.iter()
             .any(|statement| statement.range().contains_range(range))
     })
+}
+
+/// Finds the body of the `try` that has `used` in its body and `fallback` in an `except` clause.
+struct TryFinder<'a> {
+    used: TextRange,
+    fallback: TextRange,
+    body: Option<&'a [Stmt]>,
+}
+
+impl<'a> Visitor<'a> for TryFinder<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::Try(statement) = stmt {
+            let mut handlers = statement.handlers.iter();
+            if is_within(&[&statement.body], self.used)
+                && handlers.any(|handler| handler.range().contains_range(self.fallback))
+            {
+                self.body = Some(&statement.body);
+            }
+        }
+        ast::visitor::walk_stmt(self, stmt);
+    }
 }
 
 /// Finds a statement that gives a module `symbol_name` at runtime, outside the statement lists

@@ -215,8 +215,8 @@ impl<'db> NameFinder<'db> {
             );
             match own.next()? {
                 Some(base) => Some(ClassRef {
-                    file: base.file(self.db),
-                    name: base.class(self.db).clone(),
+                    file: base.key.file(self.db),
+                    name: base.key.class(self.db).clone(),
                 }),
                 None => self.class_of(class.file, base),
             }

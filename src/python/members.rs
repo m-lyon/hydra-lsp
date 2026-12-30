@@ -145,6 +145,7 @@ fn class_members(
         let definitions = FileDefinitions::new(db, file, environment);
         let Some(info) = extract_class_info(db, file, class_name, environment) else {
             let found = ImportResolver::new(db, environment).resolve_symbol(file, class_name);
+            let found = found.filter(|found| !found.is_uncertain);
             classes.extend(found.map(|found| ClassKey::new(db, found.file, found.name)));
             continue;
         };
@@ -178,8 +179,12 @@ fn class_members(
                 members.insert(name, MemberKind::Method);
             }
         }
-        let parents: Vec<_> = parent_keys(db, file, &info.base_classes, environment).collect();
-        classes.extend(parents.into_iter().rev().flatten());
+        let parents: Vec<_> = parent_keys(db, file, &info.base_classes, environment)
+            .flatten()
+            .filter(|parent| !parent.is_uncertain)
+            .map(|parent| parent.key)
+            .collect();
+        classes.extend(parents.into_iter().rev());
     }
     members
 }

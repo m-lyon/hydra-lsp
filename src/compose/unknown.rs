@@ -114,7 +114,7 @@ impl Unknown {
     pub fn rule(&self) -> DiagnosticRule {
         match self.kind {
             UnknownKind::StoredTwice { .. } | UnknownKind::StoredNotImported { .. } => {
-                DiagnosticRule::UnclearImport
+                DiagnosticRule::UnclearPython
             }
             _ => DiagnosticRule::IncompleteRuntimeContext,
         }

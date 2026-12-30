@@ -29,7 +29,7 @@ pub(super) fn validate_target(
     match cached.get() {
         Ok(def) => {
             let info = &def.definition_info;
-            let rule = DiagnosticRule::UnclearDefinition;
+            let rule = DiagnosticRule::UnclearPython;
             if let Some(unclear) = unclear_definition(info, &hydra_obj.target.value)
                 && !hydra_obj.rule_suppressed(rule, suppressions)
             {

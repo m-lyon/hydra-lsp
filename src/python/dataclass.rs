@@ -163,6 +163,9 @@ fn class_fields<'db>(
     let source = ClassSource::new(db, file, environment);
     let Some(class) = source.class(name) else {
         let found = ImportResolver::new(db, environment).resolve_symbol(file, name)?;
+        if found.is_uncertain {
+            return None;
+        }
         let found = ClassKey::new(db, found.file, found.name);
         return (found != key)
             .then(|| class_fields(db, found, environment))
@@ -174,8 +177,9 @@ fn class_fields<'db>(
     let mut orders = Vec::new();
     for base in parent_keys(db, file, &bases, environment) {
         let base = base?;
+        let (base, is_uncertain) = (base.key, base.is_uncertain);
         let base_source = ClassSource::new(db, base.file(db), environment);
-        if base_source.definitions.is_class_uncertain(base.class(db)) {
+        if is_uncertain || base_source.definitions.is_class_uncertain(base.class(db)) {
             return None;
         }
         let id = (base.file(db), base.class(db).clone());

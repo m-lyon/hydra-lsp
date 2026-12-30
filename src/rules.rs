@@ -82,8 +82,7 @@ diagnostic_rules! {
     ConflictingFragment => "conflicting-fragment", WARNING,
     MissingDefault => "missing-default", WARNING,
     IncompleteRuntimeContext => "incomplete-runtime-context", HINT,
-    UnclearImport => "unclear-import", INFORMATION,
-    UnclearDefinition => "unclear-definition", INFORMATION,
+    UnclearPython => "unclear-python", INFORMATION,
     UnresolvedInterpolation => "unresolved-interpolation", ERROR,
     UnsupportedResolver => "unsupported-resolver", HINT,
 }
