@@ -38,7 +38,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - The keys of an interpolation
 - ✅ **Rename**: Group renaming of variables that reference the same object:
   - Hydra `yaml` keys, including interpolations and the overrides that refer to them.
-    - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, does not change
+    - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, is not included in the rename.
   - Defaults-list entries, including the directory and filenames that they refer to.
   - The classes, functions and arguments of a `_target_`, and the names of a `ConfigStore` config, including the Python code where they are defined.
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
@@ -203,7 +203,7 @@ with initialize(config_path="conf", version_base=None):
 
 `hydrust` only reads arguments that are string literals, or module-level constants that hold string literals. `overrides` can also be a module-level list of strings. To silence a call that fails on purpose, put `# hydrust: ignore[invalid-runtime-context]` on the call.
 
-In a runtime context, the `_target_`, argument and interpolation rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. An `unclear-python` information says what `hydrust` cannot tell from your Python code, because it does not run it: which of several definitions a `_target_` or a `ConfigStore` schema uses, or whether the launching code imports a `store` call. Imports are followed through your own code and into the installed packages it imports, **but not from one installed package into another**. It does not read `hydra-zen` stores, or `store` calls on an object that a function returns (`get_store().store(...)`).
+In a runtime context, the `_target_`, argument and interpolation rules check the composed config. An `incomplete-runtime-context` hint names what `hydrust` could not check. Imports are followed through your own code and into the installed packages it imports, **but not from one installed package into another**. It does not read `hydra-zen` stores, or `store` calls on an object that a function returns (`get_store().store(...)`).
 
 #### Fragments
 
