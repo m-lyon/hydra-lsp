@@ -8,8 +8,8 @@ use ruff_db::files::directory_listing;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 
 use crate::config::{
-    CONFIG_EXTENSION, Context, OpenDocuments, Override, OverrideKind, YML_EXTENSION, has_wildcard,
-    is_group_key, matches_component,
+    Context, OpenDocuments, Override, OverrideKind, config_name, has_wildcard, is_group_key,
+    matches_component,
 };
 use crate::python::environment::PythonConfig;
 
@@ -91,10 +91,8 @@ fn options_of(
             continue;
         };
         for (file_name, _) in listing.iter() {
-            let name = match file_name.strip_suffix(CONFIG_EXTENSION) {
-                Some(stem) => stem,
-                None if loads_yml && file_name.ends_with(YML_EXTENSION) => file_name,
-                None => continue,
+            let Some(name) = config_name(file_name, loads_yml) else {
+                continue;
             };
             if matches_component(&pattern.name, name)
                 && listing.entry_is_file(db, &directory, file_name)

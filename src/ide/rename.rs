@@ -16,13 +16,13 @@ use tower_lsp::lsp_types::{
 
 use self::mentions::{Mentions, Name};
 use self::scopes::{document_scope, loads, visit_scopes};
-use self::written::Site;
+use self::written::{Site, text_in};
 use crate::config::{ConfigDocument, OpenDocuments, OpenSet, YML_EXTENSION};
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
 use crate::python::environment::{PythonConfig, site_packages};
 use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
-use crate::yaml::{ConfigScalar, Scalar, contains, is_hydra_name, utf16_col_to_byte_offset};
+use crate::yaml::{ConfigScalar, Scalar, contains, is_hydra_name};
 
 /// Why hydrust does not rename a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,12 +311,6 @@ fn text_range(site: &Site) -> Option<Range> {
         )),
         _ => None,
     }
-}
-
-fn text_in(text: &str, range: Range) -> Option<&str> {
-    let line = text.lines().nth(range.start.line as usize)?;
-    let byte = |column: u32| utf16_col_to_byte_offset(line, column as usize);
-    line.get(byte(range.start.character)..byte(range.end.character))
 }
 
 /// Check that hydrust can change every place of `found`.

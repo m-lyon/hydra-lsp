@@ -10,11 +10,11 @@ use tower_lsp::lsp_types::Position;
 
 use super::written::Written;
 use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, compose};
-use crate::compose::{override_key, resolve_default};
+use crate::compose::{in_hydra_group, override_key, resolve_default};
 use crate::config::{
-    CONFIG_EXTENSION, ConfigDocument, ConfigId, ConfigSearchPath, Context, EditorOpen, EntryCode,
-    EntryPoint, OpenDocuments, OpenSet, Override, OverrideKind, SearchPathRoot, VersionBase,
-    YML_EXTENSION, parent_group, path_key, slashed, sweep_function,
+    ConfigDocument, ConfigId, ConfigSearchPath, Context, EditorOpen, EntryCode, EntryPoint,
+    OpenDocuments, OpenSet, Override, OverrideKind, SearchPathRoot, VersionBase, config_name,
+    parent_group, path_key, slashed, strip_extension, sweep_function,
 };
 use crate::context::{
     ProjectFile, TomlText, WildcardOptions, block_texts, file_contexts, is_launch_flag,
@@ -25,7 +25,7 @@ use crate::ide::launches::shown_path;
 use crate::launch::{workspace_launches, yaml_files};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
-use crate::yaml::{ContextDirectives, DefaultKind, HYDRA_KEY, RunDirective, utf16_len};
+use crate::yaml::{ContextDirectives, DefaultKind, RunDirective, utf16_len};
 
 /// The search stops here.
 const MAX_SCOPES: usize = 5_000;
@@ -403,7 +403,7 @@ impl Explorer<'_> {
                 };
                 let path = group.group_path(holder);
                 let is_dynamic = group.group.text.contains("${");
-                if group.override_keyword.is_some() || is_dynamic || is_in_hydra(&path) {
+                if group.override_keyword.is_some() || is_dynamic || in_hydra_group(&path) {
                     continue;
                 }
                 let key = override_key(group, holder, &config.package, legacy);
@@ -512,10 +512,8 @@ impl Explorer<'_> {
                     continue;
                 }
                 let relative = slashed(relative);
-                let config_path = match relative.strip_suffix(CONFIG_EXTENSION) {
-                    Some(stem) => stem,
-                    None if loads_yml => relative.as_str(),
-                    None => continue,
+                let Some(config_path) = config_name(&relative, loads_yml) else {
+                    continue;
                 };
                 if !self.is_launched(&context, config_path, path)? {
                     fragments.push((path.clone(), *document));
@@ -536,7 +534,7 @@ impl Explorer<'_> {
         config_path: &str,
         path: &SystemPath,
     ) -> ControlFlow<(), bool> {
-        if is_in_hydra(config_path) {
+        if in_hydra_group(config_path) {
             return ControlFlow::Continue(false);
         }
         let mut launches = Vec::new();
@@ -622,7 +620,7 @@ impl Explorer<'_> {
                 continue;
             }
             let relative = slashed(path.strip_prefix(root).unwrap_or(path));
-            let name = relative.strip_suffix(CONFIG_EXTENSION).unwrap_or(&relative);
+            let name = strip_extension(&relative);
             let context = Context {
                 primary_config: Some(name.to_string()),
                 search_path: ConfigSearchPath::new(vec![SearchPathRoot::Directory(
@@ -644,10 +642,6 @@ impl Explorer<'_> {
     }
 }
 
-fn is_in_hydra(path: &str) -> bool {
-    path.split('/').next() == Some(HYDRA_KEY)
-}
-
 /// The names of the config files of `group`.
 fn options_of(db: &HydraDatabase, search_path: &ResolvedSearchPath, group: &str) -> Vec<String> {
     let loads_yml = search_path.version_base().loads_yml();
@@ -658,10 +652,8 @@ fn options_of(db: &HydraDatabase, search_path: &ResolvedSearchPath, group: &str)
             continue;
         };
         for (name, _) in listing.iter() {
-            let option = match name.strip_suffix(CONFIG_EXTENSION) {
-                Some(stem) => stem,
-                None if loads_yml && name.ends_with(YML_EXTENSION) => name,
-                None => continue,
+            let Some(option) = config_name(name, loads_yml) else {
+                continue;
             };
             if listing.entry_is_file(db, &directory, name) {
                 options.push(option.to_string());

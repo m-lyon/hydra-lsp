@@ -5,7 +5,7 @@ use std::ops::Range as Span;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Position, Range};
 
-use crate::yaml::{RangedText, utf16_len};
+use crate::yaml::{RangedText, utf16_col_to_byte_offset, utf16_len};
 
 /// A place that has or gives a name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -130,4 +130,14 @@ impl Written {
 pub(super) fn span_in(text: &str, part: &str) -> Span<usize> {
     let start = part.as_ptr() as usize - text.as_ptr() as usize;
     start..start + part.len()
+}
+
+/// The text at `range`, a part of one line of `text`.
+pub(super) fn text_in(text: &str, range: Range) -> Option<&str> {
+    let line = text.lines().nth(range.start.line as usize)?;
+    let byte = |column: u32| utf16_col_to_byte_offset(line, column as usize);
+    let span = byte(range.start.character)..byte(range.end.character);
+    (range.start.line == range.end.line)
+        .then(|| line.get(span))
+        .flatten()
 }
