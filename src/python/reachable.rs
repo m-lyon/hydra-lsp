@@ -311,7 +311,7 @@ impl<'db> FileDefinitions<'db> {
     }
 
     /// See [`Self::is_uncertain`].
-    pub(super) fn is_class_uncertain(&self, name: &str) -> bool {
+    pub(crate) fn is_class_uncertain(&self, name: &str) -> bool {
         let find = |scope| (!self.classes(scope, name).is_empty()).then_some(scope);
         let scope = self.find_for_name(name, find);
         scope.is_some_and(|scope| self.is_uncertain(scope, name))

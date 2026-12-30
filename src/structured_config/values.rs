@@ -8,25 +8,56 @@ use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 
 use super::fields::structured_class;
-use super::{MAX_DEPTH, PythonModule, last_name};
+use super::{MAX_DEPTH, PythonModule, dotted_name, last_name};
 use crate::config::{
     ComposedEntry, ComposedKind, ComposedMapping, ComposedNode, Source, StructuredClass, schema,
 };
 use crate::python::extract::has_unpacking;
 use crate::python::location::ClassRef;
+use crate::python::mro::resolve_base_class;
 use crate::yaml::MISSING;
+
+/// The expression that names the class in `C`, `C()` or `OmegaConf.structured(C)`.
+fn class_of_node(node: &Expr) -> Option<&Expr> {
+    match node {
+        Expr::Call(call) if last_name(&call.func) == Some("structured") => {
+            class_of_node(call.arguments.args.first()?)
+        }
+        Expr::Call(call) => Some(&call.func),
+        _ => Some(node),
+    }
+}
 
 impl PythonModule<'_> {
     /// The dataclass that `node`, the argument of `ConfigStore.store`, is or is made of.
     pub(crate) fn node_class(&self, node: &Expr) -> Option<Arc<StructuredClass>> {
-        let class = match node {
-            Expr::Call(call) if last_name(&call.func) == Some("structured") => {
-                return self.node_class(call.arguments.args.first()?);
-            }
-            Expr::Call(call) => self.class(&call.func)?,
-            _ => self.class(node)?,
-        };
+        let class = self.class(class_of_node(node)?)?;
         structured_class(self.db, self.python, &class)
+    }
+
+    /// The class that `node`, as in [`Self::node_class`], is made of, or a base class of it, if
+    /// Python can use another definition of that class.
+    pub(crate) fn unclear_node_class(&self, node: &Expr) -> Option<String> {
+        self.unclear_class(class_of_node(node)?, 0)
+    }
+
+    fn unclear_class(&self, expr: &Expr, depth: usize) -> Option<String> {
+        let name = dotted_name(expr)?;
+        let found = resolve_base_class(self.db, self.file, &name, self.environment)?;
+        if found.is_uncertain {
+            return Some(name);
+        }
+        let module = PythonModule::new(self.db, self.python, found.file)?;
+        if module.definitions.is_class_uncertain(&found.name) {
+            return Some(name);
+        }
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let bases = module.class_definition(&found.name)?.bases();
+        bases
+            .iter()
+            .find_map(|base| module.unclear_class(base, depth + 1))
     }
 
     /// The config that OmegaConf makes of the value of `expr`, with [`ComposedKind::Other`] for

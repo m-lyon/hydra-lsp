@@ -313,6 +313,9 @@ impl<'a, C: Fn(Range) -> StoreCall> StepFinder<'a, '_, C> {
                 .map(|class| class.location.clone()),
             defaults: tree.as_ref().and_then(defaults_list),
             tree,
+            unclear_class: node
+                .filter(|_| is_package_known && content.is_none())
+                .and_then(|node| module.unclear_node_class(node)),
             node: content,
         });
         let block = self.block;

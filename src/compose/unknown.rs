@@ -54,6 +54,12 @@ pub enum UnknownKind {
         config_path: String,
         call: String,
     },
+    /// Python can use another definition of the class that gives the content of a stored config.
+    StoredClassUnclear {
+        config_path: String,
+        call: String,
+        class: String,
+    },
     /// Several calls store the config.
     StoredTwice {
         config_path: String,
@@ -113,9 +119,9 @@ impl Unknown {
 
     pub fn rule(&self) -> DiagnosticRule {
         match self.kind {
-            UnknownKind::StoredTwice { .. } | UnknownKind::StoredNotImported { .. } => {
-                DiagnosticRule::UnclearPython
-            }
+            UnknownKind::StoredClassUnclear { .. }
+            | UnknownKind::StoredTwice { .. }
+            | UnknownKind::StoredNotImported { .. } => DiagnosticRule::UnclearPython,
             _ => DiagnosticRule::IncompleteRuntimeContext,
         }
     }
@@ -159,6 +165,13 @@ impl Unknown {
                     "hydrust cannot read the content of the stored config '{config_path}' ({call})"
                 )
             }
+            StoredClassUnclear {
+                config_path,
+                call,
+                class,
+            } => format!(
+                "hydrust does not know which definition of '{class}' the stored config '{config_path}' uses ({call})"
+            ),
             StoredTwice { config_path, calls } => format!(
                 "hydrust does not know which call stores the config '{config_path}' last ({})",
                 calls.join(", ")

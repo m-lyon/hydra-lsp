@@ -652,7 +652,7 @@ fn test_a_class_of_an_unknown_branch_is_not_checked() {
         APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", store)
             .replace("cs =", &format!("{}\n\ncs =", branches(test)))
     };
-    let unread = "conf/config.yaml:2:5: hint: [incomplete-runtime-context] The composed config is not fully checked: hydrust cannot read the content of the stored config 'base_schema' (app.py:27)";
+    let unread = "conf/config.yaml:2:5: info: [unclear-python] The composed config is not fully checked: hydrust does not know which definition of 'C' the stored config 'base_schema' uses (app.py:27)";
     for (test, key, expected) in [
         ("if len(sys.argv) > 1", "first", &[unread][..]),
         ("if len(sys.argv) > 1", "second", &[unread]),
@@ -672,6 +672,38 @@ fn test_a_class_of_an_unknown_branch_is_not_checked() {
             expected,
             "{test} {key}"
         );
+    }
+}
+
+#[test]
+fn test_a_stored_class_that_python_can_define_in_two_ways_is_unclear() {
+    let branches = branches("if len(sys.argv) > 1");
+    let app = |code: &str, node: &str| {
+        let store = format!("cs.store(name=\"base_schema\", node={node})\n");
+        APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", &store)
+            .replace("cs =", &format!("{branches}\n\n{code}\n\ncs ="))
+    };
+    let two_imports =
+        "if len(sys.argv) > 1:\n    from fast import D\nelse:\n    from slow import D\n";
+    let module = "from dataclasses import dataclass\n\n@dataclass\nclass D:\n    a: int = 1\n";
+    for (code, node, expected) in [
+        ("", "C()", "[unclear-python]"),
+        (two_imports, "D", "[unclear-python]"),
+        (
+            "@dataclass\nclass Child(C):\n    own: int = 1\n",
+            "Child",
+            "[unclear-python]",
+        ),
+        ("", "make()", "[incomplete-runtime-context]"),
+    ] {
+        let found = check(&[
+            ("fast.py", module),
+            ("slow.py", module),
+            ("app.py", &app(code, node)),
+            ("conf/config.yaml", PRIMARY),
+        ]);
+        assert_eq!(found.len(), 1, "{node}: {found:?}");
+        assert!(found[0].contains(expected), "{node}: {found:?}");
     }
 }
 
