@@ -1,6 +1,7 @@
 //! Hydra YAML: detecting a Hydra config, parsing it into objects and
 //! parameters, and finding what the cursor is on.
 
+mod comment_place;
 mod comments;
 mod completion;
 mod defaults;
@@ -17,6 +18,7 @@ mod position;
 mod scalar;
 mod tree;
 
+pub(crate) use comment_place::{CommentPlace, RunText};
 pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletedText, CompletionPlace, DefaultPlace, LineEdit};
 pub use defaults::{

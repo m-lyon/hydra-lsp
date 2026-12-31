@@ -13,6 +13,15 @@ pub struct PackageHeader {
     pub range: Range,
 }
 
+pub(super) const PACKAGE_DIRECTIVE: &str = "@package";
+
+/// The text of `line` from its `@`, if it is a `# @key value` line.
+pub(super) fn header_line(line: &str) -> Option<&str> {
+    let comment = line.trim().strip_prefix('#')?;
+    let directive = comment.trim_start_matches('#').trim_start();
+    directive.starts_with('@').then_some(directive)
+}
+
 /// The `# @package` header of `content`.
 ///
 /// As in Hydra, the header is the leading run of blank lines and `# @key value` lines; any
@@ -20,19 +29,15 @@ pub struct PackageHeader {
 pub(super) fn package_header(content: &str) -> Option<PackageHeader> {
     let mut found = None;
     for (index, line) in content.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
-        let Some(directive) = trimmed
-            .strip_prefix('#')
-            .map(|rest| rest.trim_start_matches('#').trim_start())
-            .filter(|rest| rest.starts_with('@'))
-        else {
+        let Some(directive) = header_line(line) else {
             break;
         };
         let mut parts = directive.split(' ').filter(|part| !part.is_empty());
-        let (Some("@package"), Some(package), None) = (parts.next(), parts.next(), parts.next())
+        let (Some(PACKAGE_DIRECTIVE), Some(package), None) =
+            (parts.next(), parts.next(), parts.next())
         else {
             continue;
         };

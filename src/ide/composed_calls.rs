@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ruff_db::system::SystemPathBuf;
+use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Position, Range};
 
 use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, resolve_default};
@@ -98,6 +98,10 @@ impl DocumentCompositions {
             open: open.clone(),
             launches,
         })
+    }
+
+    pub(crate) fn path(&self) -> &SystemPath {
+        &self.path
     }
 
     /// Each composed launch with its label.

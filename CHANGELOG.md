@@ -15,6 +15,8 @@
 - The other places of the name at the cursor are now highlighted in a config.
 - Added the `enableReferences` setting, which turns off find references and highlights.
 - Completion in a defaults list now suggests `.yml` configs.
+- Completion now suggests the keys of the composed config, with the value that each one replaces. This helps to prevent a typo in an override, which adds a new key.
+- Completion now suggests the `# hydrust:` directives and their values, the package in a `# @package` header, and the resolvers of OmegaConf and Hydra in an interpolation.
 - A `ConfigStore` config that is stored or imported in `if not TYPE_CHECKING:` is now found.
 - If a file defines a class, a method or a function twice, hydrust now uses the last definition, as Python does.
 - If the branches of an `if` or a `try` define or import one name differently, and hydrust cannot tell which branch runs, it no longer uses one of them. A `not-statically-known` information reports the `_target_`.

@@ -54,13 +54,15 @@ async fn hover(ctx: &mut TestContext, path: &str, text: &str) -> Option<String> 
     ctx.hover_text(path, cursor(ctx, path, text)).await
 }
 
-/// Each completion as `label = detail`.
+/// Each completion of a key as `label = detail`.
 async fn completions(ctx: &mut TestContext, path: &str, text: &str) -> Vec<String> {
     let response = ctx.completion(path, cursor(ctx, path, text)).await;
     let Some(CompletionResponse::Array(items)) = response else {
         return Vec::new();
     };
-    let shown = items.into_iter().map(|item| match item.detail {
+    let is_resolver = |item: &CompletionItem| item.kind == Some(CompletionItemKind::FUNCTION);
+    let keys = items.into_iter().filter(|item| !is_resolver(item));
+    let shown = keys.map(|item| match item.detail {
         Some(detail) => format!("{} = {detail}", item.label),
         None => item.label,
     });

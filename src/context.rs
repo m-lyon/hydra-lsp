@@ -19,7 +19,7 @@ use crate::rules::DiagnosticRule;
 use crate::yaml::ContextDirectives;
 pub(crate) use inferred::can_find_primary;
 use inferred::python_launches;
-pub(crate) use launch::located_arguments;
+pub(crate) use launch::{EntryFlag, dangling_entry_flag, inline_entry_flag, located_arguments};
 pub use launch::{Launch, LaunchError, is_launch_flag, is_override_argument, long_flag};
 pub(crate) use project::{PROJECT_FILE_NAMES, is_project_file_name};
 pub use project::{ProjectFile, load_project_file};

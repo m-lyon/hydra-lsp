@@ -35,7 +35,10 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - `_target_` paths
   - Argument names and values
   - Defaults-list groups and options
-  - The keys of an interpolation
+  - The keys of the composed config, with the value that each one replaces
+  - The keys and resolvers of an interpolation
+  - `# hydrust:` directives, including the options and the Python code of a `run` directive
+  - The `# @package` header
 - ✅ **Rename**: Group renaming of variables that reference the same object:
   - Hydra `yaml` keys, including interpolations and the overrides that refer to them.
     - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, is not included in the rename.

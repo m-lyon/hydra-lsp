@@ -1,11 +1,14 @@
 //! The Python code that starts a launch: a function with `@hydra.main`, or a `compose` call.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use ruff_db::files::File;
 
 use super::calls::{ComposeCall, compose_calls};
-use super::main_decorator::{CONFIG_NAME, CONFIG_PATH, HydraMainError, hydra_main};
+use super::main_decorator::{
+    CONFIG_NAME, CONFIG_PATH, HydraMainError, hydra_main, main_function_names,
+};
 use crate::config::{EntryCode, EntryPoint, SearchPathRoot, VersionBase};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
@@ -164,6 +167,29 @@ impl NamedCode {
         });
         needed.map_or(Ok(()), |(_, error)| Err(error.clone()))
     }
+}
+
+/// The functions of `module` that `--main` can name.
+pub(crate) fn main_functions(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    module: &str,
+) -> BTreeSet<String> {
+    let file = module_file_for_config(db, python, module);
+    file.map(|file| main_function_names(db, python, file))
+        .unwrap_or_default()
+}
+
+/// The functions of `module` that `--compose` can name.
+pub(crate) fn compose_functions(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    module: &str,
+) -> BTreeSet<String> {
+    let file = module_file_for_config(db, python, module);
+    let calls = file.map(|file| compose_calls(db, python, file));
+    let calls = calls.unwrap_or_default().into_iter();
+    calls.filter_map(|call| call.function).collect()
 }
 
 /// The value that every item has.

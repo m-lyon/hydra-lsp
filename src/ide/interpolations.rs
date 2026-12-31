@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, Position, Range,
-    TextEdit,
+    CompletionItem, CompletionItemKind, CompletionTextEdit, Position, Range, TextEdit,
 };
 
 use crate::compose::{Composition, NamedKey};
-use crate::config::{ComposedKind, ComposedNode, ConfigDocument, ConfigId, Source, select};
+use crate::config::{
+    BUILT_IN_RESOLVERS, ComposedKind, ComposedNode, ConfigDocument, ConfigId, Source, select,
+};
 use crate::ide::composed_calls::{ConfigPlace, DocumentCompositions, without_repeats};
 use crate::ide::launches::shown_path;
 use crate::python::environment::PythonConfig;
@@ -102,7 +103,7 @@ impl Scopes {
     }
 }
 
-fn package_of(composition: &Composition, id: ConfigId) -> impl Iterator<Item = &str> {
+pub(super) fn package_of(composition: &Composition, id: ConfigId) -> impl Iterator<Item = &str> {
     let package = composition.config(id).package.as_str();
     package.split('.').filter(move |_| !package.is_empty())
 }
@@ -210,7 +211,7 @@ fn write_entry(key: &str, value: &ComposedNode, indent: usize, lines: &mut Vec<S
 }
 
 /// `value` on one line, as YAML writes it.
-fn inline(value: &ComposedNode) -> String {
+pub(super) fn inline(value: &ComposedNode) -> String {
     match &value.kind {
         ComposedKind::Scalar(scalar) => scalar_text(scalar),
         ComposedKind::Sequence(items) => {
@@ -248,6 +249,14 @@ pub(crate) struct UnfinishedInterpolation {
     keys: Vec<String>,
     /// The key that is being written, also what is after the cursor.
     range: Range,
+    /// The whole path, which can also be the name of a resolver. `None` for a path such as `.a` or
+    /// `a[0]`, which no resolver has.
+    resolver: Option<ResolverName>,
+}
+
+struct ResolverName {
+    range: Range,
+    has_colon: bool,
 }
 
 /// The interpolation that the cursor at `position` of `line` is in, if it is on a key.
@@ -280,9 +289,23 @@ pub(crate) fn unfinished_interpolation(
     let after = &line[cursor..];
     let rest = &after[..after.find(|c| !is_key_character(c)).unwrap_or(after.len())];
     let end = position.character + utf16_len(rest);
+    let dots = written.len() - path.len();
+    let resolver = (dots == 0 && !path.contains('[')).then(|| {
+        let is_name = |ch: char| is_key_character(ch) || ch == '.';
+        let length = after.find(|ch| !is_name(ch)).unwrap_or(after.len());
+        ResolverName {
+            range: line_range(
+                position.line,
+                position.character - utf16_len(path),
+                position.character + utf16_len(&after[..length]),
+            ),
+            has_colon: after[length..].starts_with(':'),
+        }
+    });
     Some(UnfinishedInterpolation {
-        dots: written.len() - path.len(),
+        dots,
         keys,
+        resolver,
         range: line_range(position.line, position.character - utf16_len(last), end),
     })
 }
@@ -293,7 +316,7 @@ pub(crate) fn key_completions(
     doc: Document,
     unfinished: &UnfinishedInterpolation,
     launches: Option<&DocumentCompositions>,
-) -> Option<CompletionResponse> {
+) -> Option<Vec<CompletionItem>> {
     let parsed = parsed_yaml(db, doc);
     let tree = parsed.result().ok().and_then(|parsed| parsed.tree.as_ref());
     let value = tree.and_then(|tree| tree.scalar_path_at(unfinished.range.start));
@@ -330,7 +353,35 @@ pub(crate) fn key_completions(
             });
         }
     }
-    Some(CompletionResponse::Array(items))
+    Some(items)
+}
+
+/// The resolvers of OmegaConf and Hydra that can continue `unfinished`.
+pub(crate) fn resolver_completions(unfinished: &UnfinishedInterpolation) -> Vec<CompletionItem> {
+    let Some(resolver) = &unfinished.resolver else {
+        return Vec::new();
+    };
+    let written: String = unfinished
+        .keys
+        .iter()
+        .map(|key| format!("{key}."))
+        .collect();
+    let colon = if resolver.has_colon { "" } else { ":" };
+    BUILT_IN_RESOLVERS
+        .iter()
+        .filter(|name| name.starts_with(&written))
+        .map(|name| CompletionItem {
+            label: name.to_string(),
+            kind: Some(CompletionItemKind::FUNCTION),
+            // After the keys.
+            sort_text: Some(format!("~{name}")),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
+                resolver.range,
+                format!("{name}{colon}"),
+            ))),
+            ..Default::default()
+        })
+        .collect()
 }
 
 #[cfg(test)]
