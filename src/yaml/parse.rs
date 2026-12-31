@@ -6,11 +6,11 @@ use std::collections::{HashMap, HashSet};
 use tower_lsp::lsp_types::Range;
 
 use super::comments::{header_directives, inline_suppressions};
-use super::defaults::{DEFAULTS_KEY, defaults_list};
+use super::defaults::defaults_list;
 use super::interpolation::config_interpolations;
 use super::keywords::{
-    ARGS_KEY, CONVERT_KEY, HYDRA_KEYWORDS, InstantiateFlag, InstantiateOptions, KeywordValue,
-    PARTIAL_KEY, RECURSIVE_KEY, TARGET_KEY,
+    ARGS_KEY, CONVERT_KEY, DEFAULTS_KEY, HYDRA_KEYWORDS, InstantiateFlag, InstantiateOptions,
+    KeywordValue, PARTIAL_KEY, RECURSIVE_KEY, TARGET_KEY,
 };
 use super::load::{find_entry, is_interpolated, load_documents, scalar_of};
 use super::model::{

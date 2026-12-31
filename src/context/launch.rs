@@ -116,14 +116,21 @@ pub fn is_launch_flag(argument: &str) -> bool {
 /// `text` split into arguments at whitespace. Single and double quotes keep whitespace in
 /// one argument.
 pub fn split_arguments(text: &str) -> Result<Vec<String>, LaunchError> {
+    let arguments = located_arguments(text)?.into_iter();
+    let text = |argument: Vec<(usize, char)>| argument.into_iter().map(|(_, char)| char).collect();
+    Ok(arguments.map(text).collect())
+}
+
+/// [`split_arguments`], with the byte offset in `text` of each character.
+pub(crate) fn located_arguments(text: &str) -> Result<Vec<Vec<(usize, char)>>, LaunchError> {
     let mut arguments = Vec::new();
-    let mut current = String::new();
+    let mut current = Vec::new();
     let mut started = false;
     let mut quote = None;
-    for char in text.chars() {
+    for (offset, char) in text.char_indices() {
         match quote {
             Some(open) if char == open => quote = None,
-            Some(_) => current.push(char),
+            Some(_) => current.push((offset, char)),
             None if char == '\'' || char == '"' => {
                 quote = Some(char);
                 started = true;
@@ -135,7 +142,7 @@ pub fn split_arguments(text: &str) -> Result<Vec<String>, LaunchError> {
                 }
             }
             None => {
-                current.push(char);
+                current.push((offset, char));
                 started = true;
             }
         }

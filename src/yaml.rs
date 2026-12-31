@@ -20,7 +20,7 @@ mod tree;
 pub(crate) use comments::inline_suppressions;
 pub use completion::{CompletedText, CompletionPlace, DefaultPlace, LineEdit};
 pub use defaults::{
-    DEFAULTS_KEY, DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, RangedText,
+    DefaultKind, DefaultOptions, DefaultsEntry, DefaultsList, GroupDefault, RangedText,
     normalize_config_path,
 };
 pub(crate) use defaults::{defaults_list, resolve_config_path};
@@ -28,10 +28,13 @@ pub use detect::{is_hydra_text, is_yaml_path};
 pub use interpolation::{InterpolationKind, InterpolationPath, interpolations};
 pub(crate) use interpolation::{is_interpolation, is_key_character, whole_interpolation};
 pub use keywords::{
-    ARGS_KEY, CONVERT_KEY, ConvertMode, InstantiateDefaults, InstantiateFlag, KeywordValue,
-    RECURSIVE_KEY, TARGET_KEY,
+    ARGS_KEY, CONVERT_KEY, ConvertMode, DEFAULTS_KEY, InstantiateDefaults, InstantiateFlag,
+    KeywordValue, RECURSIVE_KEY, TARGET_KEY,
 };
-pub(crate) use keywords::{HYDRA_KEYWORDS, InstantiateOptions, PARTIAL_KEY};
+pub(crate) use keywords::{
+    GLOBAL_PACKAGE, GROUP_PACKAGE, HERE_PACKAGE, HYDRA_KEY, HYDRA_KEYWORDS, InstantiateOptions,
+    NAME_PACKAGE, PARTIAL_KEY, SELF_ENTRY, is_hydra_name,
+};
 pub(crate) use load::MAX_DEPTH;
 pub use lookup::ResolvedParameterContext;
 pub(crate) use lookup::{ArgumentAtCursor, EntryArgument};
@@ -39,7 +42,7 @@ pub use model::{
     ArgKind, ConfigValue, ContextDirectives, HydraObject, HydraParameter, InstantiateDirectives,
     Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,
 };
-pub(crate) use model::{InlineArgsText, MissingValue};
+pub(crate) use model::{InlineArgsText, MissingValue, RunDirective};
 pub use package::PackageHeader;
 pub use parse::parse;
 pub(crate) use position::{

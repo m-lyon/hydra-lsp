@@ -3,9 +3,10 @@
 use super::error::{Cause, OverrideFix};
 use super::loaded_config::Inclusion;
 use crate::config::{option_list, parent_group, unquote};
-use crate::yaml::{PackageHeader, normalize_config_path, resolve_config_path};
-
-const GLOBAL: &str = "_global_";
+use crate::yaml::{
+    GLOBAL_PACKAGE, GROUP_PACKAGE, GroupDefault, HERE_PACKAGE, NAME_PACKAGE, PackageHeader,
+    normalize_config_path, resolve_config_path,
+};
 
 /// The option, or options, that a group default selects.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,12 +134,12 @@ impl ListedDefault {
     /// The package after `@`, with `_here_` and `_group_` resolved.
     pub(super) fn entry_package(&self) -> Option<String> {
         let package = self.package.as_deref()?;
-        Some(if package == "_here_" {
+        Some(if package == HERE_PACKAGE {
             String::new()
-        } else if package.contains("_group_") {
+        } else if package.contains(GROUP_PACKAGE) {
             format!(
-                "{GLOBAL}.{}",
-                package.replace("_group_", &self.default_package())
+                "{GLOBAL_PACKAGE}.{}",
+                package.replace(GROUP_PACKAGE, &self.default_package())
             )
         } else {
             package.to_string()
@@ -149,16 +150,16 @@ impl ListedDefault {
     /// `version_base="1.2"` (`legacy`), `_group_` is the group of the config.
     pub(super) fn header_package(&self, header: &PackageHeader, legacy: bool) -> Option<String> {
         let header = header.package.as_str();
-        if legacy && header == "_group_" {
+        if legacy && header == GROUP_PACKAGE {
             return None;
         }
-        let absolute = if header == GLOBAL || header.starts_with("_global_.") {
+        let absolute = if header.split('.').next() == Some(GLOBAL_PACKAGE) {
             header.to_string()
         } else {
-            format!("{GLOBAL}.{header}")
+            format!("{GLOBAL_PACKAGE}.{header}")
         };
         Some(if legacy {
-            absolute.replace("_group_", &self.default_package())
+            absolute.replace(GROUP_PACKAGE, &self.default_package())
         } else {
             absolute
         })
@@ -171,15 +172,15 @@ impl ListedDefault {
             .or(header)
             .unwrap_or_else(|| self.relative_package());
         if legacy && let Some(name) = self.name() {
-            package = package.replace("_name_", name);
+            package = package.replace(NAME_PACKAGE, name);
         }
         let joined = match (self.parent_package.as_str(), package.as_str()) {
             ("", _) => package,
             (parent, "") => parent.to_string(),
             (parent, package) => format!("{parent}.{package}"),
         };
-        match joined.rfind(GLOBAL) {
-            Some(index) => joined[index + GLOBAL.len()..]
+        match joined.rfind(GLOBAL_PACKAGE) {
+            Some(index) => joined[index + GLOBAL_PACKAGE.len()..]
                 .trim_start_matches('.')
                 .to_string(),
             None => joined,
@@ -194,7 +195,7 @@ impl ListedDefault {
         if final_package == self.default_package() {
             key
         } else if final_package.is_empty() {
-            format!("{key}@{GLOBAL}")
+            format!("{key}@{GLOBAL_PACKAGE}")
         } else {
             format!("{key}@{final_package}")
         }
@@ -227,6 +228,26 @@ impl ListedDefault {
             })
             .collect()
     }
+}
+
+/// The override key of `entry`, in a config of the group `parent_group` at `parent_package`.
+pub(crate) fn override_key(
+    entry: &GroupDefault,
+    parent_group: &str,
+    parent_package: &str,
+    legacy: bool,
+) -> String {
+    let target = Target::Group {
+        group: entry.group.text.clone(),
+        option: None,
+    };
+    ListedDefault {
+        package: entry.package.as_ref().map(|package| package.text.clone()),
+        parent_group: parent_group.to_string(),
+        parent_package: parent_package.to_string(),
+        ..ListedDefault::at_root(target, Inclusion::Primary, Cause::Primary)
+    }
+    .override_key(legacy)
 }
 
 /// A group path as a package: `db/engine` gives `db.engine`.

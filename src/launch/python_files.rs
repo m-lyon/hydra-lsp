@@ -1,4 +1,4 @@
-//! The Python files of the workspace.
+//! The Python files and the config files of the workspace.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use ruff_db::files::{File, directory_listing, system_path_to_file};
 use ruff_db::source::source_text;
 use ruff_db::system::{FileType, SystemPath, SystemPathBuf};
 
+use crate::config::{CONFIG_EXTENSION, YML_EXTENSION};
 use crate::python::environment::PythonConfig;
 
 /// The scan stops here, for a workspace root such as a home directory.
@@ -16,13 +17,28 @@ const MAX_DIRECTORIES: usize = 10_000;
 
 const SKIPPED_DIRECTORIES: [&str; 3] = ["__pycache__", "node_modules", "site-packages"];
 
-/// The Python files under the workspace root, closest first. Hidden and ignored
-/// directories, virtual environments and symlinks are skipped.
 #[salsa::tracked(returns(clone))]
 pub(super) fn python_files(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
 ) -> Arc<Vec<File>> {
+    Arc::new(workspace_files(db, python, |name| name.ends_with(".py")))
+}
+
+#[salsa::tracked(returns(clone))]
+pub(crate) fn yaml_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) -> Arc<Vec<File>> {
+    Arc::new(workspace_files(db, python, |name| {
+        name.ends_with(CONFIG_EXTENSION) || name.ends_with(YML_EXTENSION)
+    }))
+}
+
+/// The files under the workspace root whose names `is_wanted` accepts, closest first. Hidden and
+/// ignored directories, virtual environments and symlinks are skipped.
+fn workspace_files(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    is_wanted: fn(&str) -> bool,
+) -> Vec<File> {
     let mut files = Vec::new();
     let mut pending: VecDeque<(SystemPathBuf, Vec<Arc<Gitignore>>)> =
         VecDeque::from([(python.workspace_root(db).clone(), Vec::new())]);
@@ -40,7 +56,7 @@ pub(super) fn python_files(
         visited += 1;
         if visited > MAX_DIRECTORIES {
             tracing::warn!(
-                "Stopped the search for Hydra calls in Python files after {MAX_DIRECTORIES} directories"
+                "Stopped the search of the workspace after {MAX_DIRECTORIES} directories"
             );
             break;
         }
@@ -52,7 +68,7 @@ pub(super) fn python_files(
                 FileType::Directory => {
                     !name.starts_with('.') && !SKIPPED_DIRECTORIES.contains(&name)
                 }
-                FileType::File => name.ends_with(".py"),
+                FileType::File => is_wanted(name),
                 FileType::Symlink => false,
             };
             if !wanted || is_ignored(&ignores, &path, is_directory) {
@@ -65,7 +81,7 @@ pub(super) fn python_files(
             }
         }
     }
-    Arc::new(files)
+    files
 }
 
 fn gitignore_in(db: &dyn ruff_db::Db, directory: &SystemPath) -> Option<Gitignore> {

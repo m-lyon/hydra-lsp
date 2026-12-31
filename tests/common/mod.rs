@@ -54,6 +54,8 @@ pub struct TestContext {
     pub _server: tokio::task::JoinHandle<()>,
     pub request_id: i64,
     pub workspace: TempDir,
+    /// The messages that [`Self::try_request`] read and that the client shows to the user.
+    pub shown: Vec<String>,
 }
 
 impl TestContext {
@@ -84,6 +86,7 @@ impl TestContext {
             _server: server,
             request_id: 0,
             workspace,
+            shown: Vec::new(),
         }
     }
 
@@ -153,6 +156,34 @@ impl TestContext {
         self.request_id += 1;
         self.send(&request).await;
         self.response().await
+    }
+
+    /// [`Self::request`] with the message of an error response.
+    pub async fn try_request<R: Request>(
+        &mut self,
+        params: R::Params,
+    ) -> Result<R::Result, String> {
+        let request = jsonrpc::Request::build(R::METHOD)
+            .id(self.request_id)
+            .params(serde_json::to_value(params).unwrap())
+            .finish();
+        self.request_id += 1;
+        self.send(&request).await;
+        loop {
+            let message = self.read_message().await;
+            if message.get("method").is_some() {
+                self.shown.extend(
+                    (message["method"] == "window/showMessage")
+                        .then(|| message["params"]["message"].as_str().unwrap().to_string()),
+                );
+                continue;
+            }
+            let response = serde_json::from_value::<jsonrpc::Response>(message).unwrap();
+            return match response.into_parts().1 {
+                Ok(result) => Ok(serde_json::from_value(result).unwrap()),
+                Err(error) => Err(error.message.to_string()),
+            };
+        }
     }
 
     /// Read messages until one other than a log message arrives, and return
@@ -413,7 +444,7 @@ impl TestContext {
         }
     }
 
-    fn cursor(&self, path: &str, position: Position) -> TextDocumentPositionParams {
+    pub fn cursor(&self, path: &str, position: Position) -> TextDocumentPositionParams {
         TextDocumentPositionParams {
             text_document: self.document(path),
             position,

@@ -17,6 +17,7 @@ pub use calls::PythonCall;
 pub(crate) use calls::{Problem, PythonLaunch, workspace_launches};
 pub(crate) use entry::{EntryError, NamedCode};
 pub(crate) use execution::launch_store;
+pub(crate) use python_files::yaml_files;
 pub(crate) use scope::is_within;
 pub(crate) use search::search_python_files;
 pub(crate) use store::{ConfigStore, Stored, StoredConfig};

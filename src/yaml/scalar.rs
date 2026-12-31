@@ -9,6 +9,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use saphyr::ScalarStyle;
+use tower_lsp::lsp_types::Range;
+
+use super::position::{line_range, utf16_len};
 
 /// OmegaConf's marker for a missing value.
 pub const MISSING: &str = "???";
@@ -47,6 +50,20 @@ impl Scalar {
             text: text.to_string(),
             style: ScalarStyle::SingleQuoted,
         }
+    }
+
+    /// The range of the text with no quotes, for a scalar that is written at `range`. `None` if the
+    /// source does not have the text one character for one.
+    pub(crate) fn text_range(&self, range: Range) -> Option<Range> {
+        let quote = match self.style {
+            ScalarStyle::Plain => 0,
+            ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => 1,
+            _ => return None,
+        };
+        let (start, end) = (range.start, range.end);
+        let length = end.character.checked_sub(start.character)?;
+        (start.line == end.line && length == utf16_len(&self.text) + 2 * quote)
+            .then(|| line_range(start.line, start.character + quote, end.character - quote))
     }
 
     /// The bool OmegaConf loads for this scalar. Plain `yes` and `off` are bools.

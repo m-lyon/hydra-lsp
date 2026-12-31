@@ -4,8 +4,8 @@ use std::ops::Range as ByteRange;
 
 use tower_lsp::lsp_types::{Position, Range};
 
-use super::defaults::DEFAULTS_KEY;
 use super::detect::value_after_key;
+use super::keywords::DEFAULTS_KEY;
 use super::position::{line_range, utf16_col_to_byte_offset, utf16_len};
 
 /// What is written at the cursor.

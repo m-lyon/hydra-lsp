@@ -89,6 +89,19 @@ impl HydraLspBackend {
         request: &'static str,
         job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Clone + Send + 'static,
     ) -> Result<Option<T>> {
+        self.cursor_job_on(&self.latency_pool, params, feature, request, job)
+            .await
+    }
+
+    /// [`Self::cursor_job`] on `pool`.
+    pub(super) async fn cursor_job_on<T: Send + 'static>(
+        &self,
+        pool: &OnceLock<rayon::ThreadPool>,
+        params: &TextDocumentPositionParams,
+        feature: fn(&FeatureToggles) -> bool,
+        request: &'static str,
+        job: impl FnOnce(&HydraDatabase, PythonConfig, Cursor) -> T + Clone + Send + 'static,
+    ) -> Result<Option<T>> {
         if !feature(&self.settings.read().features) {
             return Ok(None);
         }
@@ -103,10 +116,7 @@ impl HydraLspBackend {
             position: params.position,
         };
         let job = move |db: &HydraDatabase, python_config| job(db, python_config, cursor);
-        match self
-            .run_document_job(&self.latency_pool, snapshot, cursor.doc, job)
-            .await
-        {
+        match self.run_document_job(pool, snapshot, cursor.doc, job).await {
             PoolOutcome::Completed(answer) => Ok(Some(answer)),
             PoolOutcome::Cancelled => Err(content_modified_error()),
             PoolOutcome::Panicked(msg) => {

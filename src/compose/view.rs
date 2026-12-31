@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use super::unknown::Unknown;
-use crate::config::{ComposedKind, ComposedNode, HYDRA_KEY, Interpolation, select};
-use crate::yaml::{InterpolationPath, TARGET_KEY, interpolations};
+use crate::config::{ComposedKind, ComposedNode, Interpolation, select};
+use crate::yaml::{HYDRA_KEY, InterpolationPath, TARGET_KEY, interpolations};
 
 /// A lookup that follows more interpolations than this is read as a cycle.
 const MAX_INTERPOLATIONS: usize = 50;

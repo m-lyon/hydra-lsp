@@ -15,13 +15,13 @@ use super::search_path::ResolvedSearchPath;
 use super::unknown::{Unknown, UnknownKind};
 use super::view::ConfigView;
 use crate::config::{
-    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, HYDRA_KEY,
-    OpenDocuments, Override, Source, is_group_key, path_key, same_path, select_mut, sweep_function,
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Context, EditorOpen, OpenDocuments,
+    Override, Source, is_group_key, path_key, same_path, select_mut, sweep_function,
 };
 use crate::launch::ConfigStore;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::{Document, ParsedYaml};
-use crate::yaml::{ConfigNode, DEFAULTS_KEY, HYDRA_KEYWORDS, MAX_DEPTH, TARGET_KEY};
+use crate::yaml::{ConfigNode, DEFAULTS_KEY, HYDRA_KEY, HYDRA_KEYWORDS, MAX_DEPTH, TARGET_KEY};
 
 /// Why a launch is not composed.
 #[derive(Debug, Clone, PartialEq, Eq)]

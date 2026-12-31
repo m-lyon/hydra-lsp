@@ -36,6 +36,10 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Argument names and values
   - Defaults-list groups and options
   - The keys of an interpolation
+- ✅ **Rename**: Group renaming of variables that reference the same object:
+  - Hydra `yaml` keys, including interpolations and the overrides that refer to them.
+    - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, does not change
+  - Defaults-list entries, including the directory and filenames that they refer to.
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features

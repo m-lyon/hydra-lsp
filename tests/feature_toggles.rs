@@ -106,6 +106,27 @@ async fn test_semantic_tokens_disabled_returns_none() {
     );
 }
 
+// ── Rename ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_rename_disabled_returns_none() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    init_with_disabled(&mut ctx, "enableRename").await;
+
+    let content = ctx.read("config.yaml");
+    ctx.open_document("config.yaml", content.clone()).await;
+
+    let line = line_with(&content, "_target_: my_module.DataLoader");
+    let params = RenameParams {
+        text_document_position: ctx.cursor("config.yaml", Position::new(line, 13)),
+        new_name: "new".to_string(),
+        work_done_progress_params: Default::default(),
+    };
+    let res = ctx.request::<request::Rename>(params).await;
+
+    assert!(res.is_none(), "Rename should return None when disabled");
+}
+
 // ── Diagnostics ────────────────────────────────────────────────────
 
 #[tokio::test]

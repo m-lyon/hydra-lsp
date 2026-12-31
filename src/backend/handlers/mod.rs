@@ -10,6 +10,7 @@ mod goto_definition;
 mod hover;
 mod lifecycle;
 mod lookup;
+mod rename;
 mod semantic_tokens;
 mod signature_help;
 mod watched_files;
@@ -48,6 +49,17 @@ impl LanguageServer for HydraLspBackend {
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
         timed("goto_definition", self.goto_definition_response(params)).await
+    }
+
+    async fn prepare_rename(
+        &self,
+        params: TextDocumentPositionParams,
+    ) -> Result<Option<PrepareRenameResponse>> {
+        timed("prepare_rename", self.prepare_rename_response(params)).await
+    }
+
+    async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
+        timed("rename", self.rename_response(params)).await
     }
 
     async fn semantic_tokens_full(

@@ -5,9 +5,11 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::Range;
 
 use super::search_path::{ConfigFile, FoundConfig, ResolvedSearchPath};
-use crate::config::{HYDRA_KEY, OpenDocuments, parent_group};
+use crate::config::{OpenDocuments, parent_group};
 use crate::launch::{Stored, StoredConfig};
-use crate::yaml::{DefaultKind, DefaultsEntry, MISSING, RangedText, normalize_config_path};
+use crate::yaml::{
+    DefaultKind, DefaultsEntry, HYDRA_KEY, MISSING, RangedText, normalize_config_path,
+};
 
 /// One config that a defaults-list entry selects, and what it resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,11 +105,11 @@ pub fn resolve_default(
         .collect()
 }
 
-pub(super) fn is_dynamic(text: &str) -> bool {
+pub(crate) fn is_dynamic(text: &str) -> bool {
     text == MISSING || text.contains("${")
 }
 
-pub(super) fn in_hydra_group(group_path: &str) -> bool {
+pub(crate) fn in_hydra_group(group_path: &str) -> bool {
     group_path.split('/').next() == Some(HYDRA_KEY)
 }
 
