@@ -38,10 +38,12 @@ const EXAMPLE: &[(&str, &str)] = &[
 
 /// Each location as `path:line: text`, with the text of the line. A file has no text.
 fn described(ctx: &TestContext, locations: Vec<Location>) -> Vec<String> {
-    let root = ctx.workspace.path();
+    // On Windows, the path of an installed file can have the long form of a short folder name.
+    let root = ctx.workspace.path().canonicalize().unwrap();
     let describe = |location: Location| {
         let path = location.uri.to_file_path().unwrap();
-        let path = path.strip_prefix(root).unwrap();
+        let path = path.canonicalize().unwrap();
+        let path = path.strip_prefix(&root).unwrap();
         let path = path.to_str().unwrap().replace('\\', "/");
         let Range { start, end } = location.range;
         if start == end {
