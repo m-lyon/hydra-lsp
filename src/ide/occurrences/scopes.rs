@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ruff_db::files::directory_listing;
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use tower_lsp::lsp_types::Position;
+use tower_lsp::lsp_types::{Position, Range};
 
 use super::written::Written;
 use crate::compose::{ComposedConfig, Composition, FoundConfig, Inclusion, Resolution};
@@ -24,7 +24,6 @@ use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
 use crate::launch::{launch_texts, yaml_files};
 use crate::python::environment::PythonConfig;
-use crate::yaml::document::Document;
 use crate::yaml::{ContextDirectives, DefaultKind, RangedText, RunDirective, utf16_len};
 
 /// The search stops here.
@@ -79,11 +78,13 @@ struct Explorer<'a> {
 }
 
 /// Call `visit` with each launch that can have the name `wanted`. Breaks if there are too many.
+/// `config` is the file of the cursor, if that is a config: a config directory that no launch
+/// names is then of interest only if it has this file.
 pub(super) fn visit_scopes(
     db: &HydraDatabase,
     python: PythonConfig,
     open: &OpenSet,
-    doc: Document,
+    config: Option<&SystemPath>,
     wanted: &str,
     visit: &mut dyn FnMut(&Scope),
 ) -> ControlFlow<()> {
@@ -105,7 +106,7 @@ pub(super) fn visit_scopes(
     for (context, texts) in declared_launches(db, python, open, &files) {
         explorer.launch(context, texts)?;
     }
-    explorer.launches_of_files(doc, &files)?;
+    explorer.launches_of_files(config, &files)?;
     explorer.options()?;
     explorer.other_files(&files)?;
     explorer.options()
@@ -245,7 +246,7 @@ fn directive_text(path: &SystemPath, shown: &str, run: &RunDirective) -> LaunchT
             written.push(*character);
         }
         if written.is_empty() {
-            return Written::unclear("", shown, line);
+            return Written::unclear("", shown, Some(path), run.range);
         }
         Written::at(path, written, characters)
     };
@@ -296,7 +297,11 @@ fn block_launches(
             let characters = characters.map(|(offset, _)| (offset, position(span.start + offset)));
             Written::at(&project.path, text.text.clone(), characters.collect())
         }
-        None => Written::unclear(&text.text, &shown, position(text.start).line),
+        None => {
+            let start = position(text.start);
+            let path = Some(project.path.as_path());
+            Written::unclear(&text.text, &shown, path, Range::new(start, start))
+        }
     };
     let blocks = project.blocks.iter().zip(block_texts(source));
     let launches = blocks.flat_map(|(block, texts)| {
@@ -567,18 +572,15 @@ impl Explorer<'_> {
     /// launch. The directory in which the list finds a config is then the config directory.
     fn launches_of_files(
         &mut self,
-        doc: Document,
+        config: Option<&SystemPath>,
         files: &[(SystemPathBuf, ConfigDocument)],
     ) -> ControlFlow<()> {
-        let Some(edited) = doc.path(self.db) else {
-            return ControlFlow::Continue(());
-        };
         let mut roots: Vec<SystemPathBuf> = Vec::new();
         for context in &self.bases {
             let search_path = context.resolve(self.db, self.python, &self.open);
             roots.extend(search_path.directories().iter().flatten().cloned());
         }
-        if roots.iter().any(|root| edited.starts_with(root)) {
+        if config.is_some_and(|config| roots.iter().any(|root| config.starts_with(root))) {
             return ControlFlow::Continue(());
         }
         let workspace = self.python.workspace_root(self.db).clone();
@@ -612,7 +614,7 @@ impl Explorer<'_> {
                 continue;
             };
             roots.push(root.to_path_buf());
-            if !edited.starts_with(root) {
+            if config.is_some_and(|config| !config.starts_with(root)) {
                 continue;
             }
             let relative = slashed(path.strip_prefix(root).unwrap_or(path));

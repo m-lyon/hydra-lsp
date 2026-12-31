@@ -11,6 +11,9 @@
 - A base class or a field type that is named through an imported module, such as `nn.Module` after `from torch import nn`, now resolves. The inherited arguments and dataclass fields were unknown before.
 - Rename now works on the keys, groups and options of a config. It changes the keys, interpolations, defaults lists, packages, `run` directives and overrides of the project file that use the name, in every config of the launches that hydrust knows.
 - Rename also works on the names that the Python code of the workspace defines: the classes, functions and methods in a `_target_`, their arguments, the fields of a dataclass config, and the names in `ConfigStore` and `compose` calls. It changes the code and every config that uses the name.
+- Find references now works on the keys, groups, options, targets and arguments of a config, and on the Python names that a config uses. From a Python file, it lists the places in the configs. A use that hydrust cannot confirm is not listed.
+- The other places of the name at the cursor are now highlighted in a config.
+- Added the `enableReferences` setting, which turns off find references and highlights.
 - Completion in a defaults list now suggests `.yml` configs.
 - A `ConfigStore` config that is stored or imported in `if not TYPE_CHECKING:` is now found.
 - If a file defines a class, a method or a function twice, hydrust now uses the last definition, as Python does.

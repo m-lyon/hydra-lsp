@@ -28,6 +28,14 @@ pub(super) enum Site {
     File(SystemPathBuf),
     /// The name cannot change, for this reason.
     Blocked(String),
+    /// The name is between these lines and columns, in a text with quotes or escapes. It cannot
+    /// change, for this reason.
+    Escaped {
+        path: SystemPathBuf,
+        start: (u32, u32),
+        end: (u32, u32),
+        reason: String,
+    },
     /// A `store` call that hydrust cannot read.
     Call(String),
     /// An entry of a defaults list whose option contains the name of this option.
@@ -65,8 +73,14 @@ enum Place {
         /// The start of each character, with its byte offset in the text.
         characters: Vec<(usize, Position)>,
     },
-    /// The file does not have the text one character for one. The message says where it is.
-    Unclear(String),
+    /// The file does not have the text one character for one.
+    Unclear {
+        /// The place in a message.
+        shown: String,
+        /// `None` if the file is not on disk.
+        path: Option<SystemPathBuf>,
+        range: Range,
+    },
 }
 
 impl Written {
@@ -76,7 +90,7 @@ impl Written {
         let length = range.end.character.checked_sub(range.start.character);
         let is_same = range.start.line == range.end.line && length == Some(utf16_len(text));
         if !is_same {
-            return Self::unclear(text, shown, range.start.line);
+            return Self::unclear(text, shown, Some(path), *range);
         }
         let mut position = range.start;
         let characters = text.char_indices().map(|(offset, character)| {
@@ -96,12 +110,12 @@ impl Written {
         text: &RangedText,
     ) -> Self {
         let Some(path) = file.path(db).as_system_path() else {
-            return Self::unclear(&text.text, file.path(db).as_str(), text.range.start.line);
+            return Self::unclear(&text.text, file.path(db).as_str(), None, text.range);
         };
         let shown = shown_path(db, python, path);
         match text_in(source_text(db, file).as_str(), text.range) {
             Some(found) if found == text.text => Self::in_file(path, &shown, text),
-            _ => Self::unclear(&text.text, &shown, text.range.start.line),
+            _ => Self::unclear(&text.text, &shown, Some(path), text.range),
         }
     }
 
@@ -112,19 +126,30 @@ impl Written {
         Self { text, place }
     }
 
-    pub(super) fn unclear(text: &str, shown: &str, line: u32) -> Self {
+    /// `text`, which is somewhere in `range` of the file `shown`.
+    pub(super) fn unclear(
+        text: &str,
+        shown: &str,
+        path: Option<&SystemPath>,
+        range: Range,
+    ) -> Self {
         Self {
             text: text.to_string(),
-            place: Place::Unclear(format!("{shown}:{}", line + 1)),
+            place: Place::Unclear {
+                shown: format!("{shown}:{}", range.start.line + 1),
+                path: path.map(SystemPath::to_path_buf),
+                range,
+            },
         }
     }
 
     pub(super) fn site(&self, span: Span<usize>) -> Site {
         let text = &self.text[span.clone()];
-        let shown = match &self.place {
+        let (shown, place) = match &self.place {
             Place::File { path, characters } => {
                 let index = |offset: usize| characters.partition_point(|(at, _)| *at < offset);
                 let characters = &characters[index(span.start)..index(span.end)];
+                let mut range = None;
                 if let (Some((_, first)), Some((_, last))) = (characters.first(), characters.last())
                 {
                     let width = text.chars().next_back().map_or(0, char::len_utf16) as u32;
@@ -134,20 +159,31 @@ impl Written {
                     if is_whole {
                         return Site::text(path, Range::new(*first, end));
                     }
+                    range = Some(Range::new(*first, end));
                 }
-                let line = characters.first().map_or(1, |(_, start)| start.line + 1);
-                format!("{path}:{line}")
+                let line = range.map_or(1, |range| range.start.line + 1);
+                (format!("{path}:{line}"), Some(path).zip(range))
             }
-            Place::Unclear(shown) => shown.clone(),
+            Place::Unclear { shown, path, range } => {
+                (shown.clone(), path.as_ref().map(|path| (path, *range)))
+            }
         };
-        Site::Blocked(format!(
-            "hydrust cannot change `{text}` at {shown}, because of its quotes or escapes"
-        ))
+        let reason =
+            format!("hydrust cannot change `{text}` at {shown}, because of its quotes or escapes");
+        match place {
+            Some((path, range)) => Site::Escaped {
+                path: path.clone(),
+                start: (range.start.line, range.start.character),
+                end: (range.end.line, range.end.character),
+                reason,
+            },
+            None => Site::Blocked(reason),
+        }
     }
 }
 
 /// The text at `range`, a part of one line of `text`.
-pub(super) fn text_in(text: &str, range: Range) -> Option<&str> {
+pub(crate) fn text_in(text: &str, range: Range) -> Option<&str> {
     let line = text.lines().nth(range.start.line as usize)?;
     let byte = |column: u32| utf16_col_to_byte_offset(line, column as usize);
     let span = byte(range.start.character)..byte(range.end.character);
@@ -156,7 +192,7 @@ pub(super) fn text_in(text: &str, range: Range) -> Option<&str> {
         .flatten()
 }
 
-pub(super) fn text_range(range: Range, lines: &LineIndex, text: &str) -> TextRange {
+pub(crate) fn text_range(range: Range, lines: &LineIndex, text: &str) -> TextRange {
     let offset = |position: Position| {
         let location = SourceLocation {
             line: OneIndexed::from_zero_indexed(position.line as usize),

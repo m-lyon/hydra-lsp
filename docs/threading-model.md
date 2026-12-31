@@ -80,18 +80,20 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `signature_help` | `composed_lookup` → snapshot → **latency pool** |
 | `goto_definition` | `composed_lookup` → snapshot → **latency pool** |
 | `completion` | `cursor_job` → snapshot → **latency pool** |
+| `document_highlight` | `cursor_job` → snapshot → **latency pool** |
 | `prepare_rename`, `rename` | `cursor_job_on` → snapshot → **worker pool** |
+| `references` | `cursor_job_on` for a config, `run_job` for a Python file → snapshot → **worker pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/launch/search.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
 | `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the search of the workspace files. If that still runs, salsa blocks the job until it ends. See *Diagnostics do not wait for the installed packages* below |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
-| `did_open`, `did_change`, `did_close` of a Python file or a project file | **inline**: keep the text of the file, so that a rename can see unsaved changes. The client sends these only if it can register for them and rename is on |
+| `did_open`, `did_change`, `did_close` of a Python file or a project file | **inline**: keep the text of the file, so that a rename can see unsaved changes, and references give places in the text of the editor. The client sends these only if it can register for them, and rename or references are on |
 | `did_close` | **inline**: soft-close the input and clear its diagnostics; for a config, then refresh its dependents (`refresh_dependents`) |
 | `did_change_watched_files` | **inline**: `File::sync_path` for each changed Python file, config file and project file; then a refresh request, or push diagnostics for each open document |
 | `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics, or tokens if diagnostics are off (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`cursor_job` (which `composed_lookup` calls) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents` and rename are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`cursor_job` (which `composed_lookup` calls) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents`, rename and references are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
@@ -179,9 +181,13 @@ An edit of the document that cancels the job gives `ContentModified`, so the cli
 
 Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it resolves Python to complete targets and arguments. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
 
-Rename goes to the worker pool. It composes a launch for each option of each group, which can take seconds in a large project.
+Rename and references go to the worker pool. They compose a launch for each option of each group, which can take seconds in a large project.
 
-For a name of the Python code, the job also searches the Python files of the workspace through `ty_ide::rename`. The search of the text is parallel on the worker pool, because rayon uses the pool of the thread that starts it. The first rename finds the files on threads of their own (`HydraDatabase::index_python_files`), and the database keeps the list until a Python file is created or deleted.
+Document highlight runs on each cursor move, so it goes to the latency pool. It reads only the open file, with the launches that hover also composes, and it does not search the workspace.
+
+References from a Python file search only the configs. The Python extension gives the places in the Python code.
+
+For a name of the Python code, the job also searches the Python files of the workspace through `ty_ide::rename`, or `ty_ide::find_references` for a name of an installed package. The search of the text is parallel on the worker pool, because rayon uses the pool of the thread that starts it. The first rename finds the files on threads of their own (`HydraDatabase::index_python_files`), and the database keeps the list until a Python file is created or deleted.
 
 ### `semantic_tokens_full` uses snapshot + pool
 

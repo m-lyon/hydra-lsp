@@ -5,7 +5,7 @@ use salsa::Setter;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
-use super::documents::sync_registrations;
+use super::documents::{python_references_registration, sync_registrations};
 use super::watched_files::{
     WATCHED_PY_GLOB, WATCHED_YAML_GLOB, ancestor_project_file_glob, watched_project_file_glob,
 };
@@ -58,13 +58,19 @@ impl HydraLspBackend {
 
     pub(super) async fn initialized_notification(&self, _params: InitializedParams) {
         self.register_file_watchers();
-        if self.settings.read().features.rename && self.client_features().document_registration {
+        let features = self.settings.read().features;
+        let client = self.client_features();
+        if (features.rename || features.references) && client.document_registration {
             self.outbox.register_capability(sync_registrations());
+        }
+        if features.references && client.references_registration {
+            self.outbox
+                .register_capability(vec![python_references_registration()]);
         }
         self.outbox
             .log(MessageType::INFO, "Hydrust Server initialized");
 
-        if self.settings.read().features.diagnostics {
+        if features.diagnostics {
             self.start_python_search().await;
         }
     }

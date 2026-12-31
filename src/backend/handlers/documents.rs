@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::*;
 
-use super::watched_files::ancestor_project_file_glob;
+use super::watched_files::watched_project_file_glob;
 use crate::backend::HydraLspBackend;
 use crate::context::is_project_file_name;
 
@@ -13,29 +14,50 @@ const SYNC_METHODS: [&str; 3] = [
     "textDocument/didClose",
 ];
 
+const PYTHON_GLOB: &str = "**/*.{py,pyi}";
+
+/// The path of `uri` if it is a Python file.
+pub(super) fn python_file(uri: &Url) -> Option<SystemPathBuf> {
+    let path = SystemPathBuf::from_path_buf(uri.to_file_path().ok()?).ok()?;
+    matches!(path.extension(), Some("py" | "pyi")).then_some(path)
+}
+
 /// The path of `uri` if it is a Python file or a project file.
 fn other_file(uri: &Url) -> Option<PathBuf> {
+    if let Some(path) = python_file(uri) {
+        return Some(path.into_std_path_buf());
+    }
     let path = uri.to_file_path().ok()?;
-    let name = path.file_name()?.to_str()?;
-    let is_python = name.ends_with(".py") || name.ends_with(".pyi");
-    (is_python || is_project_file_name(name)).then_some(path)
+    is_project_file_name(path.file_name()?.to_str()?).then_some(path)
+}
+
+/// The local files that match one of `patterns`.
+fn files_matching(patterns: &[&str]) -> DocumentSelector {
+    let filter = |pattern: &&str| DocumentFilter {
+        language: None,
+        scheme: Some("file".to_string()),
+        pattern: Some(pattern.to_string()),
+    };
+    patterns.iter().map(filter).collect()
+}
+
+/// What asks the client for references in Python files. The capability that `initialize` gives is
+/// only for configs.
+pub(super) fn python_references_registration() -> Registration {
+    let options = TextDocumentRegistrationOptions {
+        document_selector: Some(files_matching(&[PYTHON_GLOB])),
+    };
+    Registration {
+        id: "hydrust-references".to_string(),
+        method: "textDocument/references".to_string(),
+        register_options: Some(serde_json::to_value(options).expect("the options serialize")),
+    }
 }
 
 /// What asks the client for the text of the files of [`other_file`].
 pub(super) fn sync_registrations() -> Vec<Registration> {
     let options = TextDocumentChangeRegistrationOptions {
-        document_selector: Some(
-            [
-                "**/*.{py,pyi}".to_string(),
-                format!("**/{}", ancestor_project_file_glob()),
-            ]
-            .map(|pattern| DocumentFilter {
-                language: None,
-                scheme: Some("file".to_string()),
-                pattern: Some(pattern),
-            })
-            .to_vec(),
-        ),
+        document_selector: Some(files_matching(&[PYTHON_GLOB, &watched_project_file_glob()])),
         // `TextDocumentSyncKind::FULL`
         sync_kind: 1,
     };

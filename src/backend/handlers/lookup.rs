@@ -137,6 +137,20 @@ impl HydraLspBackend {
         doc: Document,
         job: impl FnOnce(&HydraDatabase, PythonConfig) -> T + Clone + Send + 'static,
     ) -> PoolOutcome<T> {
+        let version = doc.version(&snapshot.db);
+        self.run_job(pool, snapshot, |db| doc.version(db) == version, job)
+            .await
+    }
+
+    /// Run `job` on `pool`. If a write cancels it, it runs once more if `is_current` is then
+    /// true.
+    pub(super) async fn run_job<T: Send + 'static>(
+        &self,
+        pool: &OnceLock<rayon::ThreadPool>,
+        snapshot: SessionSnapshot,
+        is_current: impl Fn(&HydraDatabase) -> bool,
+        job: impl FnOnce(&HydraDatabase, PythonConfig) -> T + Clone + Send + 'static,
+    ) -> PoolOutcome<T> {
         let run = async |SessionSnapshot { db, python_config }| {
             let job = job.clone();
             let job = spawn_on_pool(pool, db, move |db| job(db, python_config));
@@ -144,10 +158,9 @@ impl HydraLspBackend {
             // cancellation: the request is stale.
             PoolOutcome::from_received(job.await)
         };
-        let version = doc.version(&snapshot.db);
         let outcome = run(snapshot).await;
         match (outcome, self.snapshot()) {
-            (PoolOutcome::Cancelled, Some(snapshot)) if doc.version(&snapshot.db) == version => {
+            (PoolOutcome::Cancelled, Some(snapshot)) if is_current(&snapshot.db) => {
                 run(snapshot).await
             }
             (outcome, _) => outcome,

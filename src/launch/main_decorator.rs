@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use ruff_db::files::File;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::{Decorator, Expr, Stmt};
 
@@ -10,8 +11,10 @@ use super::python_names::{PythonNames, argument};
 use crate::config::{SearchPathRoot, VersionBase, search_path_root};
 use crate::python::environment::PythonConfig;
 use crate::python::extract::has_unpacking;
+use crate::python::location::ClassRef;
 use crate::python::modules::module_file_for_config;
 use crate::python::reachable::parsed_file_for_config;
+use crate::structured_config::PythonModule;
 
 const MAIN: &str = "main";
 pub(super) const CONFIG_PATH: &str = "config_path";
@@ -157,6 +160,25 @@ pub fn hydra_main(
             function: function.to_string(),
         })?;
     Ok(read_decorator(&names, &path, function, decorator))
+}
+
+/// The class in the annotation of the config parameter of the `@hydra.main` function in `file`.
+/// `None` if the file has several of these functions.
+pub(crate) fn main_config_class(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
+) -> Option<ClassRef> {
+    let parsed = parsed_file_for_config(db, python, file);
+    let names = PythonNames::of(parsed.suite());
+    let functions = parsed.suite().iter().filter_map(Stmt::as_function_def_stmt);
+    let mut mains = functions.filter(|function| {
+        let mut decorators = function.decorator_list.iter();
+        decorators.any(|decorator| is_hydra_main(&names, decorator))
+    });
+    let main = mains.next().filter(|_| mains.next().is_none())?;
+    let annotation = main.parameters.iter().next()?.annotation()?;
+    PythonModule::new(db, python, file)?.class(annotation)
 }
 
 pub(super) fn is_hydra_main<'a>(names: &PythonNames<'a>, decorator: &'a Decorator) -> bool {

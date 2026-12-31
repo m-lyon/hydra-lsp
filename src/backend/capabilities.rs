@@ -64,6 +64,7 @@ feature_toggles! {
     semantic_tokens => "enableSemanticTokens", "semanticTokens",
     diagnostics => "enableDiagnostics", "diagnostics",
     rename => "enableRename", "rename",
+    references => "enableReferences", "references",
     config_store => "enableConfigStore", "configStore",
 }
 
@@ -225,6 +226,8 @@ pub(crate) struct ClientFeatures {
     pub(crate) prepare_rename: bool,
     /// Whether the server can ask for the text of files that are not YAML.
     pub(crate) document_registration: bool,
+    /// Whether the server can ask for references requests in files that are not YAML.
+    pub(crate) references_registration: bool,
     /// What the edit of a rename can hold.
     pub(crate) edits: ClientEdits,
 }
@@ -278,6 +281,12 @@ impl ClientFeatures {
                 .as_ref()
                 .and_then(|t| t.synchronization.as_ref())
                 .and_then(|s| s.dynamic_registration)
+                .unwrap_or(false),
+            references_registration: capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.references.as_ref())
+                .and_then(|r| r.dynamic_registration)
                 .unwrap_or(false),
             edits: ClientEdits {
                 document_changes,
@@ -417,6 +426,8 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
             work_done_progress_options: WorkDoneProgressOptions::default(),
         }),
         definition_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
         rename_provider: Some(match client.prepare_rename {
             true => OneOf::Right(RenameOptions {
                 prepare_provider: Some(true),
