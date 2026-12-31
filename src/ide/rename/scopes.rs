@@ -9,8 +9,8 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Position;
 
 use super::written::Written;
-use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, compose};
-use crate::compose::{in_hydra_group, override_key, resolve_default};
+use crate::compose::{ComposedConfig, Composition, FoundConfig, Inclusion, Resolution};
+use crate::compose::{ResolvedSearchPath, compose, in_hydra_group, override_key, resolve_default};
 use crate::config::{
     ConfigDocument, ConfigId, ConfigSearchPath, Context, EditorOpen, EntryCode, EntryPoint,
     OpenDocuments, OpenSet, Override, OverrideKind, SearchPathRoot, VersionBase, config_name,
@@ -22,10 +22,10 @@ use crate::context::{
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::launch::{workspace_launches, yaml_files};
+use crate::launch::{launch_texts, yaml_files};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
-use crate::yaml::{ContextDirectives, DefaultKind, RunDirective, utf16_len};
+use crate::yaml::{ContextDirectives, DefaultKind, RangedText, RunDirective, utf16_len};
 
 /// The search stops here.
 const MAX_SCOPES: usize = 5_000;
@@ -71,7 +71,7 @@ struct Explorer<'a> {
     /// A launch for each primary config and search path, by its context with no override.
     bases: Vec<Context>,
     base_ids: HashMap<Context, usize>,
-    /// The configs that a launch loads: its base, the override key and the file.
+    /// The configs that a launch loads: its base, the override key and [`chosen_name`].
     chosen: HashSet<(usize, String, String)>,
     loaded: HashSet<(usize, String)>,
     choices: Vec<Choice>,
@@ -117,21 +117,22 @@ pub(super) fn loads(scope: &Scope, path: &SystemPath) -> bool {
     scope.composition.loads(path) || scope.fragments.iter().any(|(own, _)| own.as_path() == path)
 }
 
-/// `doc` with no other config, for a file that no launch loads.
+/// The file `path` with no other config, for a file that no launch loads.
 pub(super) fn document_scope(
     db: &HydraDatabase,
     python: PythonConfig,
-    doc: Document,
+    path: &SystemPath,
+    document: ConfigDocument,
+    app: usize,
 ) -> Option<Scope> {
-    let path = doc.path(db)?;
-    let document = ConfigDocument::Open(doc);
     let parsed = document.parsed(db);
     let content = parsed.result().ok()?;
-    let composition = Composition::of_document(doc, path.to_path_buf(), content.tree.as_ref()?);
+    let composition =
+        Composition::of_document(document, path.to_path_buf(), content.tree.as_ref()?);
     let runs = content.context_directives.runs.iter();
     let shown = shown_path(db, python, path);
     Some(Scope {
-        app: usize::MAX,
+        app,
         context: None,
         composition: Arc::new(composition),
         search_path: ResolvedSearchPath::from_directories([]),
@@ -141,7 +142,7 @@ pub(super) fn document_scope(
 }
 
 /// The open YAML files, then those of the workspace.
-fn config_files(
+pub(super) fn config_files(
     db: &HydraDatabase,
     python: PythonConfig,
     open: &OpenSet,
@@ -162,7 +163,7 @@ fn config_files(
 
 /// Every launch that the config files, the project file and the Python files declare, with the
 /// texts that declare it.
-fn declared_launches(
+pub(super) fn declared_launches(
     db: &HydraDatabase,
     python: PythonConfig,
     open: &OpenSet,
@@ -215,25 +216,13 @@ fn declared_launches(
         }
     }
 
-    for launch in workspace_launches(db, python).values().flatten() {
-        let call = launch.call.to_string();
-        let written = |text: String| Written::in_call(text, call.clone());
+    for (file, launch, texts) in launch_texts(db, python) {
+        let written = |text: &RangedText| Written::in_python(db, python, file, text);
         let text = LaunchText {
-            config_names: launch
-                .context
-                .primary_config
-                .clone()
-                .map(written)
-                .into_iter()
-                .collect(),
-            overrides: launch
-                .context
-                .overrides
-                .iter()
-                .map(|item| written(item.to_string()))
-                .collect(),
+            config_names: texts.config_name.iter().map(written).collect(),
+            overrides: texts.overrides.iter().map(written).collect(),
         };
-        add(launch.context.clone(), text);
+        add(launch.context, text);
     }
     launches
 }
@@ -384,13 +373,12 @@ impl Explorer<'_> {
         let composition = &scope.composition;
         let legacy = scope.search_path.version_base().loads_yml();
         for (index, config) in composition.configs.iter().enumerate() {
-            let path = path_key(&config.path);
-            self.loaded.insert((base, path.clone()));
+            self.loaded.insert((base, path_key(&config.path)));
             if let Inclusion::Override(index) = config.included_by {
                 let item = &context.overrides[index];
                 let group = item.key.trim_matches('/').to_string();
                 let key = item.with_value("").to_string();
-                self.chosen.insert((base, key.clone(), path));
+                self.chosen.insert((base, key.clone(), chosen_name(config)));
                 self.add_choice(context, base, group, key, Some(index));
             }
             let Some(defaults) = config.defaults(self.db) else {
@@ -416,8 +404,7 @@ impl Explorer<'_> {
                         && *config == ConfigId(index as u32)
                         && *range == entry.range
                     {
-                        self.chosen
-                            .insert((base, key.clone(), path_key(&other.path)));
+                        self.chosen.insert((base, key.clone(), chosen_name(other)));
                     }
                 }
                 self.add_choice(context, base, path, key, None);
@@ -459,15 +446,24 @@ impl Explorer<'_> {
             let search_path = choice.context.resolve(self.db, self.python, &self.open);
             let is_wanted_group = choice.group.split('/').any(|part| part == self.wanted);
             let mut launches = Vec::new();
-            for option in options_of(self.db, &search_path, &choice.group) {
+            let store = search_path.store();
+            let mut options = options_of(self.db, &search_path, &choice.group);
+            options.extend(store.options(&choice.group).map(str::to_string));
+            for option in options {
                 let config_path = format!("{}/{option}", choice.group);
-                let Some(file) = search_path.find_config(self.db, &self.open, &config_path) else {
-                    continue;
-                };
-                let chosen = (choice.base, choice.key.clone(), path_key(&file.path));
-                let is_wanted = is_wanted_group || option == self.wanted;
-                if self.chosen.contains(&chosen) || !(is_wanted || self.is_relevant(file.document))
+                let is_stored = store.find(&config_path).is_some();
+                let (name, is_relevant) = match search_path.find(self.db, &self.open, &config_path)
                 {
+                    Some(FoundConfig::File(file)) => (
+                        path_key(&file.path),
+                        is_stored || self.is_relevant(file.document),
+                    ),
+                    Some(FoundConfig::Stored(_)) => (config_path, true),
+                    None => continue,
+                };
+                let chosen = (choice.base, choice.key.clone(), name);
+                let is_wanted = is_wanted_group || option == self.wanted;
+                if self.chosen.contains(&chosen) || !(is_wanted || is_relevant) {
                     continue;
                 }
                 let mut context = choice.context.clone();
@@ -639,6 +635,14 @@ impl Explorer<'_> {
             self.launch(context, Vec::new())?;
         }
         ControlFlow::Continue(())
+    }
+}
+
+/// One Python file can store several configs, so its path does not identify a stored config.
+fn chosen_name(config: &ComposedConfig) -> String {
+    match config.document {
+        ConfigDocument::Python(_) => config.config_path.clone(),
+        _ => path_key(&config.path),
     }
 }
 

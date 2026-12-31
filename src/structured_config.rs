@@ -10,14 +10,14 @@ use ruff_db::files::File;
 use ruff_db::source::{SourceText, line_index, source_text};
 use ruff_python_ast as ast;
 use ruff_python_ast::Expr;
-use ruff_source_file::{LineIndex, PositionEncoding};
-use ruff_text_size::{TextRange, TextSize};
-use tower_lsp::lsp_types::{Position, Range};
+use ruff_source_file::LineIndex;
+use ruff_text_size::TextRange;
+use tower_lsp::lsp_types::Range;
 use ty_module_resolver::ResolverEnvironment;
 
 use crate::config::{Assignment, ComposedNode, Source, TypeHint};
 use crate::python::environment::{PythonConfig, resolver_environment};
-use crate::python::location::ClassRef;
+use crate::python::location::{ClassRef, lsp_range};
 use crate::python::mro::resolve_base_class;
 use crate::python::reachable::FileDefinitions;
 
@@ -81,16 +81,7 @@ impl<'db> PythonModule<'db> {
     }
 
     pub(crate) fn range(&self, range: TextRange) -> Range {
-        let position = |offset: TextSize| {
-            let location =
-                self.lines
-                    .source_location(offset, self.text.as_str(), PositionEncoding::Utf16);
-            Position::new(
-                location.line.to_zero_indexed() as u32,
-                location.character_offset.to_zero_indexed() as u32,
-            )
-        };
-        Range::new(position(range.start()), position(range.end()))
+        lsp_range(range, &self.lines, self.text.as_str())
     }
 
     fn source(&self, range: TextRange) -> Source {

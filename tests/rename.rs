@@ -1,173 +1,11 @@
 mod common;
 
-use std::collections::BTreeMap;
-
 use tower_lsp::lsp_types::request::{PrepareRenameRequest, Rename};
 use tower_lsp::lsp_types::*;
 
 use crate::common::files::{LAUNCHER, PROJECT, write_venv};
+use crate::common::rename::{launched, position, rename, shown, start, with_files, workspace};
 use crate::common::*;
-
-/// A server for a workspace with `files`, with a client that can rename files if `rename_files`.
-async fn workspace(files: &[(&str, &str)], rename_files: bool) -> TestContext {
-    let mut ctx = with_files(files);
-    start(&mut ctx, rename_files).await;
-    ctx
-}
-
-fn with_files(files: &[(&str, &str)]) -> TestContext {
-    let ctx = TestContext::new(TestWorkspace::Simple);
-    for entry in std::fs::read_dir(ctx.workspace.path()).unwrap() {
-        let path = entry.unwrap().path();
-        match path.is_dir() {
-            true => std::fs::remove_dir_all(path).unwrap(),
-            false => std::fs::remove_file(path).unwrap(),
-        }
-    }
-    for (path, text) in files {
-        ctx.write(path, text);
-    }
-    ctx
-}
-
-async fn start(ctx: &mut TestContext, rename_files: bool) {
-    let interpreter = ctx.workspace.path().join(".venv");
-    let settings = serde_json::json!({ "pythonInterpreter": interpreter.to_str().unwrap() });
-    let mut params = ctx.initialize_params(Default::default(), Some(settings));
-    let workspace = params.capabilities.workspace.as_mut().unwrap();
-    workspace.workspace_edit = Some(WorkspaceEditClientCapabilities {
-        document_changes: Some(true),
-        resource_operations: rename_files.then(|| vec![ResourceOperationKind::Rename]),
-        ..Default::default()
-    });
-    params.capabilities.text_document.as_mut().unwrap().rename = Some(RenameClientCapabilities {
-        prepare_support: Some(true),
-        ..Default::default()
-    });
-    ctx.request::<request::Initialize>(params).await;
-    ctx.notify::<notification::Initialized>(InitializedParams {})
-        .await;
-}
-
-/// `PROJECT` and `LAUNCHER` with `files` in `conf`.
-async fn launched(files: &[(&str, &str)]) -> TestContext {
-    let launcher = LAUNCHER.replace("VERSION", "None");
-    let mut all = vec![
-        ("launch.py".to_string(), launcher.as_str()),
-        ("hydrust.toml".to_string(), PROJECT),
-    ];
-    all.extend(
-        files
-            .iter()
-            .map(|(path, text)| (format!("conf/{path}"), *text)),
-    );
-    let all: Vec<_> = all
-        .iter()
-        .map(|(path, text)| (path.as_str(), *text))
-        .collect();
-    workspace(&all, true).await
-}
-
-/// The position of `|` in `cursor`, a part of the text of `path`.
-fn position(text: &str, cursor: &str) -> Position {
-    let before = cursor.find('|').expect("a cursor");
-    let part = cursor.replace('|', "");
-    let found: Vec<_> = text.match_indices(&part).collect();
-    assert_eq!(found.len(), 1, "{part:?} in {text}");
-    let offset = found[0].0 + before;
-    let line = text[..offset].matches('\n').count();
-    let start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
-    Position::new(line as u32, (offset - start) as u32)
-}
-
-/// Open `path` and rename the name at `cursor`. Gives each line that changes, then each file
-/// that gets a new name.
-async fn rename(
-    ctx: &mut TestContext,
-    path: &str,
-    cursor: &str,
-    new_name: &str,
-) -> Result<Vec<String>, String> {
-    let text = ctx.read(path);
-    ctx.open_document(path, text.clone()).await;
-    let params = RenameParams {
-        text_document_position: ctx.cursor(path, position(&text, cursor)),
-        new_name: new_name.to_string(),
-        work_done_progress_params: Default::default(),
-    };
-    let edit = ctx.try_request::<Rename>(params).await?;
-    Ok(edit.map_or_else(|| vec!["none".to_string()], |edit| changes(ctx, edit)))
-}
-
-/// The messages that the server showed, after at least one.
-async fn shown(ctx: &mut TestContext) -> &[String] {
-    if ctx.shown.is_empty() {
-        let shown = ctx.recv_until(|message| message["method"] == "window/showMessage");
-        let shown = shown.await.pop().unwrap();
-        ctx.shown
-            .push(shown["params"]["message"].as_str().unwrap().to_string());
-    }
-    &ctx.shown
-}
-
-fn changes(ctx: &TestContext, edit: WorkspaceEdit) -> Vec<String> {
-    let root = ctx.workspace.path().to_path_buf();
-    let relative = |uri: &Url| {
-        let path = uri.to_file_path().unwrap();
-        let path = path.strip_prefix(&root).unwrap();
-        path.to_str().unwrap().replace('\\', "/")
-    };
-    let mut changes = Vec::new();
-    let mut files = Vec::new();
-    let mut texts: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
-    for (uri, edits) in edit.changes.unwrap_or_default() {
-        texts.insert(relative(&uri), edits);
-    }
-    if let Some(operations) = edit.document_changes {
-        let operations = match operations {
-            DocumentChanges::Edits(edits) => edits
-                .into_iter()
-                .map(DocumentChangeOperation::Edit)
-                .collect(),
-            DocumentChanges::Operations(operations) => operations,
-        };
-        for operation in operations {
-            match operation {
-                DocumentChangeOperation::Edit(edit) => {
-                    assert!(files.is_empty(), "text edits come before file renames");
-                    let edits = edit.edits.into_iter().map(|edit| match edit {
-                        OneOf::Left(edit) => edit,
-                        OneOf::Right(edit) => edit.text_edit,
-                    });
-                    texts.insert(relative(&edit.text_document.uri), edits.collect());
-                }
-                DocumentChangeOperation::Op(ResourceOp::Rename(file)) => {
-                    let (old, new) = (relative(&file.old_uri), relative(&file.new_uri));
-                    files.push(format!("{old} -> {new}"));
-                }
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-    }
-    for (path, mut edits) in texts {
-        let mut lines: Vec<String> = ctx.read(&path).lines().map(str::to_string).collect();
-        edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start));
-        let mut changed: Vec<usize> = Vec::new();
-        for edit in edits {
-            let line = edit.range.start.line as usize;
-            let (start, end) = (edit.range.start.character, edit.range.end.character);
-            lines[line].replace_range(start as usize..end as usize, &edit.new_text);
-            changed.push(line);
-        }
-        changed.sort();
-        changed.dedup();
-        for line in changed {
-            changes.push(format!("{path}:{}: {}", line + 1, lines[line].trim()));
-        }
-    }
-    changes.extend(files);
-    changes
-}
 
 const MYSQL: &str = "host: localhost\nport: 3306\nurl: ${.host}:${db.port}\n";
 
@@ -385,8 +223,7 @@ async fn a_name_that_python_or_hydra_defines_stays() {
     );
     let config = "conf/config.yaml";
     for (cursor, new_name, message) in [
-        ("wid|th", "w", "`width` is an argument of `net.Net`"),
-        ("net|.Net", "w", "`_target_` names Python code"),
+        ("net|.Net", "w", "hydrust does not rename modules"),
         ("_tar|get_", "w", "Hydra defines `_target_`"),
         ("def|aults", "w", "Hydra defines `defaults`"),
         ("hyd|ra:", "w", "Hydra defines `hydra`"),
@@ -396,7 +233,7 @@ async fn a_name_that_python_or_hydra_defines_stays() {
         ("oth|er", "true", "YAML does not read `true` as a string"),
         ("oth|er", "_self_", "Hydra defines `_self_`"),
         ("my|sql", "other", "`conf/db/other.yaml` already exists"),
-        ("stor|ed", "w", "in `ConfigStore`"),
+        ("wid|th", "a-b", "`a-b` is not a valid name in Python"),
     ] {
         let found = rename(&mut ctx, config, cursor, new_name).await;
         let error = found.expect_err(cursor);
@@ -431,7 +268,7 @@ async fn a_client_without_file_renames_renames_the_file_first() {
 }
 
 #[tokio::test]
-async fn a_compose_call_keeps_the_old_name_and_a_message_says_so() {
+async fn a_compose_call_changes() {
     let files = [
         (
             "test_app.py",
@@ -445,10 +282,9 @@ async fn a_compose_call_keeps_the_old_name_and_a_message_says_so() {
     let expected = [
         "conf/db/mysql.yaml:2: p: 3306",
         "conf/db/mysql.yaml:3: url: ${.host}:${db.p}",
+        "test_app.py:5: compose(\"config\", overrides=[\"db.p=1\"])",
     ];
     assert_eq!(found.unwrap(), expected);
-    let message = "hydrust does not change Python code. Change `port` to `p` in the Hydra calls at test_app.py:5.";
-    assert_eq!(shown(&mut ctx).await, [message]);
 }
 
 #[tokio::test]
@@ -957,7 +793,7 @@ async fn quoted_and_merged_keys_change() {
 }
 
 #[tokio::test]
-async fn a_stored_config_keeps_its_names() {
+async fn a_stored_config_changes_with_the_files() {
     let app = "from dataclasses import dataclass, field\nimport hydra\nfrom hydra.core.config_store import ConfigStore\n\n@dataclass\nclass Db:\n    port: int = 1\n\n@dataclass\nclass Config:\n    db: Db = field(default_factory=Db)\n\ncs = ConfigStore.instance()\ncs.store(name='schema', node=Config)\n\n@hydra.main(version_base=None, config_path='conf', config_name='config')\ndef main(cfg): ...\n";
     let files = [
         ("app.py", app),
@@ -968,11 +804,22 @@ async fn a_stored_config_keeps_its_names() {
         ("conf/srv/mine.yaml", "own: 3\n"),
     ];
     let mut ctx = workspace(&files, true).await;
-    for cursor in ["d|b:", "po|rt: 2", "sche|ma"] {
-        let error = rename(&mut ctx, "conf/config.yaml", cursor, "new").await;
-        let error = error.unwrap_err();
-        assert!(error.contains("The call at app.py:14 stores"), "{error}");
-    }
+    let config = "conf/config.yaml";
+    let found = rename(&mut ctx, config, "d|b:", "new").await;
+    let expected = [
+        "app.py:11: new: Db = field(default_factory=Db)",
+        "conf/config.yaml:4: new:",
+    ];
+    assert_eq!(found.unwrap(), expected);
+    let found = rename(&mut ctx, config, "po|rt: 2", "new").await;
+    let expected = ["app.py:7: new: int = 1", "conf/config.yaml:5: new: 2"];
+    assert_eq!(found.unwrap(), expected);
+    let found = rename(&mut ctx, config, "sche|ma", "new").await;
+    let expected = [
+        "app.py:14: cs.store(name='new', node=Config)",
+        "conf/config.yaml:2: - new",
+    ];
+    assert_eq!(found.unwrap(), expected);
     let expected: &[&str] = &[
         "conf/config.yaml:9: new: 1,2",
         "conf/srv/mine.yaml:1: new: 3",

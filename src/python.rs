@@ -13,6 +13,7 @@ pub(crate) mod members;
 pub(crate) mod model;
 pub(crate) mod modules;
 pub(crate) mod mro;
+pub(crate) mod names;
 pub(crate) mod reachable;
 mod resolve;
 mod stub_mapping;

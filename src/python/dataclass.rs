@@ -9,6 +9,7 @@ use ty_module_resolver::ResolverEnvironment;
 
 use super::extract::{expr_to_string, has_unpacking};
 use super::import_resolver::ImportResolver;
+use super::location::ClassRef;
 use super::model::{FunctionSignature, ParameterInfo, ParameterKind, SourceRange};
 use super::modules::module_name;
 use super::mro::{ClassKey, parent_keys};
@@ -139,6 +140,14 @@ pub(super) fn generated_init<'db>(
     }))
 }
 
+pub(super) fn is_dataclass(
+    db: &dyn ty_python_semantic::Db,
+    class: &ClassRef,
+    environment: ResolverEnvironment<'_>,
+) -> bool {
+    ClassSource::new(db, class.file, environment).is_dataclass(&class.name)
+}
+
 /// A dataclass that hydrust cannot read all the fields of.
 pub(super) struct Unreadable;
 
@@ -219,9 +228,7 @@ impl<'db> ClassSource<'db> {
     }
 
     fn class(&self, name: &str) -> Option<&ast::StmtClassDef> {
-        self.definitions.find_for_name(name, |scope| {
-            self.definitions.classes(scope, name).into_iter().next()
-        })
+        self.definitions.class_statement(name)
     }
 
     fn is_dataclass(&self, name: &str) -> bool {

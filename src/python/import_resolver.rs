@@ -160,7 +160,7 @@ impl<'db> ImportResolver<'db> {
 
     /// The file an import of `module` at `level` names, as seen from `from`:
     /// relative to `from` when `level > 0`, else through the search paths.
-    fn module_file(&self, from: File, module: &str, level: u32) -> Option<File> {
+    pub(super) fn module_file(&self, from: File, module: &str, level: u32) -> Option<File> {
         if level > 0 {
             self.resolve_relative_module_file(from, Some(module), level)
         } else {
@@ -277,6 +277,31 @@ impl<'db> ImportResolver<'db> {
             file,
             name: name.unwrap_or_else(|| symbol_name.to_string()),
         })
+    }
+
+    /// Resolve `path`, such as `nn.Module`, whose first part names a module that `file` imports.
+    pub(super) fn resolve_attribute(&self, file: File, path: &str) -> Option<ResolvedSymbol> {
+        let (owner, symbol) = path.rsplit_once('.')?;
+        let (name, rest) = owner.split_once('.').unwrap_or((owner, ""));
+        let imports = Self::find_imports_for_symbol(&self.definitions(file), name);
+        let module = imports.into_iter().find_map(|import| {
+            let (mut module, level) = match import {
+                ImportInfo::FromImport {
+                    module,
+                    name,
+                    level,
+                } => match module.is_empty() {
+                    true => (name, level),
+                    false => (format!("{module}.{name}"), level),
+                },
+                ImportInfo::Import { module } => (module, 0),
+            };
+            if !rest.is_empty() {
+                module = format!("{module}.{rest}");
+            }
+            self.module_file(file, &module, level)
+        })?;
+        self.resolve_symbol(module, symbol)
     }
 
     /// One hop of [`Self::resolve_symbol`], with the depth limit and cycle
@@ -524,7 +549,7 @@ fn local_name(alias: &ast::Alias) -> &str {
 }
 
 /// The module of `from <module> import ...`, empty for `from . import ...`.
-fn from_module(import_from: &ast::StmtImportFrom) -> String {
+pub(super) fn from_module(import_from: &ast::StmtImportFrom) -> String {
     import_from
         .module
         .as_ref()
@@ -777,6 +802,41 @@ mod tests {
             "got {file_path:?}"
         );
         assert_eq!(symbol_name, "X");
+    }
+
+    #[test]
+    fn an_attribute_of_an_imported_module_resolves() {
+        let (_temp, root) = lazy_export_fixture("", "ExportedClass");
+        let user = root.join("example_pkg").join("user.py");
+        for (import, path) in [
+            (
+                "import example_pkg._implementation as impl",
+                "impl.ExportedClass",
+            ),
+            (
+                "import example_pkg as pkg",
+                "pkg._implementation.ExportedClass",
+            ),
+            (
+                "from example_pkg import _implementation",
+                "_implementation.ExportedClass",
+            ),
+            (
+                "from . import _implementation as impl",
+                "impl.ExportedClass",
+            ),
+        ] {
+            write_file(&user, &format!("{import}\n"));
+            let db = test_db();
+            let resolver = resolver_for(&db, std::slice::from_ref(&root));
+            let found = resolver.resolve_attribute(system_file(&db, &user), path);
+            let found = found.expect(import);
+            assert_eq!(found.name, "ExportedClass");
+            assert!(
+                disk_path(&db, found.file).ends_with("_implementation.py"),
+                "{import}"
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use ruff_db::files::File;
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
 use ruff_python_ast::{self as ast, Stmt};
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_module_resolver::ResolverEnvironment;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::scope::{NodeWithScopeRef, ScopeId};
@@ -91,6 +91,19 @@ impl<'db> FileDefinitions<'db> {
     /// order. Imports are not followed.
     pub(crate) fn definitions(&self, scope: ScopeId<'db>, name: &str) -> Vec<Definition<'db>> {
         reachable_definitions(self.db, scope, name)
+    }
+
+    /// The ranges of `name` where a statement may give it a value in `scope`. A star import does
+    /// not have the name, and neither has `from .name import other`.
+    pub(super) fn name_ranges(&self, scope: ScopeId<'db>, name: &str) -> Vec<TextRange> {
+        let definitions = self.definitions(scope, name).into_iter();
+        let ranges = definitions.filter_map(|definition| match definition.kind(self.db) {
+            DefinitionKind::StarImport(_) | DefinitionKind::ImportFromSubmodule(_) => None,
+            DefinitionKind::Import(import) => Some(bound_name(import.alias(&self.parsed))),
+            DefinitionKind::ImportFrom(import) => Some(bound_name(import.alias(&self.parsed))),
+            kind => Some(kind.target_range(&self.parsed)),
+        });
+        ranges.collect()
     }
 
     /// The names that `scope` binds, also those that are not reachable.
@@ -218,6 +231,11 @@ impl<'db> FileDefinitions<'db> {
         }
     }
 
+    /// The first reachable `class` statement of `name`.
+    pub(super) fn class_statement(&self, name: &str) -> Option<&ast::StmtClassDef> {
+        self.find_for_name(name, |scope| self.classes(scope, name).into_iter().next())
+    }
+
     /// The number of reachable `class` statements named `name` in all the
     /// file's scopes.
     pub(super) fn count_classes(&self, name: &str) -> usize {
@@ -281,6 +299,17 @@ impl<'db> FileDefinitions<'db> {
         }
         ControlFlow::Continue(())
     }
+}
+
+/// The name that `alias` binds, without the rest of a dotted module.
+fn bound_name(alias: &ast::Alias) -> TextRange {
+    let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+    let name = bound.as_str();
+    let length = name.split('.').next().unwrap_or(name).len();
+    TextRange::at(
+        bound.start(),
+        TextSize::try_from(length).unwrap_or_default(),
+    )
 }
 
 /// An import statement's alias that binds a name.

@@ -184,11 +184,12 @@ impl PythonModule<'_> {
             }
             "II" if others.is_empty() => {
                 let path = self.value_at(value, depth + 1);
+                let path_source = path.source;
                 Some(path.scalar().map_or_else(
                     || unread(source),
                     |path| {
                         let text = format!("${{{}}}", path.text);
-                        ComposedNode::untyped(source, schema::string(&text))
+                        ComposedNode::untyped(path_source, schema::string(&text))
                     },
                 ))
             }

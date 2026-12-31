@@ -3,11 +3,16 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range as Span;
 
+use ruff_db::files::File;
+use ruff_db::source::{line_index, source_text};
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use tower_lsp::lsp_types::Range;
+use ruff_python_ast::Expr;
+use ruff_python_ast::visitor::{Visitor, walk_expr};
+use ruff_text_size::{Ranged, TextRange};
+use tower_lsp::lsp_types::{Position, Range};
 
 use super::scopes::{LaunchText, Scope};
-use super::written::{Site, Written, span_in, text_in};
+use super::written::{Site, Written, span_in, text_in, text_range};
 use crate::compose::{ComposedConfig, Inclusion, NamedKey, is_dynamic};
 use crate::config::{
     ComposedKind, ComposedNode, ConfigDocument, ConfigId, Override, OverrideKind, Source,
@@ -16,17 +21,24 @@ use crate::config::{
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::{launch_label, shown_path};
-use crate::ide::signature_help::keyword_parameter;
-use crate::ide::target_definition::definition;
-use crate::launch::StoredConfig;
+use crate::launch::{StoreCall, StoreTexts, store_texts};
 use crate::python::environment::PythonConfig;
-use crate::structured_config::structured_class;
+use crate::python::location::ClassRef;
+use crate::python::names::{NameFinder, Named, Parameters, Symbol};
+use crate::python::reachable::parsed_file_for_config;
 use crate::yaml::{
     ConfigEntry, ConfigNode, DEFAULTS_KEY, DefaultKind, DefaultsEntry, GLOBAL_PACKAGE,
     GROUP_PACKAGE, HERE_PACKAGE, HYDRA_KEY, InterpolationKind, InterpolationPath, NAME_PACKAGE,
-    NodeKind, RangedText, TARGET_KEY, interpolations, normalize_config_path, utf16_len,
+    NodeKind, RangedText, Scalar, TARGET_KEY, interpolations, normalize_config_path, utf16_len,
 };
 
+/// The functions whose argument `path` names Python code.
+const GETTERS: [&str; 4] = [
+    "hydra.utils.get_class",
+    "hydra.utils.get_method",
+    "hydra.utils.get_object",
+    "hydra.utils.get_static_method",
+];
 /// The Hydra keys whose keys are overrides.
 const SWEEPER_KEYS: [&str; 2] = ["params", "search_space"];
 
@@ -39,6 +51,10 @@ pub(super) enum Name {
     Group(String),
     /// The path of a config from the root of the search path.
     Option(String),
+    /// A name of the Python code.
+    Python(Symbol),
+    /// The start of a `_target_` that names nothing in the Python code.
+    Unresolved(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -48,7 +64,12 @@ pub(super) struct Mention {
     /// `None` if hydrust does not know what the text names.
     pub(super) name: Option<Name>,
     pub(super) site: Site,
+    /// Whether hydrust knows that the site has this name.
+    pub(super) is_certain: bool,
 }
+
+/// The app of the names that are the same in every launch.
+pub(super) const EVERY_APP: usize = usize::MAX;
 
 /// Collects each place that has the name `wanted`, in each launch. With no name, it collects
 /// every name of one file.
@@ -66,8 +87,9 @@ pub(super) struct Mentions<'a> {
     /// The names of that scope.
     names: HashSet<Name>,
     known: HashSet<Mention>,
-    /// Whether each `_target_` has an argument `wanted`.
-    targets: HashMap<String, bool>,
+    /// The parameters `wanted` of each `_target_`.
+    targets: HashMap<String, Parameters>,
+    stores: HashMap<File, Vec<StoreTexts>>,
 }
 
 impl<'a> Mentions<'a> {
@@ -88,6 +110,7 @@ impl<'a> Mentions<'a> {
             names: HashSet::new(),
             known: HashSet::new(),
             targets: HashMap::new(),
+            stores: HashMap::new(),
         }
     }
 
@@ -112,15 +135,35 @@ impl<'a> Mentions<'a> {
     }
 
     fn add(&mut self, name: impl Into<Option<Name>>, site: Site) {
+        self.insert(self.app, name.into(), site, true);
+    }
+
+    fn insert(&mut self, app: usize, name: Option<Name>, site: Site, is_certain: bool) {
+        let app = match name {
+            Some(Name::Python(_) | Name::Unresolved(_)) => EVERY_APP,
+            _ => app,
+        };
         let mention = Mention {
-            app: self.app,
-            name: name.into(),
+            app,
+            name,
             site,
+            is_certain,
         };
         self.names.extend(mention.name.clone());
         if self.known.insert(mention.clone()) {
             self.found.push(mention);
         }
+    }
+
+    /// Add a place of the Python name `symbol`.
+    pub(super) fn add_python(&mut self, symbol: Symbol, site: Site) {
+        self.insert(EVERY_APP, Some(Name::Python(symbol)), site, true);
+    }
+
+    /// Make `name` change together with the Python name `symbol`.
+    fn link(&mut self, name: Name, symbol: Symbol, is_certain: bool) {
+        self.insert(self.app, Some(name), Site::Symbol(symbol), is_certain);
+        self.add_python(symbol, Site::Symbol(symbol));
     }
 
     fn shown(&self, path: &SystemPath) -> String {
@@ -153,6 +196,7 @@ impl<'a> Mentions<'a> {
                 }
                 return;
             }
+            Name::Python(_) | Name::Unresolved(_) => return,
             Name::Group(path) => (path, None),
             Name::Option(path) => {
                 let file_name = scope.search_path.version_base().file_name(path);
@@ -166,6 +210,15 @@ impl<'a> Mentions<'a> {
             self.add(name, Site::Blocked(reason));
             return;
         }
+        let store = scope.search_path.store();
+        let stored_call = |path: &str| {
+            if extension.is_none() {
+                return store.call_below(path).map(StoreCall::to_string);
+            }
+            let configs = store.find(path)?.into_configs();
+            configs.first().map(|config| config.call.to_string())
+        };
+        let is_stored = stored_call(path).is_some();
         let mut found = Vec::new();
         for directory in scope.search_path.directories().iter().flatten() {
             let relative = match &extension {
@@ -177,10 +230,8 @@ impl<'a> Mentions<'a> {
                 Some(_) => system.is_file(&full),
                 None => system.is_directory(&full),
             };
-            if !exists {
-                continue;
-            }
             if let Some(new_name) = self.new_name
+                && (exists || is_stored)
                 && let Some(parent) = full.parent()
             {
                 let new = match &extension {
@@ -192,54 +243,243 @@ impl<'a> Mentions<'a> {
                     found.push(Site::Blocked(reason));
                 }
             }
-            found.push(match &extension {
-                Some(_) => Site::File(full),
-                None => Site::Directory(full),
-            });
-        }
-        let store = scope.search_path.store();
-        if extension.is_some() {
-            let stored = store.find(path).map(|stored| stored.into_configs());
-            for config in stored.unwrap_or_default() {
-                found.push(stored_site(&config, path));
+            if exists {
+                found.push(match &extension {
+                    Some(_) => Site::File(full),
+                    None => Site::Directory(full),
+                });
             }
-        } else if let Some(config) = store.config_below(path) {
-            found.push(stored_site(config, path));
+        }
+        if let Some(new_name) = self.new_name
+            && (is_stored || !found.is_empty())
+        {
+            let new = normalize_config_path(&format!("{}/{new_name}", parent_group(path)));
+            if new != *path
+                && let Some(call) = stored_call(&new)
+            {
+                let reason = format!("The call at {call} already stores `{new}`");
+                found.push(Site::Blocked(reason));
+            }
+        }
+        let unread = store.unread_calls(path, extension.is_none());
+        for call in unread {
+            if self.is_in_file(call) {
+                found.push(Site::Call(call.to_string()));
+            }
         }
         for site in found {
             self.add(name.clone(), site);
         }
     }
 
-    /// Whether the call of `target` has an argument with the wanted name.
-    fn is_argument(&mut self, target: &str, name: &str) -> bool {
-        if let Some(found) = self.targets.get(target) {
-            return *found;
+    /// Whether the file of `call` has the wanted name.
+    fn is_in_file(&self, call: &StoreCall) -> bool {
+        let text = source_text(self.db, call.location.file);
+        self.wanted
+            .is_some_and(|wanted| text.as_str().contains(wanted))
+    }
+
+    /// Where `call` writes its arguments.
+    fn store_texts(&mut self, call: &StoreCall) -> Option<StoreTexts> {
+        let file = call.location.file;
+        let texts = self.stores.entry(file);
+        let texts = texts.or_insert_with(|| store_texts(self.db, self.python, file));
+        texts
+            .iter()
+            .find(|texts| texts.call.location.range == call.location.range)
+            .cloned()
+    }
+
+    /// Make the key `name` change with the parameter that it gives to the call of `target`.
+    fn argument(&mut self, name: &Name, target: &str, wanted: &str) {
+        let (db, python) = (self.db, self.python);
+        let found = self.targets.entry(target.to_string());
+        let found = found
+            .or_insert_with(|| NameFinder::new(db, python).parameters(target, wanted))
+            .clone();
+        for symbol in &found.symbols {
+            self.link(name.clone(), *symbol, !found.is_variadic);
         }
-        let found = definition(self.db, self.python, target, |found| {
-            let info = &found.definition_info;
-            let Some(signature) = info.call_signature() else {
-                return false;
+        if found.is_variadic {
+            self.add(name.clone(), Site::Variadic(target.to_string()));
+        }
+    }
+
+    /// Make the key `name` change with the field `wanted` of the dataclass `class`.
+    fn field(&mut self, name: &Name, class: &ClassRef, wanted: &str) {
+        for symbol in NameFinder::new(self.db, self.python).fields(class, wanted) {
+            self.link(name.clone(), symbol, true);
+        }
+    }
+
+    /// Add the key `name`, which `file` writes at `range`: a name or a string.
+    fn python_key(&mut self, name: &Name, file: File, range: Range, wanted: &str) {
+        let text = source_text(self.db, file);
+        let own = text_in(text.as_str(), range);
+        if !own.is_some_and(|own| own == wanted || own.ends_with(['"', '\''])) {
+            // The class or the call that gives the whole node.
+            return;
+        }
+        let symbol = Symbol {
+            file,
+            range: text_range(range, &line_index(self.db, file), text.as_str()),
+        };
+        // For a positional argument, `range` is the place of the value.
+        let mut finder = PositionalFinder {
+            range: symbol.range,
+            is_found: false,
+        };
+        finder.visit_body(parsed_file_for_config(self.db, self.python, file).suite());
+        if finder.is_found {
+            return;
+        }
+        if own == Some(wanted) {
+            self.link(name.clone(), symbol, true);
+            return;
+        }
+        let quoted = Range::new(
+            Position::new(range.start.line, range.start.character + 1),
+            Position::new(range.end.line, range.end.character.saturating_sub(1)),
+        );
+        let written = RangedText {
+            text: wanted.to_string(),
+            range: quoted,
+        };
+        let site = Written::in_python(self.db, self.python, file, &written).site(0..wanted.len());
+        self.add(name.clone(), site);
+    }
+
+    /// The names in `text`, a dotted path of the Python code. With `is_target`, it is a
+    /// `_target_`, so it names Python code also if hydrust does not find that code.
+    pub(super) fn dotted_path(
+        &mut self,
+        text: &str,
+        is_target: bool,
+        is_certain: bool,
+        site: &dyn Fn(Span<usize>) -> Site,
+    ) {
+        if is_dynamic(text) || !is_target && !text.contains('.') {
+            return;
+        }
+        for part in text.split('.') {
+            if part.is_empty() || !self.wants(part) {
+                continue;
+            }
+            let span = span_in(text, part);
+            let path = &text[..span.end];
+            let site = site(span);
+            if self.wanted.is_none() {
+                if is_target {
+                    self.insert(EVERY_APP, None, site, true);
+                }
+                continue;
+            }
+            match NameFinder::new(self.db, self.python).named(path) {
+                Named::Symbols(symbols) => {
+                    for symbol in symbols {
+                        let name = Some(Name::Python(symbol));
+                        self.insert(EVERY_APP, name, site.clone(), is_certain);
+                    }
+                }
+                Named::Module if is_target => {
+                    let reason =
+                        format!("`{path}` is a module, and hydrust does not rename modules");
+                    let name = Some(Name::Unresolved(path.to_string()));
+                    self.insert(EVERY_APP, name.clone(), site, true);
+                    self.insert(EVERY_APP, name, Site::Blocked(reason), true);
+                }
+                Named::Unknown if is_target => {
+                    let name = Some(Name::Unresolved(path.to_string()));
+                    self.insert(EVERY_APP, name, site, is_certain);
+                }
+                Named::Module | Named::Unknown => {}
+            }
+        }
+    }
+
+    /// The Python names in the values of the config file `path`.
+    pub(super) fn targets(&mut self, path: &SystemPath, document: ConfigDocument) {
+        let parsed = document.parsed(self.db);
+        if let Ok(content) = parsed.result()
+            && let Some(tree) = &content.tree
+        {
+            let shown = self.shown(path);
+            self.targets_of(path, &shown, tree);
+        }
+    }
+
+    fn targets_of(&mut self, path: &SystemPath, shown: &str, node: &ConfigNode) {
+        match &node.kind {
+            NodeKind::Mapping(entries) => {
+                let target = node
+                    .entry(TARGET_KEY)
+                    .and_then(|entry| entry.value.scalar());
+                let is_getter = target.is_some_and(|it| GETTERS.contains(&it.text.as_str()));
+                for entry in entries {
+                    let key = entry.key_text();
+                    let is_target = key == Some(TARGET_KEY) || is_getter && key == Some("path");
+                    match entry.value.scalar() {
+                        Some(scalar) => self.target(path, shown, &entry.value, scalar, is_target),
+                        None => self.targets_of(path, shown, &entry.value),
+                    }
+                }
+            }
+            NodeKind::Sequence(items) => {
+                for item in items {
+                    self.targets_of(path, shown, item);
+                }
+            }
+            NodeKind::Scalar(scalar) => self.target(path, shown, node, scalar, false),
+            NodeKind::Other => {}
+        }
+    }
+
+    fn target(
+        &mut self,
+        path: &SystemPath,
+        shown: &str,
+        node: &ConfigNode,
+        scalar: &Scalar,
+        is_target: bool,
+    ) {
+        let text = RangedText {
+            text: scalar.text.clone(),
+            range: scalar.text_range(node.range).unwrap_or(node.range),
+        };
+        let written = Written::in_file(path, shown, &text);
+        self.dotted_path(&text.text, is_target, is_target, &|span| written.site(span));
+    }
+
+    /// The Python names in the overrides of a launch.
+    pub(super) fn override_targets(&mut self, text: &LaunchText) {
+        for item in &text.overrides {
+            let Some((key, value)) = item.text.split_once('=') else {
+                continue;
             };
-            let skipped = usize::from(info.implicit_param().is_some());
-            let mut overloads = signature.overloads.iter().chain([signature]);
-            overloads.any(|signature| {
-                let parameters: Vec<_> = signature.parameters.iter().skip(skipped).collect();
-                keyword_parameter(&parameters, name)
-                    .is_some_and(|index| !parameters[index].is_variadic())
-            })
-        });
-        let found = found.unwrap_or(false);
-        self.targets.insert(target.to_string(), found);
-        found
+            let value = unquote(value.trim());
+            let is_target = key.rsplit('.').next() == Some(TARGET_KEY);
+            let start = span_in(&item.text, value).start;
+            self.dotted_path(value, is_target, is_target, &|span| {
+                item.site(start + span.start..start + span.end)
+            });
+        }
     }
 }
 
-fn stored_site(config: &StoredConfig, name: &str) -> Site {
-    Site::Blocked(format!(
-        "The call at {} stores `{name}` in `ConfigStore`, and hydrust does not change Python code",
-        config.call
-    ))
+/// Finds whether the expression at `range` is a positional argument of a call.
+struct PositionalFinder {
+    range: TextRange,
+    is_found: bool,
+}
+
+impl<'a> Visitor<'a> for PositionalFinder {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Call(call) = expr {
+            let mut arguments = call.arguments.args.iter();
+            self.is_found |= arguments.any(|argument| argument.range() == self.range);
+        }
+        walk_expr(self, expr);
+    }
 }
 
 /// The config files of one launch, as the launch reads them.
@@ -271,6 +511,36 @@ impl ScopeReader<'_, '_> {
         }
         for text in &scope.texts {
             self.launch_text(text);
+        }
+        if self.mentions.wanted.is_some() {
+            self.store_calls();
+        }
+    }
+
+    /// The groups and the options that the `store` calls name.
+    fn store_calls(&mut self) {
+        let store = self.scope.search_path.store();
+        for (call, group) in store.calls() {
+            if !self.mentions.is_in_file(call) {
+                continue;
+            }
+            let Some(texts) = self.mentions.store_texts(call) else {
+                continue;
+            };
+            let (db, python) = (self.mentions.db, self.mentions.python);
+            let file = call.location.file;
+            if let Some(text) = &texts.group {
+                let written = Written::in_python(db, python, file, text);
+                let span = 0..text.text.len();
+                self.config_path("", &text.text, span, false, &|span| written.site(span));
+            }
+            if let Some(text) = &texts.name
+                && let Some(group) = group
+            {
+                let written = Written::in_python(db, python, file, text);
+                let span = 0..text.text.len();
+                self.config_path(group, &text.text, span, true, &|span| written.site(span));
+            }
         }
     }
 
@@ -305,15 +575,59 @@ impl ScopeReader<'_, '_> {
         let Some(node) = &stored.node else {
             return;
         };
-        let package = keys(&config.package);
-        let mut found = Vec::new();
-        node.walk(&mut package.clone(), &mut |path, node| {
-            if node.entry(wanted).is_some() {
-                found.push(key(path, wanted));
-            }
+        node.walk(&mut keys(&config.package), &mut |path, node| {
+            self.python_entry(&key(path, wanted), node, wanted);
+            self.python_value(path, node, wanted);
         });
-        for name in found {
-            self.mentions.add(name, stored_site(stored, wanted));
+    }
+
+    /// The interpolations in the Python string that gives the value at `path`.
+    fn python_value(&mut self, path: &[String], node: &ComposedNode, wanted: &str) {
+        let (Source::Python { file, range }, ComposedKind::Scalar(scalar)) =
+            (node.source, &node.kind)
+        else {
+            return;
+        };
+        if !scalar.text.contains("${") || !scalar.text.contains(wanted) {
+            return;
+        }
+        let (db, python) = (self.mentions.db, self.mentions.python);
+        let mut text = RangedText {
+            text: scalar.text.clone(),
+            range: scalar.text_range(range).unwrap_or(range),
+        };
+        let mut added = 0;
+        // `II("key")` adds the `${` and the `}`.
+        let unquoted = Range::new(
+            Position::new(range.start.line, range.start.character + 1),
+            Position::new(range.end.line, range.end.character.saturating_sub(1)),
+        );
+        let inner = scalar.text.strip_prefix("${");
+        if let Some(inner) = inner.and_then(|text| text.strip_suffix('}'))
+            && text_in(source_text(db, file).as_str(), unquoted) == Some(inner)
+        {
+            text = RangedText {
+                text: inner.to_string(),
+                range: unquoted,
+            };
+            added = "${".len();
+        }
+        let written = Written::in_python(db, python, file, &text);
+        self.text_interpolations(path, &scalar.text, 0..scalar.text.len(), &|span| {
+            written.site(span.start - added..span.end - added)
+        });
+    }
+
+    /// The Python code that gives `node` the key `wanted`, which the launch calls `name`.
+    fn python_entry(&mut self, name: &Name, node: &ComposedNode, wanted: &str) {
+        let (Some(entry), ComposedKind::Mapping(mapping)) = (node.entry(wanted), &node.kind) else {
+            return;
+        };
+        if let Some(class) = &mapping.class {
+            self.mentions.field(name, class, wanted);
+        }
+        if let Source::Python { file, range } = entry.key_source {
+            self.mentions.python_key(name, file, range, wanted);
         }
     }
 
@@ -663,15 +977,17 @@ impl ScopeReader<'_, '_> {
             (Some(stored), ConfigDocument::Python(_)) => Some(stored.clone()),
             _ => None,
         };
+        let node = stored.as_ref().and_then(|stored| stored.node.as_ref());
+        let list = node.and_then(|node| node.get(DEFAULTS_KEY));
+        let (db, python) = (self.mentions.db, self.mentions.python);
         let path = config.path.as_path();
         let shown = self.mentions.shown(path);
         let place = |text: &RangedText| {
-            let written = Written::in_file(path, &shown, text);
-            let stored = stored.clone();
-            move |span: Span<usize>| match &stored {
-                Some(stored) => stored_site(stored, &written.text[span]),
-                None => written.site(span),
-            }
+            let written = match list.map(|list| list.source) {
+                Some(Source::Python { file, .. }) => Written::in_python(db, python, file, text),
+                _ => Written::in_file(path, &shown, text),
+            };
+            move |span: Span<usize>| written.site(span)
         };
         let dependent = |text: &RangedText| match &stored {
             Some(stored) => stored.call.to_string(),
@@ -830,18 +1146,16 @@ impl ScopeReader<'_, '_> {
         let is_stored = matches!(config.document, ConfigDocument::Python(_));
         if is_stored {
             let stored = config.stored.as_ref();
-            if let Some((stored, header)) =
-                stored.and_then(|stored| Some((stored, stored.package.as_ref()?)))
+            if let Some(stored) = stored.filter(|stored| stored.package.is_some())
+                && let Some(texts) = self.mentions.store_texts(&stored.call)
+                && let Some(text) = &texts.package
             {
-                let text = &header.package;
-                self.package(
-                    &[],
-                    header_group,
-                    config_path,
-                    text,
-                    0..text.len(),
-                    &|span| stored_site(stored, &text[span]),
-                );
+                let (db, python) = (self.mentions.db, self.mentions.python);
+                let written = Written::in_python(db, python, stored.call.location.file, text);
+                let span = 0..text.text.len();
+                self.package(&[], header_group, config_path, &text.text, span, &|span| {
+                    written.site(span)
+                });
                 return;
             }
         } else {
@@ -907,27 +1221,20 @@ impl ScopeReader<'_, '_> {
         let composition = &self.scope.composition;
         let mut found: Vec<(Vec<String>, &ComposedNode)> = Vec::new();
         composition.root.walk(&mut Vec::new(), &mut |path, node| {
-            if node.entry(wanted).is_some() {
+            if node.entry(wanted).is_some() || node.source.is_python() {
                 found.push((path.to_vec(), node));
             }
         });
         for (path, node) in found {
+            self.python_value(&path, node, wanted);
             let ComposedKind::Mapping(mapping) = &node.kind else {
                 continue;
             };
+            let Some(entry) = mapping.entry(wanted) else {
+                continue;
+            };
             let name = key(&path, wanted);
-            let class = mapping.class.as_ref().filter(|class| {
-                let class = structured_class(self.mentions.db, self.mentions.python, class);
-                class.is_some_and(|class| class.node.entry(wanted).is_some())
-            });
-            if let Some(class) = class {
-                let reason = format!(
-                    "`{wanted}` is a field of the dataclass `{}`, and hydrust does not change Python code",
-                    class.name
-                );
-                self.mentions.add(name.clone(), Site::Blocked(reason));
-            }
-            let entry = mapping.entry(wanted).expect("the entry");
+            self.python_entry(&name, node, wanted);
             if let Source::File { config, range } = entry.key_source
                 && range != Range::default()
                 && !matches!(
@@ -941,13 +1248,8 @@ impl ScopeReader<'_, '_> {
             if wanted != TARGET_KEY
                 && let Some((_, target)) = mapping.target()
                 && !is_dynamic(&target.text)
-                && self.mentions.is_argument(&target.text, wanted)
             {
-                let reason = format!(
-                    "`{wanted}` is an argument of `{}`, and hydrust does not change Python code",
-                    target.text
-                );
-                self.mentions.add(name, Site::Blocked(reason));
+                self.mentions.argument(&name, &target.text, wanted);
             }
         }
     }

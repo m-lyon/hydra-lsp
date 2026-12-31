@@ -18,11 +18,16 @@ const MAX_DIRECTORIES: usize = 10_000;
 const SKIPPED_DIRECTORIES: [&str; 3] = ["__pycache__", "node_modules", "site-packages"];
 
 #[salsa::tracked(returns(clone))]
-pub(super) fn python_files(
+pub(crate) fn python_files(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
 ) -> Arc<Vec<File>> {
     Arc::new(workspace_files(db, python, |name| name.ends_with(".py")))
+}
+
+#[salsa::tracked(returns(clone))]
+pub(crate) fn stub_files(db: &dyn ty_python_semantic::Db, python: PythonConfig) -> Arc<Vec<File>> {
+    Arc::new(workspace_files(db, python, |name| name.ends_with(".pyi")))
 }
 
 #[salsa::tracked(returns(clone))]

@@ -1,6 +1,7 @@
 use dashmap::DashMap;
 use parking_lot::RwLock;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
@@ -60,6 +61,11 @@ pub struct HydraLspBackend {
     /// Per-URI overhead is therefore O(slot header), independent of file
     /// size. Per-query LRUs (`lru = 512`) bound cached computation memory.
     documents: RwLock<Arc<Documents>>,
+    /// The text of each open file that is not a config, from its last edit. A rename does not
+    /// change a file with text that is not on disk.
+    ///
+    /// Only the protocol thread uses this field, like `documents`.
+    other_files: RwLock<Arc<HashMap<PathBuf, String>>>,
     /// The latest push-diagnostics round started for each document; only that
     /// round may publish. See `docs/threading-model.md`.
     push_rounds: DashMap<Url, u64>,
@@ -117,6 +123,7 @@ impl HydraLspBackend {
             settings: Arc::new(RwLock::new(Settings::default())),
             session: Arc::new(parking_lot::RwLock::new(None)),
             documents: RwLock::new(Arc::default()),
+            other_files: RwLock::default(),
             push_rounds: DashMap::new(),
             launch_files: Arc::default(),
             has_partial_diagnostics: Arc::default(),

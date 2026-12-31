@@ -2,9 +2,17 @@
 
 use std::ops::Range as Span;
 
+use ruff_db::files::File;
+use ruff_db::source::source_text;
 use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_source_file::{LineIndex, OneIndexed, PositionEncoding, SourceLocation};
+use ruff_text_size::TextRange;
 use tower_lsp::lsp_types::{Position, Range};
 
+use crate::database::HydraDatabase;
+use crate::ide::launches::shown_path;
+use crate::python::environment::PythonConfig;
+use crate::python::names::Symbol;
 use crate::yaml::{RangedText, utf16_col_to_byte_offset, utf16_len};
 
 /// A place that has or gives a name.
@@ -20,10 +28,14 @@ pub(super) enum Site {
     File(SystemPathBuf),
     /// The name cannot change, for this reason.
     Blocked(String),
-    /// A call in a Python file, which keeps the old name.
+    /// A `store` call that hydrust cannot read.
     Call(String),
     /// An entry of a defaults list whose option contains the name of this option.
     Dependent(String),
+    /// The call of this `_target_` takes the argument with its `**kwargs`.
+    Variadic(String),
+    /// It joins a key and a name of the Python code.
+    Symbol(Symbol),
     /// It joins two names that change together.
     Link(SystemPathBuf, String, usize),
 }
@@ -55,7 +67,6 @@ enum Place {
     },
     /// The file does not have the text one character for one. The message says where it is.
     Unclear(String),
-    Call(String),
 }
 
 impl Written {
@@ -77,6 +88,23 @@ impl Written {
         Self::at(path, text.clone(), characters)
     }
 
+    /// `text`, which the Python file `file` has at its range.
+    pub(super) fn in_python(
+        db: &HydraDatabase,
+        python: PythonConfig,
+        file: File,
+        text: &RangedText,
+    ) -> Self {
+        let Some(path) = file.path(db).as_system_path() else {
+            return Self::unclear(&text.text, file.path(db).as_str(), text.range.start.line);
+        };
+        let shown = shown_path(db, python, path);
+        match text_in(source_text(db, file).as_str(), text.range) {
+            Some(found) if found == text.text => Self::in_file(path, &shown, text),
+            _ => Self::unclear(&text.text, &shown, text.range.start.line),
+        }
+    }
+
     /// `text`, whose characters are at `characters` of `path`.
     pub(super) fn at(path: &SystemPath, text: String, characters: Vec<(usize, Position)>) -> Self {
         let path = path.to_path_buf();
@@ -88,13 +116,6 @@ impl Written {
         Self {
             text: text.to_string(),
             place: Place::Unclear(format!("{shown}:{}", line + 1)),
-        }
-    }
-
-    pub(super) fn in_call(text: String, call: String) -> Self {
-        Self {
-            text,
-            place: Place::Call(call),
         }
     }
 
@@ -118,18 +139,11 @@ impl Written {
                 format!("{path}:{line}")
             }
             Place::Unclear(shown) => shown.clone(),
-            Place::Call(call) => return Site::Call(call.clone()),
         };
         Site::Blocked(format!(
             "hydrust cannot change `{text}` at {shown}, because of its quotes or escapes"
         ))
     }
-}
-
-/// The bytes of `part` in `text`, which it is a slice of.
-pub(super) fn span_in(text: &str, part: &str) -> Span<usize> {
-    let start = part.as_ptr() as usize - text.as_ptr() as usize;
-    start..start + part.len()
 }
 
 /// The text at `range`, a part of one line of `text`.
@@ -140,4 +154,21 @@ pub(super) fn text_in(text: &str, range: Range) -> Option<&str> {
     (range.start.line == range.end.line)
         .then(|| line.get(span))
         .flatten()
+}
+
+pub(super) fn text_range(range: Range, lines: &LineIndex, text: &str) -> TextRange {
+    let offset = |position: Position| {
+        let location = SourceLocation {
+            line: OneIndexed::from_zero_indexed(position.line as usize),
+            character_offset: OneIndexed::from_zero_indexed(position.character as usize),
+        };
+        lines.offset(location, text, PositionEncoding::Utf16)
+    };
+    TextRange::new(offset(range.start), offset(range.end))
+}
+
+/// The bytes of `part` in `text`, which it is a slice of.
+pub(super) fn span_in(text: &str, part: &str) -> Span<usize> {
+    let start = part.as_ptr() as usize - text.as_ptr() as usize;
+    start..start + part.len()
 }

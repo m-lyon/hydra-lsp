@@ -40,6 +40,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Hydra `yaml` keys, including interpolations and the overrides that refer to them.
     - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, does not change
   - Defaults-list entries, including the directory and filenames that they refer to.
+  - The classes, functions and arguments of a `_target_`, and the names of a `ConfigStore` config, including the Python code where they are defined.
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features

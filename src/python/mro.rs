@@ -348,7 +348,10 @@ pub(crate) fn resolve_base_class<'db>(
 
     // Simple name - try to resolve through imports in the current file
     let resolver = ImportResolver::new(db, environment);
-    if let Some(resolved) = resolver.resolve_symbol(current_file, base_class_expr) {
+    if let Some(resolved) = resolver
+        .resolve_symbol(current_file, base_class_expr)
+        .or_else(|| resolver.resolve_attribute(current_file, base_class_expr))
+    {
         return Some(resolved);
     }
 
