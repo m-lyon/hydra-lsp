@@ -756,7 +756,7 @@ async fn the_directives_and_their_values_complete() {
             &["all", "none", "object", "partial"],
         ),
         ("# hydrust: recursive[|]\n", &["false", "true"]),
-        ("# @package |\na: 1\n", &["_global_", "_group_"]),
+        ("# @package |\na: 1\n", &["_global_"]),
         ("a: 1  # a comment |\n", &[]),
     ] {
         assert_eq!(labels(text).await, expected, "{text}");

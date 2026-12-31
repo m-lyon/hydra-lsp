@@ -13,7 +13,7 @@ use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
 use crate::yaml::document::Document;
 use crate::yaml::{
-    CommentPlace, CompletedText, ConvertMode, DefaultPlace, GLOBAL_PACKAGE, GROUP_PACKAGE, RunText,
+    CommentPlace, CompletedText, ConvertMode, DefaultPlace, GLOBAL_PACKAGE, RunText,
 };
 
 pub(super) fn completions(
@@ -39,11 +39,7 @@ pub(super) fn completions(
             CompletionItemKind::ENUM_MEMBER,
         ),
         CommentPlace::Recursive(text) => (text, vec!["true", "false"], CompletionItemKind::VALUE),
-        CommentPlace::Package(text) => (
-            text,
-            vec![GLOBAL_PACKAGE, GROUP_PACKAGE],
-            CompletionItemKind::KEYWORD,
-        ),
+        CommentPlace::Package(text) => (text, vec![GLOBAL_PACKAGE], CompletionItemKind::KEYWORD),
         CommentPlace::Run(run) => {
             return run_completions(db, python, open, doc, line, run).unwrap_or_default();
         }
