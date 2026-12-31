@@ -81,9 +81,11 @@ pub(crate) fn config_references_at(
         return None;
     }
     let mut found = config_occurrences(db, python, open, &name);
-    found.sites.retain(|place| {
-        matches!(place, Place::Text(..)) && !matches!(place.path().extension(), Some("py" | "pyi"))
-    });
+    let is_python = |path: &SystemPath| matches!(path.extension(), Some("py" | "pyi"));
+    found
+        .sites
+        .retain(|place| matches!(place, Place::Text(..)) && !is_python(place.path()));
+    found.escaped.retain(|(path, _)| !is_python(path));
     Some(references(db, texts, &found))
 }
 
@@ -116,7 +118,9 @@ fn references(db: &HydraDatabase, texts: &EditorTexts, found: &Occurrences) -> R
         Place::File(path) => Some((path, Range::default())),
         Place::Directory(_) => None,
     });
-    let escaped = found.escaped.iter().map(|(path, range)| (path, *range));
+    let escaped = found.escaped.iter();
+    let escaped =
+        escaped.filter_map(|(path, range)| Some((path, in_editor(db, texts, path, *range)?)));
     let places: BTreeSet<_> = texts_found
         .chain(escaped)
         .map(|(path, range)| (path, range.start, range.end))
@@ -155,14 +159,25 @@ fn in_editor(
     };
     let file = system_path_to_file(db, path).ok()?;
     let saved = source_text(db, file);
-    let line = same_line(saved.as_str(), edited, range.start.line).or_else(|| {
-        let is_same = text_in(edited, range)? == text_in(saved.as_str(), range)?;
-        is_same.then_some(range.start.line)
+    moved_range(saved.as_str(), edited, range)
+}
+
+/// `range` of `from`, in `to`. `None` if the text at `range` changed.
+fn moved_range(from: &str, to: &str, range: Range) -> Option<Range> {
+    let Range { start, end } = range;
+    let line = same_line(from, to, start.line).or_else(|| {
+        let is_same = start.line == end.line && text_in(to, range)? == text_in(from, range)?;
+        (is_same && start != end).then_some(start.line)
     })?;
-    Some(Range::new(
-        Position::new(line, range.start.character),
-        Position::new(line, range.end.character),
-    ))
+    // A change between the first line and the last line is also a change of the text.
+    let mut others = start.line + 1..=end.line;
+    let is_moved = |other| same_line(from, to, other) == Some(line + other - start.line);
+    others.all(is_moved).then(|| {
+        Range::new(
+            Position::new(line, start.character),
+            Position::new(line + end.line - start.line, end.character),
+        )
+    })
 }
 
 /// The line of `to` that is the line `line` of `from`, if it is above or below all changes.
@@ -298,5 +313,15 @@ mod tests {
     fn a_repeated_line_that_was_added_moves_the_lines_below_it() {
         assert_eq!(same_line("a\na\n", "a\na\na\n", 1), Some(1));
         assert_eq!(same_line("a\nb\n", "a\na\nb\n", 1), Some(2));
+    }
+
+    #[test]
+    fn a_range_of_several_lines_moves_if_none_of_them_changed() {
+        let range = |start, end| Range::new(Position::new(start, 1), Position::new(end, 2));
+        let moved = |to| moved_range("top\naaa\nbbb\nccc\nend\n", to, range(1, 3));
+        assert_eq!(moved("new\ntop\naaa\nbbb\nccc\nend\n"), Some(range(2, 4)));
+        assert_eq!(moved("top\naaa\nbbb\nccc\nnew\nend\n"), Some(range(1, 3)));
+        assert_eq!(moved("top\naaa\nxxx\nccc\nend\n"), None);
+        assert_eq!(moved("top\naaa\nnew\nbbb\nccc\nend\n"), None);
     }
 }

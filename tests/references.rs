@@ -484,6 +484,40 @@ async fn the_places_are_those_in_the_text_of_the_editor() {
     assert_eq!(lines, [line_with(&edited, "class Net")]);
 }
 
+#[tokio::test]
+async fn a_python_string_of_several_parts_is_listed_only_from_a_config_and_moves_with_the_editor() {
+    let app = STORED.replace(
+        "    db: Db = field(default_factory=Db)\n",
+        "    db: Db = field(default_factory=Db)\n    url: str = (\n        \"http://\"\n        \":${db.port}\"\n    )\n",
+    );
+    let config = "defaults:\n  - schema\n  - _self_\ndb:\n  port: 2\n";
+    let mut ctx = workspace(&[("app.py", &app), ("conf/config.yaml", config)], true).await;
+    let configs = ["conf/config.yaml:5: port: 2"];
+    check(&mut ctx, "app.py", "po|rt: int", &configs).await;
+
+    let edited = format!("import os\n\n{app}");
+    ctx.change_document("app.py", 2, edited.clone()).await;
+    ctx.open_document("conf/config.yaml", config.to_string())
+        .await;
+    let params = ReferenceParams {
+        text_document_position: ctx.cursor("conf/config.yaml", position(config, "po|rt")),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: ReferenceContext {
+            include_declaration: true,
+        },
+    };
+    let found = ctx.request::<request::References>(params).await.unwrap();
+    let uri = ctx.doc_uri("app.py");
+    let ranges = found.iter().filter(|it| it.uri == uri).map(|it| it.range);
+    let several: Vec<_> = ranges
+        .filter(|range| range.start.line != range.end.line)
+        .map(|range| (range.start.line, range.end.line))
+        .collect();
+    let first = line_with(&edited, "\"http://");
+    assert_eq!(several, [(first, first + 1)]);
+}
+
 /// The text of each line with a highlight, with the highlight in brackets.
 async fn highlights(ctx: &mut TestContext, path: &str, cursor: &str) -> Vec<String> {
     let text = ctx.read(path);
