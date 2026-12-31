@@ -1,8 +1,11 @@
 //! The command line of `hydrust`: the clap definitions, and their translation into
 //! the library's launch and rule severities.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+use clap::error::ErrorKind;
 use clap::{ArgGroup, ArgMatches, Args, Parser, Subcommand, ValueEnum};
 use tracing::Level;
 
@@ -197,7 +200,7 @@ pub(crate) struct CheckOptions {
         long = "default-convert",
         value_name = "MODE",
         default_value = "none",
-        value_parser = clap::builder::PossibleValuesParser::new(ConvertMode::NAMES),
+        value_parser = PossibleValuesParser::new(ConvertMode::NAMES),
     )]
     pub(crate) convert: String,
 
@@ -290,8 +293,36 @@ fn canonical_directory_flag(text: &str) -> String {
 }
 
 /// Accepts any rule code, and lists them all in the usage error otherwise.
-fn rule_codes() -> clap::builder::PossibleValuesParser {
-    clap::builder::PossibleValuesParser::new(DiagnosticRule::all_codes().iter().copied())
+fn rule_codes() -> RuleCodeParser {
+    RuleCodeParser(PossibleValuesParser::new(
+        DiagnosticRule::all_codes().iter().copied(),
+    ))
+}
+
+/// Names the new code in the error for a renamed rule.
+#[derive(Clone)]
+struct RuleCodeParser(PossibleValuesParser);
+
+impl TypedValueParser for RuleCodeParser {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<String, clap::Error> {
+        if value == "unclear-import" {
+            let new = DiagnosticRule::NotStaticallyKnown;
+            let message = format!("the rule 'unclear-import' is now '{new}'\n");
+            return Err(clap::Error::raw(ErrorKind::InvalidValue, message).with_cmd(command));
+        }
+        self.0.parse_ref(command, arg, value)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        self.0.possible_values()
+    }
 }
 
 /// The level each rule is set to by `--error`, `--warn`, `--info`, `--hint`,

@@ -191,23 +191,21 @@ impl<'db> NameFinder<'db> {
 
     fn own_member(&self, class: &ClassRef, name: &str) -> Vec<Symbol> {
         let definitions = self.definitions(class.file);
-        let Some(statement) = definitions.class_statement(&class.name) else {
-            return Vec::new();
-        };
-        let ranges = definitions.name_ranges(definitions.class_scope(statement), name);
+        let statements = definitions.class_statements(&class.name).into_iter();
+        let ranges =
+            statements.flat_map(|it| definitions.name_ranges(definitions.class_scope(it), name));
         let symbol = |range| Symbol {
             file: class.file,
             range,
         };
-        ranges.into_iter().map(symbol).collect()
+        ranges.map(symbol).collect()
     }
 
     fn bases(&self, class: &ClassRef) -> Vec<ClassRef> {
         let definitions = self.definitions(class.file);
-        let Some(statement) = definitions.class_statement(&class.name) else {
-            return Vec::new();
-        };
-        let written: Vec<String> = statement.bases().iter().map(expr_to_string).collect();
+        let statements = definitions.class_statements(&class.name).into_iter();
+        let bases: Vec<&Expr> = statements.flat_map(|it| it.bases()).collect();
+        let written: Vec<String> = bases.iter().map(|it| expr_to_string(it)).collect();
         let found = |(base, written): (&Expr, &String)| {
             let mut own = parent_keys(
                 self.db,
@@ -217,13 +215,13 @@ impl<'db> NameFinder<'db> {
             );
             match own.next()? {
                 Some(base) => Some(ClassRef {
-                    file: base.file(self.db),
-                    name: base.class(self.db).clone(),
+                    file: base.key.file(self.db),
+                    name: base.key.class(self.db).clone(),
                 }),
                 None => self.class_of(class.file, base),
             }
         };
-        let bases = statement.bases().iter().zip(&written);
+        let bases = bases.into_iter().zip(&written);
         bases.filter_map(found).collect()
     }
 
@@ -262,10 +260,9 @@ impl<'db> NameFinder<'db> {
         let mut found = Vec::new();
         for class in self.ancestors(class) {
             let definitions = self.definitions(class.file);
-            let Some(statement) = definitions.class_statement(&class.name) else {
-                continue;
-            };
-            let fields = statement.body.iter().filter_map(Stmt::as_ann_assign_stmt);
+            let statements = definitions.class_statements(&class.name).into_iter();
+            let body = statements.flat_map(|it| &it.body);
+            let fields = body.filter_map(Stmt::as_ann_assign_stmt);
             found.extend(fields.filter_map(|field| match &*field.target {
                 Expr::Name(own) if own.id.as_str() == name => Some(Symbol {
                     file: class.file,
@@ -321,8 +318,10 @@ impl<'db> NameFinder<'db> {
             return None;
         }
         let definitions = self.definitions(class.file);
-        let statement = definitions.class_statement(&class.name)?;
-        let functions = definitions.functions(definitions.class_scope(statement), method);
+        let statements = definitions.class_statements(&class.name).into_iter();
+        let functions: Vec<_> = statements
+            .flat_map(|it| definitions.functions(definitions.class_scope(it), method))
+            .collect();
         let inherited = |seen: &mut HashSet<ClassRef>| {
             let bases = self.bases(class);
             bases

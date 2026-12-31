@@ -63,6 +63,7 @@ impl Lookup<'_> {
             definition(self.db, self.python_config, &object.target.value, |def| {
                 call_arguments(&def.definition_info, object)
             })
+            .map(Option::unwrap_or_default)
         };
         Some((arguments.unwrap_or_default(), content.keys_of(mapping)))
     }

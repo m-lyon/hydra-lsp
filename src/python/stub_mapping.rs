@@ -89,7 +89,7 @@ fn inherited_implementation(
 ) -> Option<Implementation> {
     let class = extract_class_info(db, stub, &method.class_name, environment)?;
     let (class_source, _) = map_definition_at(db, stub, class.range.start, environment)?;
-    let defining = class_defining_method(
+    let (defining, _) = class_defining_method(
         db,
         ClassKey::new(db, class_source.file, method.class_name.as_str()),
         SymbolName::new(db, method.method_name.clone()),

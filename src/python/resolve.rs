@@ -40,26 +40,31 @@ struct BrokenChain {
 ///
 /// Given a starting class and an attribute chain like ["nested", "nested_class"],
 /// follows the chain by looking up each class attribute to find the final
-/// class, or a method on it when the last attribute names one.
+/// class, or a method on it when the last attribute names one. The result also
+/// says whether Python can use another definition of a class in the chain.
 fn resolve_attribute_chain<'db>(
     db: &'db dyn ty_python_semantic::Db,
     file: File,
     starting_class: &str,
     attribute_chain: &[&str],
     environment: ResolverEnvironment<'db>,
-) -> Result<ClassAttributeChainResult, BrokenChain> {
+) -> Result<(ClassAttributeChainResult, bool), BrokenChain> {
+    let mut is_uncertain = false;
     let mut current_file = file;
     let mut current_class = starting_class.to_string();
     let resolver = ImportResolver::new(db, environment);
 
     for (i, attr) in attribute_chain.iter().enumerate() {
         let is_last = i == attribute_chain.len() - 1;
+        is_uncertain |= extract_class_info(db, current_file, &current_class, environment)
+            .is_some_and(|class| class.is_uncertain);
 
         // The last attribute may be a method of the current class.
         if is_last
             && let Some(method) = method_in_mro(db, current_file, &current_class, attr, environment)
         {
-            return Ok(method);
+            let (method, is_method_uncertain) = method;
+            return Ok((method, is_uncertain || is_method_uncertain));
         }
 
         // Otherwise it must be a class attribute, possibly inherited. The
@@ -84,6 +89,7 @@ fn resolve_attribute_chain<'db>(
                 broken
             });
         };
+        is_uncertain |= attribute.is_uncertain;
         let value = attribute.info.value.as_str();
 
         if let Some((module_path, class_name)) = split_target(value) {
@@ -97,15 +103,17 @@ fn resolve_attribute_chain<'db>(
             let resolved = resolver
                 .resolve_symbol(attribute.file, value)
                 .ok_or(broken)?;
+            is_uncertain |= resolved.is_uncertain;
             current_file = resolved.file;
             current_class = resolved.name;
         }
     }
 
-    Ok(ClassAttributeChainResult::Class {
+    let class = ClassAttributeChainResult::Class {
         file: current_file,
         class_name: current_class,
-    })
+    };
+    Ok((class, is_uncertain))
 }
 
 /// Extract class information, following re-exports if necessary.
@@ -119,10 +127,11 @@ fn extract_class_info_with_imports<'db>(
     class_name: &str,
     environment: ResolverEnvironment<'db>,
 ) -> Option<(ClassInfo, File)> {
-    let (mut class_info, resolved_file) =
+    let (mut class_info, resolved_file, is_uncertain) =
         with_reexports(db, file, class_name, environment, |file, name| {
             extract_class_info(db, file, name, environment)
         })?;
+    class_info.is_uncertain |= is_uncertain;
 
     // Resolve missing properties from parent classes via the memoised salsa query.
     // inherited_class_members walks the MRO recursively and caches results per (class, environment),
@@ -136,10 +145,16 @@ fn extract_class_info_with_imports<'db>(
             &mut class_info.new_signature,
         );
         class_info.all_bases_resolved = parent_docs.all_bases_resolved();
+        class_info.has_uncertain_constructor = parent_docs.is_uncertain();
     }
 
     if class_info.init_signature.is_none() {
         class_info.init_signature = class_info.new_signature.take();
+    }
+    let init = class_info.init_signature.as_ref();
+    class_info.has_uncertain_constructor |= init.is_some_and(|init| init.is_uncertain);
+    if class_info.has_uncertain_constructor {
+        class_info.init_signature = None;
     }
 
     Some((class_info, resolved_file))
@@ -153,28 +168,32 @@ fn extract_function_signature_with_imports<'db>(
     function_name: &str,
     environment: ResolverEnvironment<'db>,
 ) -> Option<(FunctionSignature, File)> {
-    with_reexports(db, file, function_name, environment, |file, name| {
-        extract_function_signature(db, file, name, environment)
-    })
+    let (mut signature, file, is_uncertain) =
+        with_reexports(db, file, function_name, environment, |file, name| {
+            extract_function_signature(db, file, name, environment)
+        })?;
+    signature.is_uncertain |= is_uncertain;
+    Some((signature, file))
 }
 
 /// Run `extract` for `name` in `file`, and if that finds nothing, again
-/// where the file's imports say `name` really lives. Returns the result and
-/// the file it came from.
+/// where the file's imports say `name` really lives. Returns the result, the
+/// file it came from, and whether another import can give `name` another
+/// definition.
 fn with_reexports<'db, T>(
     db: &'db dyn ty_python_semantic::Db,
     file: File,
     name: &str,
     environment: ResolverEnvironment<'db>,
     extract: impl Fn(File, &str) -> Option<T>,
-) -> Option<(T, File)> {
+) -> Option<(T, File, bool)> {
     if let Some(found) = extract(file, name) {
-        return Some((found, file));
+        return Some((found, file, false));
     }
 
     let resolved = ImportResolver::new(db, environment).resolve_symbol(file, name)?;
     let found = extract(resolved.file, &resolved.name)?;
-    Some((found, resolved.file))
+    Some((found, resolved.file, resolved.is_uncertain))
 }
 
 /// Extract definition info (function, class or method) from a target
@@ -245,14 +264,16 @@ pub(super) fn extract_definition_info<'db>(
                 class_name,
                 method_name,
             },
+            is_uncertain,
         )) => {
-            if let Some((method_info, final_file)) = extract_method_info_with_imports(
+            if let Some((mut method_info, final_file)) = extract_method_info_with_imports(
                 db,
                 resolved_file,
                 &class_name,
                 &method_name,
                 environment,
             ) {
+                method_info.signature.is_uncertain |= is_uncertain;
                 return Ok(found(
                     DefinitionInfo::Method(method_info),
                     final_file,
@@ -267,10 +288,12 @@ pub(super) fn extract_definition_info<'db>(
                 file: resolved_file,
                 class_name,
             },
+            is_uncertain,
         )) => {
-            if let Some((class_info, final_file)) =
+            if let Some((mut class_info, final_file)) =
                 extract_class_info_with_imports(db, resolved_file, &class_name, environment)
             {
+                class_info.is_uncertain |= is_uncertain;
                 return Ok(found(
                     DefinitionInfo::Class(class_info),
                     final_file,
@@ -348,13 +371,14 @@ fn unresolved_part<'db>(
 /// - Class defined in a class body: `module.OuterClass.Inner`
 ///
 /// Returns either a Method or Class result depending on what the chain resolves to, with the
-/// number of the target's dotted parts that name the module. The error is where the chain of the
+/// number of the target's dotted parts that name the module, and whether Python can use another
+/// definition of a class in the chain. The error is where the chain of the
 /// class with the longest module path stops, with an index into the target's dotted parts.
 fn resolve_class_attribute_chain<'db>(
     db: &'db dyn ty_python_semantic::Db,
     target: &str,
     environment: ResolverEnvironment<'db>,
-) -> Result<(usize, ClassAttributeChainResult), Option<BrokenChain>> {
+) -> Result<(usize, ClassAttributeChainResult, bool), Option<BrokenChain>> {
     let parts: Vec<&str> = target.split('.').collect();
     if parts.len() < 3 {
         return Err(None);
@@ -394,7 +418,10 @@ fn resolve_class_attribute_chain<'db>(
                 environment,
             ) {
                 // Class.method, Class.Nested, or Class.attr1.attr2...method_or_class
-                Ok(result) => return Ok((module_end_idx, result)),
+                Ok((result, is_uncertain)) => {
+                    let is_uncertain = is_uncertain || class_info.is_uncertain;
+                    return Ok((module_end_idx, result, is_uncertain));
+                }
                 Err(stop) => {
                     broken = broken.or(Some(BrokenChain {
                         attribute: module_end_idx + 1 + stop.attribute,
@@ -409,25 +436,27 @@ fn resolve_class_attribute_chain<'db>(
 }
 
 /// The method `method_name` of the class `class_name` in `file`, found on the
-/// class itself or the first class in its MRO that defines it.
+/// class itself or the first class in its MRO that defines it, and whether
+/// Python can use another definition of a class in between.
 fn method_in_mro<'db>(
     db: &'db dyn ty_python_semantic::Db,
     file: File,
     class_name: &str,
     method_name: &str,
     environment: ResolverEnvironment<'db>,
-) -> Option<ClassAttributeChainResult> {
-    let defining = class_defining_method(
+) -> Option<(ClassAttributeChainResult, bool)> {
+    let (defining, is_uncertain) = class_defining_method(
         db,
         ClassKey::new(db, file, class_name),
         SymbolName::new(db, method_name.to_string()),
         environment,
     )?;
-    Some(ClassAttributeChainResult::Method {
+    let method = ClassAttributeChainResult::Method {
         file: defining.file(db),
         class_name: defining.class(db).to_string(),
         method_name: method_name.to_string(),
-    })
+    };
+    Some((method, is_uncertain))
 }
 
 /// Extract method info, following re-exports if necessary.
@@ -440,9 +469,12 @@ fn extract_method_info_with_imports<'db>(
     environment: ResolverEnvironment<'db>,
 ) -> Option<(MethodInfo, File)> {
     // The class is what gets re-exported, so it is the name to follow.
-    with_reexports(db, file, class_name, environment, |file, class| {
-        extract_method_info(db, file, class, method_name, environment)
-    })
+    let (mut method, file, is_uncertain) =
+        with_reexports(db, file, class_name, environment, |file, class| {
+            extract_method_info(db, file, class, method_name, environment)
+        })?;
+    method.signature.is_uncertain |= is_uncertain;
+    Some((method, file))
 }
 
 #[cfg(test)]

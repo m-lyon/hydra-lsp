@@ -630,9 +630,108 @@ fn test_the_last_call_that_the_launch_imports_wins() {
     assert_eq!(
         check_with("", "\nif FAST:\n    import other\n"),
         [
-            "conf/config.yaml:2:5: info: [unclear-import] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
+            "conf/config.yaml:2:5: info: [not-statically-known] The composed config is not fully checked: hydrust does not know which call stores the config 'base_schema' last (app.py:14, other.py:3)"
         ]
     );
+}
+
+/// `C` with `first` in one branch and with `second` in the other one.
+fn branches(test: &str) -> String {
+    let class = |field: &str| format!("    @dataclass\n    class C:\n        {field}: int = 1\n");
+    format!(
+        "import sys\nfrom dataclasses import dataclass\n\n{test}:\n{}else:\n{}",
+        class("first"),
+        class("second")
+    )
+}
+
+#[test]
+fn test_a_class_of_an_unknown_branch_is_not_checked() {
+    let app = |test: &str| {
+        let store = "cs.store(name=\"base_schema\", node=C)\n";
+        APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", store)
+            .replace("cs =", &format!("{}\n\ncs =", branches(test)))
+    };
+    let unread = "conf/config.yaml:2:5: info: [not-statically-known] The composed config is not fully checked: hydrust does not know which definition of 'C' the stored config 'base_schema' uses (app.py:27)";
+    for (test, key, expected) in [
+        ("if len(sys.argv) > 1", "first", &[unread][..]),
+        ("if len(sys.argv) > 1", "second", &[unread]),
+        ("if len(sys.argv) > 1", "third", &[unread]),
+        ("if sys.version_info >= (3, 8)", "first", &NONE),
+        (
+            "if sys.version_info >= (3, 8)",
+            "second",
+            &[
+                "conf/config.yaml:4:1: error: [invalid-runtime-context] Hydra rejects this runtime context: `second` is not in the structured config `C`",
+            ],
+        ),
+    ] {
+        let config = format!("{PRIMARY}{key}: 20\n");
+        assert_eq!(
+            check(&[("app.py", &app(test)), ("conf/config.yaml", &config)]),
+            expected,
+            "{test} {key}"
+        );
+    }
+}
+
+#[test]
+fn test_a_stored_class_that_python_can_define_in_two_ways_is_unclear() {
+    let branches = branches("if len(sys.argv) > 1");
+    let app = |code: &str, node: &str| {
+        let store = format!("cs.store(name=\"base_schema\", node={node})\n");
+        APP.replace("cs.store(name=\"base_schema\", node=TrainConfig)\n", &store)
+            .replace("cs =", &format!("{branches}\n\n{code}\n\ncs ="))
+    };
+    let two_imports =
+        "if len(sys.argv) > 1:\n    from fast import D\nelse:\n    from slow import D\n";
+    let module = "from dataclasses import dataclass\n\n@dataclass\nclass D:\n    a: int = 1\n";
+    for (code, node, expected) in [
+        ("", "C()", "[not-statically-known]"),
+        (two_imports, "D", "[not-statically-known]"),
+        (
+            "@dataclass\nclass Child(C):\n    own: int = 1\n",
+            "Child",
+            "[not-statically-known]",
+        ),
+        ("", "make()", "[incomplete-runtime-context]"),
+    ] {
+        let found = check(&[
+            ("fast.py", module),
+            ("slow.py", module),
+            ("app.py", &app(code, node)),
+            ("conf/config.yaml", PRIMARY),
+        ]);
+        assert_eq!(found.len(), 1, "{node}: {found:?}");
+        assert!(found[0].contains(expected), "{node}: {found:?}");
+    }
+}
+
+#[test]
+fn test_the_arguments_of_an_unknown_branch_are_not_checked() {
+    let lib = format!(
+        "{}\n\nclass Child(C): ...\n\n\n@dataclass\nclass Data(C):\n    own: int = 1\n\n\nclass Own(C):\n    def __init__(self, own): ...\n\n\nclass Method:\n    if len(sys.argv) > 1:\n        @classmethod\n        def make(cls, first): ...\n    else:\n        @classmethod\n        def make(cls, second): ...\n\n\ntry:\n    import absent\n\n    def build(first): ...\nexcept ImportError:\n    def build(second): ...\n",
+        branches("if len(sys.argv) > 1")
+    );
+    let check_target = |target: &str| {
+        let config = format!("_target_: lib.{target}\nthird: a\n");
+        check(&[("lib.py", &lib), ("conf/config.yaml", &config)])
+    };
+    for (target, unclear) in [
+        ("C", "definition of 'lib.C' Python uses"),
+        ("Child", "constructor of 'lib.Child' Python calls"),
+        ("Data", "constructor of 'lib.Data' Python calls"),
+        ("Method.make", "definition of 'lib.Method.make' Python uses"),
+        ("build", "definition of 'lib.build' Python uses"),
+    ] {
+        let expected = format!(
+            "conf/config.yaml:1:11: info: [not-statically-known] The arguments are not checked: hydrust does not know which {unclear}"
+        );
+        assert_eq!(check_target(target), [expected], "{target}");
+    }
+    assert_eq!(check_target("Own").len(), 2);
+    // The name itself is still checked.
+    assert_eq!(check_target("D").len(), 1);
 }
 
 #[test]
@@ -665,7 +764,7 @@ fn test_a_store_call_that_no_import_reaches_gives_a_hint() {
     assert_eq!(
         check(&files),
         [
-            "conf/config.yaml:2:5: info: [unclear-import] The composed config is not fully checked: hydrust does not know if test_train.py imports the code that stores the config 'base_schema' (conftest.py:14)"
+            "conf/config.yaml:2:5: info: [not-statically-known] The composed config is not fully checked: hydrust does not know if test_train.py imports the code that stores the config 'base_schema' (conftest.py:14)"
         ]
     );
 }

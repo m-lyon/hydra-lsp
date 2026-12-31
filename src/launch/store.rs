@@ -36,6 +36,9 @@ pub struct StoredConfig {
     pub class: Option<PythonLocation>,
     /// `None` if hydrust cannot read it.
     pub node: Option<ComposedNode>,
+    /// The class that hydrust cannot read `node` for, because Python can use another definition of
+    /// it.
+    pub unclear_class: Option<String>,
     /// `node` as a YAML file writes it.
     pub tree: Option<ConfigNode>,
     pub defaults: Option<DefaultsList>,

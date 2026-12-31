@@ -40,7 +40,9 @@ pub(crate) fn signature_help_at(
                 };
                 signature_help(&def.definition_info, &call.object, &param_context)
             })?;
-            return Ok(launches_signature_help(helps));
+            let helps = helps.into_iter();
+            let helps = helps.filter_map(|(launch, help)| Some((launch, help?)));
+            return Ok(launches_signature_help(helps.collect()));
         }
     }
     let Some((hydra_object, param_context)) = content
@@ -52,7 +54,7 @@ pub(crate) fn signature_help_at(
     definition(db, python_config, &hydra_object.target.value, |def| {
         signature_help(&def.definition_info, hydra_object, &param_context)
     })
-    .map(Some)
+    .map(Option::flatten)
 }
 
 /// The signature help for `hydra_object`, whose `_target_` resolved to
@@ -60,12 +62,15 @@ pub(crate) fn signature_help_at(
 ///
 /// An overloaded target lists every overload, and the first one that the
 /// object's arguments match is active. A class with no constructor shows a
-/// bare `Name()`.
+/// bare `Name()`. `None` if Python can call another constructor.
 fn signature_help(
     definition_info: &DefinitionInfo,
     hydra_object: &HydraObject,
     param_context: &ResolvedParameterContext,
-) -> SignatureHelp {
+) -> Option<SignatureHelp> {
+    if definition_info.has_uncertain_constructor() {
+        return None;
+    }
     let implicit_param = definition_info.implicit_param();
     let label_prefix = definition_info.call_name();
     let (shown, active_signature): (Vec<Option<&FunctionSignature>>, usize) =
@@ -85,11 +90,11 @@ fn signature_help(
         .map(|sig| signature_information(&label_prefix, sig, implicit_param, param_context))
         .collect();
     let active_parameter = signatures[active_signature].active_parameter;
-    SignatureHelp {
+    Some(SignatureHelp {
         signatures,
         active_signature: Some(active_signature as u32),
         active_parameter,
-    }
+    })
 }
 
 /// The signature help that each launch gives, as one. The signatures name their launches if

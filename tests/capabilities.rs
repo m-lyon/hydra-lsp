@@ -75,7 +75,7 @@ fn test_capability_block_shape_with_all_features() {
                 "conflicting-fragment",
                 "missing-default",
                 "incomplete-runtime-context",
-                "unclear-import",
+                "not-statically-known",
                 "unresolved-interpolation",
                 "unsupported-resolver",
             ],

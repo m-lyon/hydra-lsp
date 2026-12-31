@@ -202,6 +202,40 @@ async fn an_argument_changes_in_the_code_and_in_each_config_that_gives_it() {
 }
 
 #[tokio::test]
+async fn an_argument_changes_in_the_branch_that_has_it() {
+    let models = "import sys\n\nif len(sys.argv) > 1:\n    class Net:\n        def __init__(self, first): ...\nelse:\n    class Net:\n        def __init__(self, second): ...\n";
+    let mut ctx = workspace(
+        &[
+            ("models.py", models),
+            ("a.yaml", "_target_: models.Net\nfirst: 1\n"),
+            ("b.yaml", "_target_: models.Net\nsecond: 1\n"),
+        ],
+        true,
+    )
+    .await;
+    check(
+        &mut ctx,
+        &[
+            (
+                ("a.yaml", "fir|st", "one"),
+                &[
+                    "a.yaml:2: one: 1",
+                    "models.py:5: def __init__(self, one): ...",
+                ],
+            ),
+            (
+                ("b.yaml", "sec|ond", "two"),
+                &[
+                    "b.yaml:2: two: 1",
+                    "models.py:8: def __init__(self, two): ...",
+                ],
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_parameter_can_get_the_name_of_an_unused_module_variable() {
     let code = "rate = 0.1\n\nclass Net:\n    def __init__(self, lr):\n        self.lr = lr\n\nclass Head:\n    def __init__(self, lr):\n        self.lr = lr * rate\n";
     let files = [

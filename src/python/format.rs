@@ -260,6 +260,8 @@ mod tests {
             init_signature: init_parameters.map(|parameters| sig_for("__init__", parameters)),
             new_signature: None,
             all_bases_resolved: true,
+            is_uncertain: false,
+            has_uncertain_constructor: false,
             range: SourceRange::default(),
         }
     }

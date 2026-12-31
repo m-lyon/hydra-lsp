@@ -390,6 +390,15 @@ fn test_unknown_disable_rule_is_a_usage_error() {
 }
 
 #[test]
+fn test_a_renamed_rule_names_the_new_one() {
+    let dir = workspace_with(&[]);
+    let result = check_in(dir.path(), &[".", "--ignore", "unclear-import"]);
+    assert_eq!(result.code, 2);
+    let expected = "the rule 'unclear-import' is now 'not-statically-known'";
+    assert!(result.stderr.contains(expected), "{}", result.stderr);
+}
+
+#[test]
 fn test_json_output_is_a_single_document_for_many_files() {
     let dir = workspace_with(&[("a.yaml", BROKEN_CONFIG), ("b.yaml", BROKEN_CONFIG)]);
 

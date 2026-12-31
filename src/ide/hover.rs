@@ -49,12 +49,14 @@ pub(crate) fn hover_at(
         let texts = call_definitions(db, python_config, &calls, |def, call| {
             signature_text(def.definition_info.clone(), &call.object)
         })?;
+        if texts.is_empty() {
+            return Ok(None);
+        }
         return Ok(Some(launches_hover(texts, hydra_object.target_range())));
     }
     definition(db, python_config, &hydra_object.target.value, |def| {
         target_hover(def.definition_info.clone(), hydra_object)
     })
-    .map(Some)
 }
 
 /// The hover for `hydra_object`, whose `_target_` resolved to
@@ -114,7 +116,7 @@ fn argument_hover(
             let text = definition(db, python_config, &object.target.value, |def| {
                 argument_text(&def.definition_info, object, argument)
             })?;
-            return Ok(text.map(|text| markdown_hover(text, range)));
+            return Ok(text.flatten().map(|text| markdown_hover(text, range)));
         }
     }
     Ok(None)

@@ -14,17 +14,18 @@ use crate::python::modules::module_file_for_config;
 use crate::python::typeshed::cached_vendored_path;
 
 /// Resolve `target_value`, and return what `project` takes from the
-/// definition.
+/// definition. `None` if Python can use another definition.
 pub(crate) fn definition<T>(
     db: &HydraDatabase,
     python_config: PythonConfig,
     target_value: &str,
     project: impl FnOnce(&ResolvedDefinition) -> T,
-) -> Result<T, ResolveError> {
+) -> Result<Option<T>, ResolveError> {
     let start = Instant::now();
     let target = TargetString::new(db, target_value.to_owned());
     let cached = resolved_definition(db, python_config, target);
-    let result = cached.get().map(project).map_err(Clone::clone);
+    let result = cached.get().map_err(Clone::clone);
+    let result = result.map(|def| (!def.definition_info.is_uncertain()).then(|| project(def)));
     tracing::debug!(
         elapsed_us = start.elapsed().as_micros() as u64,
         target = target_value,
@@ -34,8 +35,9 @@ pub(crate) fn definition<T>(
     result
 }
 
-/// What `project` takes from the definition of each call, with the launch that gives it. A
-/// target that does not resolve is an error only if no other target resolves.
+/// What `project` takes from the definition of each call, with the launch that gives it. A call
+/// is left out if Python can use another definition of its target. A target that does not
+/// resolve is an error only if no other target resolves.
 pub(crate) fn call_definitions<T>(
     db: &HydraDatabase,
     python_config: PythonConfig,
@@ -47,7 +49,7 @@ pub(crate) fn call_definitions<T>(
     for call in calls {
         let target = &call.object.target.value;
         match definition(db, python_config, target, |def| project(def, call)) {
-            Ok(result) => found.push((call.label.clone(), result)),
+            Ok(result) => found.extend(result.map(|result| (call.label.clone(), result))),
             Err(err) => failure = failure.or(Some(err)),
         }
     }

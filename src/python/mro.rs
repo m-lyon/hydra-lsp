@@ -37,6 +37,7 @@ struct ClassMembers {
     init_signature: Option<FunctionSignature>,
     new_signature: Option<FunctionSignature>,
     all_bases_resolved: bool,
+    is_uncertain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ impl InheritedClassMembers {
         init_signature: Option<FunctionSignature>,
         new_signature: Option<FunctionSignature>,
         all_bases_resolved: bool,
+        is_uncertain: bool,
     ) -> Self {
         Self {
             inner: Arc::new(ClassMembers {
@@ -57,6 +59,7 @@ impl InheritedClassMembers {
                 init_signature,
                 new_signature,
                 all_bases_resolved,
+                is_uncertain,
             }),
         }
     }
@@ -84,6 +87,16 @@ impl InheritedClassMembers {
         self.inner.all_bases_resolved
     }
 
+    /// Whether hydrust cannot tell which class gives the constructor.
+    pub fn is_uncertain(&self) -> bool {
+        self.inner.is_uncertain
+    }
+
+    /// The members of a class that Python can define in another way.
+    fn uncertain() -> Self {
+        Self::new(None, None, None, true, true)
+    }
+
     /// Fill each `None` slot from these docs.
     pub(super) fn fill_missing(
         &self,
@@ -103,14 +116,21 @@ pub(super) fn fill<T: Clone>(slot: &mut Option<T>, from: Option<&T>) {
     }
 }
 
-/// The key of each base class in `base_classes` that the MRO walks visit, or
-/// `None` for a base that did not resolve.
+/// A base class of a class.
+pub(super) struct ParentKey<'db> {
+    pub key: ClassKey<'db>,
+    /// Whether another import can give the class another base.
+    pub is_uncertain: bool,
+}
+
+/// Each base class in `base_classes` that the MRO walks visit, or `None` for
+/// a base that did not resolve.
 pub(super) fn parent_keys<'db, 'a>(
     db: &'db dyn ty_python_semantic::Db,
     file: File,
     base_classes: &'a [String],
     environment: ResolverEnvironment<'db>,
-) -> impl Iterator<Item = Option<ClassKey<'db>>> + 'a
+) -> impl Iterator<Item = Option<ParentKey<'db>>> + 'a
 where
     'db: 'a,
 {
@@ -119,7 +139,10 @@ where
         .filter(|base| !TYPE_ONLY_BASES.contains(&base_class_name(base)))
         .map(move |base| {
             let base = resolve_base_class(db, file, base, environment)?;
-            Some(ClassKey::new(db, base.file, base.name))
+            Some(ParentKey {
+                key: ClassKey::new(db, base.file, base.name),
+                is_uncertain: base.is_uncertain,
+            })
         })
 }
 
@@ -129,6 +152,8 @@ pub(super) struct InheritedAttribute {
     pub info: ClassAttributeInfo,
     pub file: File,
     pub class: String,
+    /// Whether Python can use another definition of a class that the lookup went through.
+    pub is_uncertain: bool,
 }
 
 /// Cached result of looking up a class attribute by walking the MRO.
@@ -142,7 +167,29 @@ pub(super) struct ClassAttributeLookup {
 impl ClassAttributeLookup {
     fn found(info: ClassAttributeInfo, file: File, class: String) -> Self {
         Self {
-            inner: Arc::new(Some(InheritedAttribute { info, file, class })),
+            inner: Arc::new(Some(InheritedAttribute {
+                info,
+                file,
+                class,
+                is_uncertain: false,
+            })),
+        }
+    }
+
+    /// This lookup through a class that is `is_uncertain`.
+    fn through(self, is_uncertain: bool) -> Self {
+        let Some(found) = self
+            .get()
+            .filter(|found| is_uncertain && !found.is_uncertain)
+        else {
+            return self;
+        };
+        let found = InheritedAttribute {
+            is_uncertain,
+            ..found.clone()
+        };
+        Self {
+            inner: Arc::new(Some(found)),
         }
     }
 
@@ -180,21 +227,26 @@ pub(super) fn inherited_class_members<'db>(
         Some(class_info) => class_info,
         None => {
             return match ImportResolver::new(db, environment).resolve_symbol(file, class_name) {
+                Some(resolved) if resolved.is_uncertain => InheritedClassMembers::uncertain(),
                 Some(resolved) => {
                     let resolved_key = ClassKey::new(db, resolved.file, resolved.name);
                     if resolved_key == class_key {
-                        return InheritedClassMembers::new(None, None, None, false);
+                        return InheritedClassMembers::new(None, None, None, false, false);
                     }
                     inherited_class_members(db, resolved_key, environment)
                 }
-                None => InheritedClassMembers::new(None, None, None, false),
+                None => InheritedClassMembers::new(None, None, None, false, false),
             };
         }
     };
 
+    if class_info.is_uncertain {
+        return InheritedClassMembers::uncertain();
+    }
     let mut docstring = class_info.docstring;
     let mut init = class_info.init_signature;
     let mut new_signature = class_info.new_signature;
+    let mut is_uncertain = false;
 
     // `@dataclass` does not replace an `__init__` that the class defines.
     let mut has_unread_init = false;
@@ -206,22 +258,27 @@ pub(super) fn inherited_class_members<'db>(
     }
 
     if docstring.is_some() && init.is_some() {
-        return InheritedClassMembers::new(docstring, init, new_signature, true);
+        return InheritedClassMembers::new(docstring, init, new_signature, true, false);
     }
 
     // Tracks whether the walk saw the whole hierarchy. Only meaningful when it
     // finds no `__init__`.
     let mut all_bases_resolved = true;
 
-    for parent_key in parent_keys(db, file, &class_info.base_classes, environment) {
-        let Some(parent_key) = parent_key else {
+    for parent in parent_keys(db, file, &class_info.base_classes, environment) {
+        let Some(parent) = parent else {
             all_bases_resolved = false;
             continue;
         };
-        let parent_docs = inherited_class_members(db, parent_key, environment);
+        let parent_docs = match parent.is_uncertain {
+            true => InheritedClassMembers::uncertain(),
+            false => inherited_class_members(db, parent.key, environment),
+        };
         all_bases_resolved &= parent_docs.all_bases_resolved();
+        is_uncertain |= init.is_none() && parent_docs.is_uncertain();
         parent_docs.fill_missing(&mut docstring, &mut init, &mut new_signature);
-        if docstring.is_some() && init.is_some() {
+        // An uncertain parent can also define what a later parent defines.
+        if parent_docs.is_uncertain() || docstring.is_some() && init.is_some() {
             break;
         }
     }
@@ -229,7 +286,13 @@ pub(super) fn inherited_class_members<'db>(
         (init, new_signature, all_bases_resolved) = (None, None, false);
     }
 
-    InheritedClassMembers::new(docstring, init, new_signature, all_bases_resolved)
+    InheritedClassMembers::new(
+        docstring,
+        init,
+        new_signature,
+        all_bases_resolved,
+        is_uncertain,
+    )
 }
 
 fn inherited_class_members_cycle(
@@ -238,7 +301,7 @@ fn inherited_class_members_cycle(
     _class_key: ClassKey,
     _environment: ResolverEnvironment,
 ) -> InheritedClassMembers {
-    InheritedClassMembers::new(None, None, None, true)
+    InheritedClassMembers::new(None, None, None, true, false)
 }
 
 /// Cached class-attribute lookup, walking the MRO when not found directly.
@@ -271,10 +334,12 @@ pub(super) fn class_parent_attribute<'db>(
         return ClassAttributeLookup::not_found();
     };
 
-    for parent_key in parent_keys(db, file, &class_info.base_classes, environment).flatten() {
-        let result = class_parent_attribute(db, parent_key, attribute_key, environment);
+    let mut is_uncertain = class_info.is_uncertain;
+    for parent in parent_keys(db, file, &class_info.base_classes, environment).flatten() {
+        is_uncertain |= parent.is_uncertain;
+        let result = class_parent_attribute(db, parent.key, attribute_key, environment);
         if result.get().is_some() {
-            return result;
+            return result.through(is_uncertain);
         }
     }
 
@@ -292,24 +357,30 @@ fn class_parent_attribute_cycle(
 }
 
 /// The class that defines the method `method_key` for `class_key`: the class
-/// itself, or the first class in its MRO that does.
+/// itself, or the first class in its MRO that does. Also whether Python can use
+/// another definition of a class that the lookup went through.
 #[salsa::tracked(returns(copy), lru = 512, cycle_result = class_defining_method_cycle)]
 pub(super) fn class_defining_method<'db>(
     db: &'db dyn ty_python_semantic::Db,
     class_key: ClassKey<'db>,
     method_key: SymbolName<'db>,
     environment: ResolverEnvironment<'db>,
-) -> Option<ClassKey<'db>> {
+) -> Option<(ClassKey<'db>, bool)> {
     let file = class_key.file(db);
     let class_name = class_key.class(db).as_str();
 
     if extract_method_info(db, file, class_name, method_key.value(db), environment).is_some() {
-        return Some(class_key);
+        return Some((class_key, false));
     }
     let class_info = extract_class_info(db, file, class_name, environment)?;
+    let mut is_uncertain = class_info.is_uncertain;
     parent_keys(db, file, &class_info.base_classes, environment)
         .flatten()
-        .find_map(|parent_key| class_defining_method(db, parent_key, method_key, environment))
+        .find_map(|parent| {
+            is_uncertain |= parent.is_uncertain;
+            let found = class_defining_method(db, parent.key, method_key, environment);
+            found.map(|(class, is_unclear)| (class, is_uncertain || is_unclear))
+        })
 }
 
 fn class_defining_method_cycle<'db>(
@@ -318,7 +389,7 @@ fn class_defining_method_cycle<'db>(
     _class_key: ClassKey<'db>,
     _method_key: SymbolName<'db>,
     _environment: ResolverEnvironment<'db>,
-) -> Option<ClassKey<'db>> {
+) -> Option<(ClassKey<'db>, bool)> {
     None
 }
 
@@ -343,6 +414,7 @@ pub(crate) fn resolve_base_class<'db>(
         return Some(ResolvedSymbol {
             file,
             name: class_name.to_string(),
+            is_uncertain: false,
         });
     }
 
@@ -359,6 +431,7 @@ pub(crate) fn resolve_base_class<'db>(
     extract_class_info(db, current_file, base_class_expr, environment).map(|_| ResolvedSymbol {
         file: current_file,
         name: base_class_expr.to_string(),
+        is_uncertain: false,
     })
 }
 
@@ -453,12 +526,14 @@ mod tests {
             Some(test_sig("__init__", 1)),
             None,
             true,
+            false,
         );
         let b = InheritedClassMembers::new(
             Some("doc".to_string()),
             Some(test_sig("__init__", 1)),
             None,
             true,
+            false,
         );
         assert_eq!(a, b, "equal contents must compare equal (value equality)");
 
@@ -469,6 +544,7 @@ mod tests {
             Some(test_sig("__init__", 1)),
             None,
             true,
+            false,
         );
         assert_ne!(a, diff_doc, "different docstring must compare unequal");
         let diff_init = InheritedClassMembers::new(
@@ -476,6 +552,7 @@ mod tests {
             Some(test_sig("__init__", 2)),
             None,
             true,
+            false,
         );
         assert_ne!(
             a, diff_init,

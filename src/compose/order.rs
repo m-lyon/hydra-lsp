@@ -168,6 +168,19 @@ fn stored_document(stored: &StoredConfig) -> (SystemPathBuf, ConfigDocument) {
     (path, ConfigDocument::Python(stored.definition().file))
 }
 
+/// Why the content of `stored`, at `config_path`, is not known.
+fn content_unknown(config_path: String, stored: &StoredConfig) -> UnknownKind {
+    let call = stored.call.to_string();
+    match &stored.unclear_class {
+        Some(class) => UnknownKind::StoredClassUnclear {
+            config_path,
+            call,
+            class: class.clone(),
+        },
+        None => UnknownKind::StoredNotRead { config_path, call },
+    }
+}
+
 /// Why the config that `stored` gives at `config_path` is not known.
 fn stored_unknown(config_path: String, stored: &Stored) -> UnknownKind {
     let calls = |configs: &[Arc<StoredConfig>]| {
@@ -175,10 +188,7 @@ fn stored_unknown(config_path: String, stored: &Stored) -> UnknownKind {
         calls.collect()
     };
     match stored {
-        Stored::Config(config) => UnknownKind::StoredNotRead {
-            config_path,
-            call: config.call.to_string(),
-        },
+        Stored::Config(config) => content_unknown(config_path, config),
         Stored::Several(configs) => UnknownKind::StoredTwice {
             config_path,
             calls: calls(configs),
@@ -469,10 +479,7 @@ impl<'a> Builder<'a> {
             None => None,
         };
         if let Some(stored) = stored.as_ref().filter(|stored| stored.node.is_none()) {
-            let kind = UnknownKind::StoredNotRead {
-                config_path: config_path.clone(),
-                call: stored.call.to_string(),
-            };
+            let kind = content_unknown(config_path.clone(), stored);
             self.unknown(default.choice_cause(), kind);
             if file.is_none() {
                 self.set_known_choice(default);

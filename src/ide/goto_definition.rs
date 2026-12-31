@@ -56,9 +56,12 @@ pub(crate) fn places_at(
     {
         return Ok(Some(vec![in_file(location)]));
     }
-    let (file_path, ranges) = definition(db, python_config, &object.target.value, |def| {
+    let location = definition(db, python_config, &object.target.value, |def| {
         definition_location(db, def, Some(object))
     })?;
+    let Some((file_path, ranges)) = location else {
+        return Ok(None);
+    };
     if file_path.is_none() {
         tracing::debug!("goto_definition: the definition has no file to open");
     }
@@ -87,7 +90,7 @@ fn segment_location(
     let (file, ranges) = definition(db, python_config, prefix, |def| {
         definition_location(db, def, None)
     })
-    .ok()?;
+    .ok()??;
     let file = file?;
     tracing::debug!(path = %file, "goto_definition: resolved definition segment");
     Some((file, ranges))
