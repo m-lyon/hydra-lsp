@@ -6,6 +6,7 @@ mod argument_parameter;
 pub(crate) mod call_check;
 pub(crate) mod completion;
 pub(crate) mod composed_calls;
+pub(crate) mod composed_config;
 pub(crate) mod composed_objects;
 pub(crate) mod diagnostics;
 pub(crate) mod file_rename;

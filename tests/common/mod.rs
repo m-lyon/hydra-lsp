@@ -21,9 +21,9 @@ use tower_lsp::lsp_types::request::{
     SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use tower_lsp::lsp_types::*;
-use tower_lsp::{LspService, Server, jsonrpc, lsp_types};
+use tower_lsp::{Server, jsonrpc, lsp_types};
 
-use hydrust::{HydraLspBackend, NegotiatedFeatures};
+use hydrust::{NegotiatedFeatures, lsp_service};
 
 fn encode_message(message: &str) -> String {
     format!("Content-Length: {}\r\n\r\n{message}", message.len())
@@ -65,7 +65,7 @@ impl TestContext {
         let (resp_server, response_rx) = duplex(1024);
         let response_rx = BufReader::new(response_rx);
 
-        let (service, socket) = LspService::new(HydraLspBackend::new);
+        let (service, socket) = lsp_service();
         let server = tokio::spawn(Server::new(req_server, resp_server, socket).serve(service));
 
         // Create a temporary workspace and initialize it with our test inputs

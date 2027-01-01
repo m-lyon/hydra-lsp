@@ -84,6 +84,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `prepare_rename`, `rename` | `cursor_job_on` → snapshot → **worker pool** |
 | `will_rename_files` | `run_job` → snapshot → **worker pool** |
 | `references` | `cursor_job_on` for a config, `run_job` for a Python file → snapshot → **worker pool** |
+| `composed_config` | `run_document_job` → snapshot → **worker pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the files of the workspace for launches (`start_python_search`, which runs `declared_contexts` for the `run` directives in the YAML files, and then `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/launch/search.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
 | `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the search of the workspace files. If that still runs, salsa blocks the job until it ends. See *Diagnostics do not wait for the installed packages* below |
@@ -94,7 +95,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics, or tokens if diagnostics are off (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`cursor_job` (which `composed_lookup` calls) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents`, rename, file renames and references are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`cursor_job` (which `composed_lookup` calls) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents`, rename, file renames, references and the composed config are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 

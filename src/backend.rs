@@ -17,7 +17,7 @@ mod server;
 mod session;
 
 pub use capabilities::{HydrustCapabilities, NegotiatedFeatures};
-pub use server::serve;
+pub use server::{lsp_service, serve};
 
 use capabilities::{ClientFeatures, Settings};
 use outbox::ClientOutbox;

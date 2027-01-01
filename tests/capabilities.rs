@@ -84,26 +84,21 @@ fn test_capability_block_shape_with_all_features() {
                 "pullDiagnostics",
                 "watchedFiles",
                 "diagnosticRefresh",
-                "semanticTokensRefresh"
+                "semanticTokensRefresh",
+                "composedConfig"
             ]
         })
     );
 }
 
-/// A client that asked for none of the optional behaviours must still get the
-/// key, as an empty array — the client does membership tests against it, so a
-/// missing key or a null would break it.
+/// A client that asked for none of the optional behaviours only gets the one that
+/// needs nothing from the client.
 #[test]
-fn test_capability_block_shape_with_no_features() {
+fn test_capability_block_shape_with_no_negotiated_features() {
     let value =
         serde_json::to_value(HydrustCapabilities::new(NegotiatedFeatures::default())).unwrap();
 
-    let features = value
-        .get("features")
-        .expect("'features' must always be present");
-    assert!(features.is_array(), "'features' must be an array");
-    assert!(!features.is_null());
-    assert_eq!(features, &serde_json::json!([]));
+    assert_eq!(value["features"], serde_json::json!(["composedConfig"]));
 
     // The rest of the block does not depend on negotiation.
     assert_eq!(value["protocolVersion"], 1);
@@ -124,7 +119,10 @@ fn test_capability_block_shape_with_some_features() {
         semantic_tokens_refresh: false,
     }))
     .unwrap();
-    assert_eq!(value["features"], serde_json::json!(["pullDiagnostics"]));
+    assert_eq!(
+        value["features"],
+        serde_json::json!(["pullDiagnostics", "composedConfig"])
+    );
 
     let value = serde_json::to_value(HydrustCapabilities::new(NegotiatedFeatures {
         pull_diagnostics: false,
@@ -135,7 +133,7 @@ fn test_capability_block_shape_with_some_features() {
     .unwrap();
     assert_eq!(
         value["features"],
-        serde_json::json!(["watchedFiles", "diagnosticRefresh"])
+        serde_json::json!(["watchedFiles", "diagnosticRefresh", "composedConfig"])
     );
 
     let value = serde_json::to_value(HydrustCapabilities::new(NegotiatedFeatures {
@@ -145,7 +143,7 @@ fn test_capability_block_shape_with_some_features() {
     .unwrap();
     assert_eq!(
         value["features"],
-        serde_json::json!(["semanticTokensRefresh"])
+        serde_json::json!(["semanticTokensRefresh", "composedConfig"])
     );
 }
 
@@ -207,7 +205,7 @@ async fn test_initialize_advertises_negotiated_features() {
 }
 
 #[tokio::test]
-async fn test_initialize_advertises_no_features_for_a_bare_client() {
+async fn test_initialize_advertises_no_negotiated_features_for_a_bare_client() {
     let mut ctx = TestContext::new(TestWorkspace::Simple);
     // A client advertising none of the optional capabilities.
     let result = ctx
@@ -215,7 +213,7 @@ async fn test_initialize_advertises_no_features_for_a_bare_client() {
         .await;
 
     let hydrust = hydrust_block(&result);
-    assert_eq!(hydrust["features"], serde_json::json!([]));
+    assert_eq!(hydrust["features"], serde_json::json!(["composedConfig"]));
     // The settings and rules lists are unaffected by negotiation.
     assert_eq!(hydrust["supportedSettings"].as_array().unwrap().len(), 15);
     assert_eq!(
@@ -237,7 +235,7 @@ async fn test_initialize_advertises_partial_features() {
 
     assert_eq!(
         hydrust_block(&result)["features"],
-        serde_json::json!(["pullDiagnostics"])
+        serde_json::json!(["pullDiagnostics", "composedConfig"])
     );
 }
 
@@ -255,11 +253,21 @@ async fn features_with_settings(settings: serde_json::Value) -> serde_json::Valu
 async fn test_refresh_features_are_gated_on_their_toggles() {
     assert_eq!(
         features_with_settings(serde_json::json!({ "enableSemanticTokens": false })).await,
-        serde_json::json!(["pullDiagnostics", "watchedFiles", "diagnosticRefresh"])
+        serde_json::json!([
+            "pullDiagnostics",
+            "watchedFiles",
+            "diagnosticRefresh",
+            "composedConfig"
+        ])
     );
     assert_eq!(
         features_with_settings(serde_json::json!({ "enableDiagnostics": false })).await,
-        serde_json::json!(["pullDiagnostics", "watchedFiles", "semanticTokensRefresh"])
+        serde_json::json!([
+            "pullDiagnostics",
+            "watchedFiles",
+            "semanticTokensRefresh",
+            "composedConfig"
+        ])
     );
     assert_eq!(
         features_with_settings(serde_json::json!({ "enableHover": false })).await,

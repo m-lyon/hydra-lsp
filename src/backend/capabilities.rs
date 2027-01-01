@@ -318,8 +318,8 @@ type FeatureGate = (&'static str, fn(&NegotiatedFeatures) -> bool);
 /// is active. Keeping the name and its gate together means a name can only be
 /// advertised when the matching behaviour really is switched on.
 ///
-/// Every name here is only sent to a client that advertised the capability it
-/// depends on. The two refresh names are also absent when the user switched
+/// Every name here but `composedConfig` is only sent to a client that advertised the
+/// capability it depends on. The two refresh names are also absent when the user switched
 /// off the feature they refresh (see [`ClientFeatures::gated_by`]):
 ///
 /// - `pullDiagnostics` — we answer `textDocument/diagnostic`, returning
@@ -335,11 +335,13 @@ type FeatureGate = (&'static str, fn(&NegotiatedFeatures) -> bool);
 ///   a watched file or an open config changes, since a `_target_`'s token type
 ///   comes from the Python it resolves to, and can be in another config. Absent when the client did not advertise
 ///   refresh support, in which case tokens update on the next edit.
+/// - `composedConfig` — we answer `hydrust/composedConfig`.
 const SUPPORTED_FEATURES: &[FeatureGate] = &[
     ("pullDiagnostics", |f| f.pull_diagnostics),
     ("watchedFiles", |f| f.watched_files),
     ("diagnosticRefresh", |f| f.diagnostic_refresh),
     ("semanticTokensRefresh", |f| f.semantic_tokens_refresh),
+    ("composedConfig", |_| true),
 ];
 
 /// What this build of the server understands, sent back from `initialize` as
@@ -360,8 +362,7 @@ pub struct HydrustCapabilities {
     /// The features that are switched on for this session, after matching what
     /// the server can do against what the client asked for. A name being absent
     /// means the behaviour will not happen on this connection, not that the
-    /// server is too old to do it. Empty when the client asked for none of
-    /// them. See `SUPPORTED_FEATURES`.
+    /// server is too old to do it. See `SUPPORTED_FEATURES`.
     pub features: Vec<&'static str>,
 }
 

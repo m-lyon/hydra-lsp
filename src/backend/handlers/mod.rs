@@ -4,6 +4,7 @@
 //! `crate::ide`.
 
 mod completion;
+mod composed_config;
 mod diagnostic;
 mod documents;
 mod file_rename;
@@ -23,6 +24,7 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 
 use super::HydraLspBackend;
+pub(crate) use composed_config::COMPOSED_CONFIG;
 
 #[tower_lsp::async_trait]
 impl LanguageServer for HydraLspBackend {
