@@ -82,6 +82,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `completion` | `cursor_job` → snapshot → **latency pool** |
 | `document_highlight` | `cursor_job` → snapshot → **latency pool** |
 | `prepare_rename`, `rename` | `cursor_job_on` → snapshot → **worker pool** |
+| `will_rename_files` | `run_job` → snapshot → **worker pool** |
 | `references` | `cursor_job_on` for a config, `run_job` for a Python file → snapshot → **worker pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
 | `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the files of the workspace for launches (`start_python_search`, which runs `declared_contexts` for the `run` directives in the YAML files, and then `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/launch/search.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
@@ -93,7 +94,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `refresh_dependents` | snapshot → **worker pool**: find the open documents that depend on the config, now or in their latest diagnostics, or tokens if diagnostics are off (`launch_files`); then push diagnostics for each, or one refresh request to a pull client that supports it. A cancelled search retries, unless a newer edit of the config replaced it |
 | push diagnostics (`publish_diagnostics_for_document`) | snapshot → **worker pool**, in rounds — see below |
 
-`cursor_job` (which `composed_lookup` calls) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents`, rename and references are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
+`cursor_job` (which `composed_lookup` calls) and semantic tokens are the latency-pool call sites. Pull `diagnostic`, push `publish_diagnostics_for_document`, `refresh_dependents`, rename, file renames and references are the worker-pool call sites. Callers reach the push through `publish_diagnostics_if_needed`, which returns early for a pull client.
 
 `HydraLspBackend::with_session` takes a *synchronous* closure — it runs inline on the caller's thread. It is not an escape hatch to a pool. `HydraLspBackend::snapshot` is what you want when work is going to a pool.
 
@@ -181,7 +182,7 @@ An edit of the document that cancels the job gives `ContentModified`, so the cli
 
 Completion goes to the latency pool like the other cursor requests. It is on the typing path, and it resolves Python to complete targets and arguments. The latency pool stays at two threads: all four requests answer for one cursor position, and the reasoning under *Fixed default instead of scaling with cores* still holds.
 
-Rename and references go to the worker pool. They compose a launch for each option of each group, which can take seconds in a large project.
+Rename, file renames and references go to the worker pool. They compose a launch for each option of each group, which can take seconds in a large project.
 
 Document highlight runs on each cursor move, so it goes to the latency pool. It reads only the open file. For a file with no runtime context of its own, it uses the launches of the other open documents, and it does not search the workspace.
 

@@ -2,6 +2,7 @@
 
 mod graph;
 mod mentions;
+pub(crate) mod moves;
 pub(crate) mod python;
 mod scopes;
 mod uses;

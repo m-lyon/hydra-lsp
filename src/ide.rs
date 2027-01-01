@@ -8,6 +8,7 @@ pub(crate) mod completion;
 pub(crate) mod composed_calls;
 pub(crate) mod composed_objects;
 pub(crate) mod diagnostics;
+pub(crate) mod file_rename;
 pub(crate) mod goto_definition;
 pub(crate) mod hover;
 mod hydra_names;

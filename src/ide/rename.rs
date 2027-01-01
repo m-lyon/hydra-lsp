@@ -36,6 +36,12 @@ const MAX_SHOWN: usize = 10;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RenameError(String);
 
+impl RenameError {
+    pub(crate) fn new(message: String) -> Self {
+        Self(message)
+    }
+}
+
 impl fmt::Display for RenameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -131,17 +137,10 @@ pub(crate) fn rename_at(
     }
     let edit = workspace_edit(db, python, open.configs, name, &found, new_name, client)?;
     let mut note = Vec::new();
-    let list = |places: &BTreeSet<String>| {
-        let mut shown: Vec<&str> = places.iter().map(String::as_str).collect();
-        shown.truncate(MAX_SHOWN);
-        let more = places.len() - shown.len();
-        let more = (more > 0).then(|| format!(" and {more} more places"));
-        shown.join(", ") + &more.unwrap_or_default()
-    };
     if !found.calls.is_empty() {
         note.push(format!(
             "hydrust cannot read the `ConfigStore` calls at {}. Check if they use `{}`.",
-            list(&found.calls),
+            listed(&found.calls),
             name
         ));
     }
@@ -149,7 +148,7 @@ pub(crate) fn rename_at(
         let targets = found.variadic.iter().map(|target| format!("`{target}`"));
         note.push(format!(
             "The `**kwargs` of {} take `{}`. Check the code that reads them.",
-            list(&targets.collect()),
+            listed(&targets.collect()),
             name
         ));
     }
@@ -157,7 +156,7 @@ pub(crate) fn rename_at(
         note.push(format!(
             "hydrust does not change notebooks. Rename `{}` in {}.",
             name,
-            list(&found.notebooks)
+            listed(&found.notebooks)
         ));
     }
     let unconfirmed = found.uncertain.iter();
@@ -175,13 +174,13 @@ pub(crate) fn rename_at(
         note.push(format!(
             "hydrust did not change `{}` at {}, because it does not know what it names there.",
             name,
-            list(&places.collect())
+            listed(&places.collect())
         ));
     }
     if !found.dependents.is_empty() {
         note.push(format!(
             "The defaults-list entries at {} use `{}` in the name of a config. Check the files that they select.",
-            list(&found.dependents),
+            listed(&found.dependents),
             name
         ));
     }
@@ -195,7 +194,16 @@ pub(crate) fn rename_at(
     Ok(Some(Rename { edit, note }))
 }
 
-fn error<T>(message: impl Into<String>) -> Result<T, RenameError> {
+/// The first of `places`, and the number of the others.
+pub(crate) fn listed(places: &BTreeSet<String>) -> String {
+    let mut shown: Vec<&str> = places.iter().map(String::as_str).collect();
+    shown.truncate(MAX_SHOWN);
+    let more = places.len() - shown.len();
+    let more = (more > 0).then(|| format!(" and {more} more places"));
+    shown.join(", ") + &more.unwrap_or_default()
+}
+
+pub(crate) fn error<T>(message: impl Into<String>) -> Result<T, RenameError> {
     Err(RenameError(message.into()))
 }
 
@@ -279,7 +287,7 @@ fn check_files(
 }
 
 /// Check that the files can write `new_name` for each of `names`.
-fn check_name(new_name: &str, names: &HashSet<Name>) -> Result<(), RenameError> {
+pub(crate) fn check_name(new_name: &str, names: &HashSet<Name>) -> Result<(), RenameError> {
     let is_python = |name: &Name| matches!(name, Name::Python(_) | Name::Unresolved(_));
     if names.iter().any(is_python) && !is_identifier(new_name) {
         return error(format!("`{new_name}` is not a valid name in Python"));
@@ -316,7 +324,15 @@ fn check_name(new_name: &str, names: &HashSet<Name>) -> Result<(), RenameError> 
 }
 
 /// The version of an open document, and each change of the file with whether it is certain.
-type FileEdits = (Url, Option<i32>, Vec<(TextEdit, bool)>);
+pub(crate) type FileEdits = (Url, Option<i32>, Vec<(TextEdit, bool)>);
+
+/// A change of one text of a file.
+pub(crate) struct Change<'a> {
+    pub(crate) range: Range,
+    pub(crate) old: &'a str,
+    pub(crate) new: &'a str,
+    pub(crate) is_certain: bool,
+}
 
 fn workspace_edit(
     db: &HydraDatabase,
@@ -327,7 +343,7 @@ fn workspace_edit(
     new_name: &str,
     client: ClientEdits,
 ) -> Result<WorkspaceEdit, RenameError> {
-    let mut texts: BTreeMap<&SystemPath, Vec<(Range, bool)>> = BTreeMap::new();
+    let mut texts: BTreeMap<&SystemPath, Vec<Change<'_>>> = BTreeMap::new();
     let mut files = Vec::new();
     let uncertain = found.uncertain.iter();
     let uncertain = uncertain.filter(|place| client.can_confirm(place, new_name));
@@ -337,7 +353,12 @@ fn workspace_edit(
         match place {
             Place::Text(path, (line, start, end)) => {
                 let range = Range::new(Position::new(*line, *start), Position::new(*line, *end));
-                texts.entry(path).or_default().push((range, is_certain));
+                texts.entry(path).or_default().push(Change {
+                    range,
+                    old: name,
+                    new: new_name,
+                    is_certain,
+                });
             }
             Place::File(path) | Place::Directory(path) => {
                 files.push((path.as_path(), is_certain));
@@ -345,33 +366,7 @@ fn workspace_edit(
         }
     }
 
-    let mut edits: Vec<FileEdits> = Vec::new();
-    for (path, ranges) in texts {
-        let doc = open.open_document(path);
-        let document = match doc {
-            Some(doc) => ConfigDocument::Open(doc),
-            None => match ruff_db::files::system_path_to_file(db, path) {
-                Ok(file) => ConfigDocument::Disk(file),
-                Err(_) => return error(format!("hydrust cannot read `{path}`")),
-            },
-        };
-        let text = document.text(db);
-        if doc.is_none() && !is_on_disk(db, path, &text) {
-            return error(format!(
-                "`{}` changed on disk. Try again, or restart hydrust",
-                shown_path(db, python, path)
-            ));
-        }
-        if ranges
-            .iter()
-            .any(|(range, _)| text_in(&text, *range) != Some(name))
-        {
-            return error(format!("`{path}` changed. Try again"));
-        }
-        let edit = |(range, is_certain)| (TextEdit::new(range, new_name.to_string()), is_certain);
-        let edits_here = ranges.into_iter().map(edit).collect();
-        edits.push((url(path)?, doc.map(|doc| doc.version(db)), edits_here));
-    }
+    let edits = file_edits(db, python, open, texts)?;
     if !client.document_changes {
         let changes = edits.into_iter().map(|(url, _, edits)| {
             let edits = edits.into_iter().map(|(edit, _)| edit);
@@ -380,21 +375,7 @@ fn workspace_edit(
         return Ok(WorkspaceEdit::new(changes.collect()));
     }
 
-    let edits = edits.into_iter().map(|(uri, version, edits)| {
-        DocumentChangeOperation::Edit(TextDocumentEdit {
-            text_document: OptionalVersionedTextDocumentIdentifier { uri, version },
-            edits: edits
-                .into_iter()
-                .map(|(text_edit, is_certain)| match is_certain {
-                    true => OneOf::Left(text_edit),
-                    false => OneOf::Right(AnnotatedTextEdit {
-                        text_edit,
-                        annotation_id: UNCERTAIN.to_string(),
-                    }),
-                })
-                .collect(),
-        })
-    });
+    let edits = text_documents(edits).map(DocumentChangeOperation::Edit);
     let mut operations: Vec<DocumentChangeOperation> = edits.collect();
     // A path is not valid after the rename of a directory above it.
     files.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
@@ -426,6 +407,64 @@ fn workspace_edit(
         document_changes: Some(DocumentChanges::Operations(operations)),
         change_annotations: has_uncertain
             .then(|| [(UNCERTAIN.to_string(), annotation)].into_iter().collect()),
+    })
+}
+
+/// Check that the files still have the old texts, and give their edits.
+pub(crate) fn file_edits(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    open: &OpenSet,
+    texts: BTreeMap<&SystemPath, Vec<Change<'_>>>,
+) -> Result<Vec<FileEdits>, RenameError> {
+    let mut edits: Vec<FileEdits> = Vec::new();
+    for (path, changes) in texts {
+        let doc = open.open_document(path);
+        let document = match doc {
+            Some(doc) => ConfigDocument::Open(doc),
+            None => match ruff_db::files::system_path_to_file(db, path) {
+                Ok(file) => ConfigDocument::Disk(file),
+                Err(_) => return error(format!("hydrust cannot read `{path}`")),
+            },
+        };
+        let text = document.text(db);
+        if doc.is_none() && !is_on_disk(db, path, &text) {
+            return error(format!(
+                "`{}` changed on disk. Try again, or restart hydrust",
+                shown_path(db, python, path)
+            ));
+        }
+        if changes
+            .iter()
+            .any(|change| text_in(&text, change.range) != Some(change.old))
+        {
+            return error(format!("`{path}` changed. Try again"));
+        }
+        let edit = |change: Change<'_>| {
+            let edit = TextEdit::new(change.range, change.new.to_string());
+            (edit, change.is_certain)
+        };
+        let edits_here = changes.into_iter().map(edit).collect();
+        edits.push((url(path)?, doc.map(|doc| doc.version(db)), edits_here));
+    }
+    Ok(edits)
+}
+
+pub(crate) fn text_documents(edits: Vec<FileEdits>) -> impl Iterator<Item = TextDocumentEdit> {
+    edits.into_iter().map(|(uri, version, edits)| {
+        let edits = edits
+            .into_iter()
+            .map(|(text_edit, is_certain)| match is_certain {
+                true => OneOf::Left(text_edit),
+                false => OneOf::Right(AnnotatedTextEdit {
+                    text_edit,
+                    annotation_id: UNCERTAIN.to_string(),
+                }),
+            });
+        TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier { uri, version },
+            edits: edits.collect(),
+        }
     })
 }
 

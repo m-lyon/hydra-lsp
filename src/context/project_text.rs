@@ -21,6 +21,8 @@ pub(crate) struct BlockText {
     pub(crate) config_names: Vec<TomlText>,
     /// The overrides of each launch, as in [`super::project::ContextBlock::overrides`].
     pub(crate) overrides: Vec<Vec<TomlText>>,
+    /// The values of `main` and `compose`.
+    pub(crate) entries: Vec<TomlText>,
 }
 
 /// The strings of each block of the project file `source`, in order.
@@ -58,6 +60,7 @@ fn blocks(source: &str, contexts: &Spanned<DeValue<'_>>) -> Option<Vec<BlockText
                 }
                 _ => vec![texts(overrides)],
             },
+            entries: [texts(context.get("main")), texts(context.get("compose"))].concat(),
         }
     };
     Some(contexts.map(block).collect())

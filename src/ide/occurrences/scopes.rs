@@ -47,6 +47,8 @@ pub(super) struct Scope {
 pub(super) struct LaunchText {
     pub(super) config_names: Vec<Written>,
     pub(super) overrides: Vec<Written>,
+    /// The values of `--main` and `--compose`.
+    pub(super) entries: Vec<Written>,
 }
 
 /// A group whose options are launches of their own.
@@ -221,6 +223,7 @@ pub(super) fn declared_launches(
         let text = LaunchText {
             config_names: texts.config_name.iter().map(written).collect(),
             overrides: texts.overrides.iter().map(written).collect(),
+            entries: Vec::new(),
         };
         add(launch.context, text);
     }
@@ -310,8 +313,10 @@ fn directive_text(path: &SystemPath, shown: &str, run: &RunDirective) -> LaunchT
         } else {
             arguments.next().map(|(_, value)| place(&value, 0))
         };
-        if long_flag(flag).unwrap_or(flag) == "--config-name" {
-            text.config_names.extend(value);
+        match long_flag(flag).unwrap_or(flag) {
+            "--config-name" => text.config_names.extend(value),
+            "--main" | "--compose" => text.entries.extend(value),
+            _ => {}
         }
     }
     text
@@ -352,6 +357,7 @@ fn block_launches(
     let blocks = project.blocks.iter().zip(block_texts(source));
     let launches = blocks.flat_map(|(block, texts)| {
         let config_names: Vec<Written> = texts.config_names.iter().map(written).collect();
+        let entries: Vec<Written> = texts.entries.iter().map(written).collect();
         let launches = block.overrides.iter().zip(texts.overrides);
         launches
             .map(|(overrides, texts)| {
@@ -364,6 +370,7 @@ fn block_launches(
                 let text = LaunchText {
                     config_names: config_names.clone(),
                     overrides: texts.iter().map(written).collect(),
+                    entries: entries.clone(),
                 };
                 (launch, text)
             })

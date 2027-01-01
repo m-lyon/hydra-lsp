@@ -463,7 +463,32 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
         // would be silently ignored, plus the features that are
         // actually switched on for this session.
         experimental: HydrustCapabilities::new(client.negotiated).to_experimental(),
+        workspace: Some(WorkspaceServerCapabilities {
+            workspace_folders: None,
+            file_operations: Some(WorkspaceFileOperationsServerCapabilities {
+                will_rename: Some(moved_files()),
+                ..Default::default()
+            }),
+        }),
         ..Default::default()
+    }
+}
+
+/// The files and the directories whose moves can change a config.
+fn moved_files() -> FileOperationRegistrationOptions {
+    let filter = |glob: &str, kind| FileOperationFilter {
+        scheme: Some("file".to_string()),
+        pattern: FileOperationPattern {
+            glob: glob.to_string(),
+            matches: Some(kind),
+            options: None,
+        },
+    };
+    FileOperationRegistrationOptions {
+        filters: vec![
+            filter("**/*.{yaml,yml,py}", FileOperationPatternKind::File),
+            filter("**", FileOperationPatternKind::Folder),
+        ],
     }
 }
 

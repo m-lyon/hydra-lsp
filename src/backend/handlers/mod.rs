@@ -6,6 +6,7 @@
 mod completion;
 mod diagnostic;
 mod documents;
+mod file_rename;
 mod goto_definition;
 mod hover;
 mod lifecycle;
@@ -76,6 +77,10 @@ impl LanguageServer for HydraLspBackend {
 
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
         timed("rename", self.rename_response(params)).await
+    }
+
+    async fn will_rename_files(&self, params: RenameFilesParams) -> Result<Option<WorkspaceEdit>> {
+        timed("will_rename_files", self.will_rename_files_response(params)).await
     }
 
     async fn semantic_tokens_full(

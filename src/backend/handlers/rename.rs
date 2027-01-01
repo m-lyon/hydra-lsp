@@ -101,7 +101,7 @@ impl HydraLspBackend {
 }
 
 /// The files of `texts`, the open files, whose text is not on disk.
-fn unsaved_files(texts: &HashMap<PathBuf, String>) -> BTreeSet<SystemPathBuf> {
+pub(super) fn unsaved_files(texts: &HashMap<PathBuf, String>) -> BTreeSet<SystemPathBuf> {
     texts
         .iter()
         .filter(|(path, text)| {

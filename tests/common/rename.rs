@@ -109,6 +109,27 @@ pub async fn rename(
     Ok(edit.map_or_else(|| vec!["none".to_string()], |edit| changes(ctx, edit)))
 }
 
+/// Ask for the changes of a move of `files`, each with its old and its new path, in the format of
+/// [`rename`].
+pub async fn move_files(ctx: &mut TestContext, files: &[(&str, &str)]) -> Vec<String> {
+    let uri = |path: &str| {
+        let path = ctx.workspace.path().join(path);
+        Url::from_file_path(path).unwrap().to_string()
+    };
+    let files = files.iter().map(|(old, new)| FileRename {
+        old_uri: uri(old),
+        new_uri: uri(new),
+    });
+    let params = RenameFilesParams {
+        files: files.collect(),
+    };
+    let edit = ctx.request::<request::WillRenameFiles>(params).await;
+    match edit {
+        Some(edit) => changed_lines(ctx, edit, &[], &[]),
+        None => vec!["none".to_string()],
+    }
+}
+
 /// The messages that the server showed, after at least one.
 pub async fn shown(ctx: &mut TestContext) -> &[String] {
     if ctx.shown.is_empty() {

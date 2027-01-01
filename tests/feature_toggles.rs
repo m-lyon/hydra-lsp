@@ -127,6 +127,26 @@ async fn test_rename_disabled_returns_none() {
     assert!(res.is_none(), "Rename should return None when disabled");
 }
 
+#[tokio::test]
+async fn test_file_rename_disabled_returns_none() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    init_with_disabled(&mut ctx, "enableRename").await;
+
+    let uri = |path: &str| {
+        let path = ctx.workspace.path().join(path);
+        Url::from_file_path(path).unwrap().to_string()
+    };
+    let params = RenameFilesParams {
+        files: vec![FileRename {
+            old_uri: uri("my_module.py"),
+            new_uri: uri("new.py"),
+        }],
+    };
+    let res = ctx.request::<request::WillRenameFiles>(params).await;
+
+    assert!(res.is_none());
+}
+
 // ── Diagnostics ────────────────────────────────────────────────────
 
 #[tokio::test]
