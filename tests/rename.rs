@@ -3,7 +3,7 @@ mod common;
 use tower_lsp::lsp_types::request::{PrepareRenameRequest, Rename};
 use tower_lsp::lsp_types::*;
 
-use crate::common::files::{LAUNCHER, PROJECT, write_venv};
+use crate::common::files::{LAUNCHER, NONE_LAUNCHER, PROJECT, write_venv};
 use crate::common::rename::{launched, position, rename, shown, start, with_files, workspace};
 use crate::common::*;
 
@@ -82,9 +82,8 @@ async fn a_group_changes_in_the_runtime_choices_of_hydra_configs_and_overrides()
     let project = format!(
         "{PROJECT}overrides = [\"hydra.run.dir=out/${{hydra:runtime.choices.db}}/${{oc.env:db}}\"]\n"
     );
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", &project),
         ("conf/config.yaml", "defaults:\n  - db: mysql\n"),
         ("conf/db/mysql.yaml", "port: 1\n"),
@@ -158,9 +157,8 @@ async fn overrides_change_in_directives_and_in_the_project_file() {
     let project = format!(
         "{PROJECT}overrides = [\n  [\"db=sqlite\", 'db.port=1'],\n  [\"+extra={{port: ${{db.port}}}}\"],\n]\n"
     );
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", &project),
         (
             "conf/config.yaml",
@@ -214,7 +212,7 @@ async fn a_name_that_python_or_hydra_defines_stays() {
         "launch.py",
         &format!(
             "from hydra.core.config_store import ConfigStore\nConfigStore.instance().store(group=\"stored\", name=\"a\", node={{\"x\": 1}})\n{}",
-            LAUNCHER.replace("VERSION", "None")
+            NONE_LAUNCHER
         ),
     );
     ctx.write(
@@ -245,9 +243,8 @@ async fn a_name_that_python_or_hydra_defines_stays() {
 
 #[tokio::test]
 async fn a_client_without_file_renames_renames_the_file_first() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", PROJECT),
         ("conf/config.yaml", "defaults:\n  - db: mysql\n"),
         ("conf/db/mysql.yaml", MYSQL),
@@ -544,9 +541,8 @@ async fn an_option_changes_with_the_key_that_a_name_package_gives_only_below_1_2
 #[tokio::test]
 async fn a_key_changes_in_the_resolvers_that_read_it() {
     let project = format!("{PROJECT}overrides = [\"+o=${{oc.select:db.port,1}}\"]\n");
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", project.as_str()),
         (
             "conf/config.yaml",
@@ -608,9 +604,8 @@ async fn a_config_with_no_launch_changes_with_the_configs_around_it() {
 
 #[tokio::test]
 async fn a_config_of_an_installed_package_stays() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", PROJECT),
         (
             "conf/config.yaml",
@@ -837,9 +832,8 @@ async fn a_stored_config_changes_with_the_files() {
 #[tokio::test]
 async fn an_override_with_escapes_stops_the_rename() {
     let project = format!("{PROJECT}overrides = [\"++q=\\\"${{x}}\\\"\"]\n");
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", &project),
         ("conf/config.yaml", "x: 1\n"),
     ];

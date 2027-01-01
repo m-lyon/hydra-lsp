@@ -16,7 +16,8 @@ use crate::config::{
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::ide::occurrences::mentions::{SweptOverride, options, visit_scalars};
+use crate::ide::occurrences::mentions::{SweptOverride, visit_scalars};
+use crate::ide::occurrences::override_text::options;
 use crate::ide::occurrences::scopes::LaunchText;
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::{PythonConfig, resolver_environment};

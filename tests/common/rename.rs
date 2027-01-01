@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use tower_lsp::lsp_types::request::Rename;
 use tower_lsp::lsp_types::*;
 
-use super::files::{LAUNCHER, PROJECT};
+use super::files::{NONE_LAUNCHER, PROJECT};
 use super::*;
 
 /// A server for a workspace with `files`, with a client that can rename files if `rename_files`.
@@ -61,9 +61,8 @@ pub async fn start_with(ctx: &mut TestContext, rename_files: bool, annotations: 
 
 /// `PROJECT` and `LAUNCHER` with `files` in `conf`.
 pub async fn launched(files: &[(&str, &str)]) -> TestContext {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let mut all = vec![
-        ("launch.py".to_string(), launcher.as_str()),
+        ("launch.py".to_string(), NONE_LAUNCHER),
         ("hydrust.toml".to_string(), PROJECT),
     ];
     all.extend(

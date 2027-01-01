@@ -1,9 +1,7 @@
 use tower_lsp::jsonrpc::Result;
-use tower_lsp::lsp_types::{MessageType, TextDocumentIdentifier};
+use tower_lsp::lsp_types::TextDocumentIdentifier;
 
-use super::content_modified_error;
 use crate::backend::HydraLspBackend;
-use crate::backend::pools::PoolOutcome;
 use crate::backend::session::open_set;
 use crate::database::HydraDatabase;
 use crate::ide::composed_config::{composed_config, launches_of};
@@ -57,15 +55,7 @@ impl HydraLspBackend {
             }
         };
         let outcome = self.run_document_job(&self.worker_pool, snapshot, doc, job);
-        match outcome.await {
-            PoolOutcome::Completed(answer) => Ok(answer),
-            PoolOutcome::Cancelled => Err(content_modified_error()),
-            PoolOutcome::Panicked(message) => {
-                tracing::error!(%message, "composed_config panicked");
-                let message = format!("composed_config panicked: {message}");
-                self.outbox.log(MessageType::WARNING, message);
-                Ok(ComposedConfigAnswer::default())
-            }
-        }
+        let answer = self.answer(outcome.await, "composed_config")?;
+        Ok(answer.unwrap_or_default())
     }
 }

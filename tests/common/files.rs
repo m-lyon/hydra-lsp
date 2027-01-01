@@ -8,6 +8,10 @@ use std::time::Duration;
 pub const LAUNCHER: &str =
     "import hydra\n\n@hydra.main(version_base=VERSION, config_path=None)\ndef main(cfg): ...\n";
 
+/// [`LAUNCHER`] as Python can run it.
+pub const NONE_LAUNCHER: &str =
+    "import hydra\n\n@hydra.main(version_base=None, config_path=None)\ndef main(cfg): ...\n";
+
 /// A project file with one context, a launch of `conf/config.yaml` by [`LAUNCHER`].
 pub const PROJECT: &str =
     "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-name = \"config\"\n";

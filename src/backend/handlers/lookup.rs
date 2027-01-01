@@ -116,13 +116,24 @@ impl HydraLspBackend {
             position: params.position,
         };
         let job = move |db: &HydraDatabase, python_config| job(db, python_config, cursor);
-        match self.run_document_job(pool, snapshot, cursor.doc, job).await {
+        let outcome = self.run_document_job(pool, snapshot, cursor.doc, job);
+        self.answer(outcome.await, request)
+    }
+
+    /// The answer of `outcome` to `request`. `None` if the job panicked. An error if a write
+    /// cancelled it, so the client asks again.
+    pub(super) fn answer<T>(
+        &self,
+        outcome: PoolOutcome<T>,
+        request: &'static str,
+    ) -> Result<Option<T>> {
+        match outcome {
             PoolOutcome::Completed(answer) => Ok(Some(answer)),
             PoolOutcome::Cancelled => Err(content_modified_error()),
-            PoolOutcome::Panicked(msg) => {
-                tracing::error!(%msg, request, "cursor request panicked");
-                self.outbox
-                    .log(MessageType::WARNING, format!("{request} panicked: {msg}"));
+            PoolOutcome::Panicked(message) => {
+                tracing::error!(%message, request, "request panicked");
+                let message = format!("{request} panicked: {message}");
+                self.outbox.log(MessageType::WARNING, message);
                 Ok(None)
             }
         }

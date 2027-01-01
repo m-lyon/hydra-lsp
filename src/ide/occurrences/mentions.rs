@@ -11,13 +11,14 @@ use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_text_size::{Ranged, TextRange};
 use tower_lsp::lsp_types::{Position, Range};
 
+use super::override_text::{OptionText, OverrideText};
 use super::scopes::{LaunchText, Scope};
 use super::written::{Site, Written, span_in, text_in, text_range};
 use crate::compose::{ComposedConfig, Inclusion, NamedKey, is_dynamic};
 use crate::config::{
-    ComposedKind, ComposedNode, ConfigDocument, ConfigId, EntryCode, Override, OverrideKind,
-    Source, YML_EXTENSION, has_wildcard, is_group_key, is_hydra_key, key_argument, option_list,
-    parent_group, same_path, select, split_top_level, strip_extension, sweep_function, unquote,
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, EntryCode, OverrideKind, Source,
+    YML_EXTENSION, is_group_key, is_hydra_key, key_argument, parent_group, same_path, select,
+    split_top_level, strip_extension, unquote,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::{launch_label, shown_path};
@@ -1325,27 +1326,19 @@ impl ScopeReader<'_, '_> {
 
     /// The names in the override `text`.
     fn override_text(&mut self, text: &str, site: &dyn Fn(Span<usize>) -> Site) {
-        let Ok(item) = Override::parse(text) else {
+        let Some(parts) = OverrideText::parse(text) else {
             return;
         };
-        let start = text.len() - text.trim_start_matches(['+', '~']).len();
-        let end = text.find('=').unwrap_or(text.len());
-        let key_text = &text[start..end];
-        let value = text.get(end + 1..).unwrap_or_default();
-        let is_dict = value.trim_start().starts_with('{');
+        let item = &parts.item;
         let group = item.key.trim_matches('/');
         let has_group = self.scope.search_path.has_group(self.mentions.db, group);
-        let is_group = has_group && !is_dict && !is_hydra_key(group);
+        let is_group = has_group && !parts.is_dict() && !is_hydra_key(group);
         let is_any = self.mentions.wanted.is_none();
 
         if is_group || is_any && is_group_key(&item.key) {
-            self.choice_key(text, span_in(text, key_text), site);
-            for option in options(value) {
-                let is_name = !option.is_empty()
-                    && !option.eq_ignore_ascii_case("null")
-                    && !has_wildcard(option)
-                    && !option.contains(['$', '(', '{']);
-                if is_name {
+            self.choice_key(text, span_in(text, parts.key), site);
+            for option in parts.options() {
+                if let OptionText::Name(option) = option {
                     let span = span_in(text, option);
                     self.config_path(group, text, span, true, site);
                 }
@@ -1355,7 +1348,7 @@ impl ScopeReader<'_, '_> {
             return;
         }
         let mut path = Vec::new();
-        for part in item_keys(key_text.split('@').next().unwrap_or_default()) {
+        for part in item_keys(parts.key.split('@').next().unwrap_or_default()) {
             if self.wants(part) && !(is_any && is_group_key(&item.key)) {
                 self.mentions
                     .add(key(&path, part), site(span_in(text, part)));
@@ -1363,7 +1356,7 @@ impl ScopeReader<'_, '_> {
             path.push(part.to_string());
         }
         if item.kind != OverrideKind::Delete {
-            self.override_value(&mut path, text, value, site);
+            self.override_value(&mut path, text, parts.value, site);
         }
     }
 
@@ -1448,23 +1441,6 @@ impl SweptOverride {
         let value = self.value.as_ref().expect("a value");
         value.site(span.start - start..span.end - start)
     }
-}
-
-/// The options that `value`, the value of a group override, can select.
-pub(super) fn options(value: &str) -> Vec<&str> {
-    let trimmed = value.trim();
-    let list = match option_list(trimmed) {
-        Some(_) => &trimmed[1..trimmed.len() - 1],
-        None if sweep_function(trimmed).is_some() => trimmed
-            .split_once('(')
-            .and_then(|(_, rest)| rest.strip_suffix(')'))
-            .unwrap_or_default(),
-        None => trimmed,
-    };
-    split_top_level(list, ',')
-        .into_iter()
-        .map(|option| unquote(option.trim()))
-        .collect()
 }
 
 /// The keys of an override key: `a`, `b` and `0` for `a.b[0]`.

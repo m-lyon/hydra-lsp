@@ -4,11 +4,9 @@ use tower_lsp::lsp_types::{
     DocumentHighlight, DocumentHighlightParams, Location, MessageType, ReferenceParams,
 };
 
-use super::content_modified_error;
 use super::documents::python_file;
 use super::lookup::Cursor;
 use crate::backend::HydraLspBackend;
-use crate::backend::pools::PoolOutcome;
 use crate::backend::session::open_set;
 use crate::database::HydraDatabase;
 use crate::ide::references::{References, config_references_at, highlights_at, references_at};
@@ -72,14 +70,7 @@ impl HydraLspBackend {
         // An edit of a Python file is not a write to the database, so each write is for
         // something else.
         let outcome = self.run_job(&self.worker_pool, snapshot, |_| true, job);
-        match outcome.await {
-            PoolOutcome::Completed(found) => Ok(found),
-            PoolOutcome::Cancelled => Err(content_modified_error()),
-            PoolOutcome::Panicked(message) => {
-                tracing::error!(%message, "references of a Python file panicked");
-                Ok(None)
-            }
-        }
+        Ok(self.answer(outcome.await, "references")?.flatten())
     }
 
     pub(super) async fn document_highlight_response(

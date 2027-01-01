@@ -15,8 +15,7 @@ use crate::config::{
 };
 use crate::database::HydraDatabase;
 use crate::ide::composed_objects::composed_object;
-use crate::ide::launches::{OpenLaunches, launch_label, loading};
-use crate::ide::occurrences::declared_contexts;
+use crate::ide::launches::{OpenLaunches, declared_contexts, launch_label, loading};
 use crate::launch::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;

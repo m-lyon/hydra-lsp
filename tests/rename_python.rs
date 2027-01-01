@@ -2,7 +2,7 @@ mod common;
 
 use tower_lsp::lsp_types::*;
 
-use crate::common::files::{LAUNCHER, PROJECT, write_venv};
+use crate::common::files::{NONE_LAUNCHER, PROJECT, write_venv};
 use crate::common::rename::{rename, shown, start, start_with, with_files, workspace};
 use crate::common::*;
 
@@ -156,10 +156,9 @@ async fn a_target_changes_with_the_code() {
 
 #[tokio::test]
 async fn an_argument_changes_in_the_code_and_in_each_config_that_gives_it() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let mut ctx = workspace(
         &[
-            ("launch.py", &launcher),
+            ("launch.py", NONE_LAUNCHER),
             ("hydrust.toml", PROJECT),
             ("my_app/__init__.py", ""),
             ("my_app/models.py", MODELS),
@@ -539,8 +538,7 @@ cs.store(group=\"b\", name=\"one\", node={KEY: 1})
 cs.store(group=\"c\", name=\"one\", node=dict(size=1))
 cs.store(group=\"d\", name=\"one\", node={r\"raw\": 1})
 ";
-    let launcher = LAUNCHER.replace("VERSION", "None");
-    let launcher = format!("import app\n{launcher}");
+    let launcher = format!("import app\n{NONE_LAUNCHER}");
     let files = [
         ("launch.py", launcher.as_str()),
         ("hydrust.toml", PROJECT),
@@ -650,9 +648,8 @@ async fn an_option_cannot_get_the_name_of_another_config() {
 #[tokio::test]
 async fn a_group_cannot_get_the_name_of_another_group() {
     let code = "from hydra.core.config_store import ConfigStore\n\ncs = ConfigStore.instance()\ncs.store(group=\"db\", name=\"mysql\", node={\"port\": 1})\ncs.store(group=\"server\", name=\"mysql\", node={\"port\": 2})\ncs.store(group=GROUP, name=\"mysql\", node={})\n";
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", format!("import app\n{launcher}")),
+        ("launch.py", format!("import app\n{NONE_LAUNCHER}")),
         ("hydrust.toml", PROJECT.to_string()),
         ("app.py", code.to_string()),
         (
@@ -1025,8 +1022,7 @@ cs = ConfigStore.instance()
 cs.store(name=\"own\", node=Config)
 cs.store(group=\"db\", name=\"one\", node=Db)
 ";
-    let launcher = LAUNCHER.replace("VERSION", "None");
-    let launcher = format!("import app\n{launcher}");
+    let launcher = format!("import app\n{NONE_LAUNCHER}");
     let files = [
         ("launch.py", launcher.as_str()),
         ("hydrust.toml", PROJECT),
@@ -1119,9 +1115,8 @@ async fn an_export_of_a_star_import_changes() {
 }
 
 fn uncertain_group() -> TestContext {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     with_files(&[
-        ("launch.py", &launcher),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", PROJECT),
         (
             "my_app.py",

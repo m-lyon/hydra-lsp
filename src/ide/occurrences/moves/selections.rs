@@ -10,12 +10,13 @@ use tower_lsp::lsp_types::Range;
 use super::{Moves, Syntax};
 use crate::compose::{ComposedConfig, in_hydra_group, is_dynamic, override_key};
 use crate::config::{
-    ConfigDocument, EditorOpen, Override, config_name, has_wildcard, normalize, parent_group,
-    relative_from, slashed, strip_extension,
+    ConfigDocument, EditorOpen, config_name, normalize, parent_group, relative_from, slashed,
+    strip_extension,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::ide::occurrences::mentions::{SweptOverride, chosen_group, options, text_at};
+use crate::ide::occurrences::mentions::{SweptOverride, chosen_group, text_at};
+use crate::ide::occurrences::override_text::{OptionText, OverrideText};
 use crate::ide::occurrences::scopes::{Scope, options_of};
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::PythonConfig;
@@ -136,6 +137,23 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    /// A selection of nothing yet, in a file of the root group.
+    fn new(form: Form, label: String, key: Text) -> Self {
+        Self {
+            form,
+            label,
+            key,
+            holder: Default::default(),
+            group: String::new(),
+            new_groups: BTreeSet::new(),
+            group_headers: Vec::new(),
+            choices: Vec::new(),
+            is_open: false,
+            keys: Vec::new(),
+            is_unclear: false,
+        }
+    }
+
     pub(super) fn moves_group(&self) -> bool {
         self.new_groups.iter().any(|group| *group != self.group)
     }
@@ -485,18 +503,11 @@ impl Reader<'_, '_> {
                         // Hydra or a plugin can have the config, and it stays there.
                         choice.new = NewPath::Same;
                     }
+                    let label = format!("`- {}` at {place}", key.text);
                     self.add(Selection {
-                        form: Form::Config,
-                        label: format!("`- {}` at {place}", key.text),
                         choices: vec![choice],
-                        key,
                         holder: holder.clone(),
-                        group: String::new(),
-                        new_groups: BTreeSet::new(),
-                        group_headers: Vec::new(),
-                        is_open: false,
-                        keys: Vec::new(),
-                        is_unclear: false,
+                        ..Selection::new(Form::Config, label, key)
                     });
                 }
                 DefaultKind::Group(entry) => {
@@ -546,13 +557,10 @@ impl Reader<'_, '_> {
         if in_hydra_group(&group) && holder_stays && !choices.iter().any(Choice::moves) {
             return;
         }
+        let label = format!("`{keyword}{}: {names}` at {place}", key.text);
         self.add(Selection {
-            form,
-            label: format!("`{keyword}{}: {names}` at {place}", key.text),
-            key,
             holder: holder.clone(),
             new_groups: self.new_groups(&group),
-            group_headers: Vec::new(),
             group,
             choices,
             is_open,
@@ -561,7 +569,7 @@ impl Reader<'_, '_> {
                 parent_package: package.to_string(),
                 legacy: self.legacy,
             }],
-            is_unclear: false,
+            ..Selection::new(form, label, key)
         });
     }
 
@@ -600,17 +608,10 @@ impl Reader<'_, '_> {
             site,
         };
         self.add(Selection {
-            form: Form::Reference,
-            label: place.to_string(),
             keys: vec![self.launch_key(&group, package)],
-            key,
-            holder: Default::default(),
             new_groups: self.new_groups(&group),
-            group_headers: Vec::new(),
             group,
-            choices: Vec::new(),
-            is_open: false,
-            is_unclear: false,
+            ..Selection::new(Form::Reference, place.to_string(), key)
         });
     }
 
@@ -716,18 +717,10 @@ impl Reader<'_, '_> {
 
     fn add_config_name(&mut self, name: &Written, choice: Choice) {
         let key = choice.text.clone();
+        let label = self.label(&name.text, &key.site);
         self.add(Selection {
-            form: Form::Name,
-            label: self.label(&name.text, &key.site),
             choices: vec![choice],
-            key,
-            holder: Default::default(),
-            group: String::new(),
-            new_groups: BTreeSet::new(),
-            group_headers: Vec::new(),
-            is_open: false,
-            keys: Vec::new(),
-            is_unclear: false,
+            ..Selection::new(Form::Name, label, key)
         });
     }
 
@@ -748,15 +741,14 @@ impl Reader<'_, '_> {
     }
 
     /// The group that `item` selects from. `None` if `item` changes a value.
-    fn override_group(&self, item: &Override) -> Option<String> {
-        let value = item.value.as_deref().unwrap_or_default();
-        let group = normalize_config_path(&item.key);
-        (!value.trim_start().starts_with('{') && self.has_group(&group)).then_some(group)
+    fn override_group(&self, text: &OverrideText) -> Option<String> {
+        let group = normalize_config_path(&text.item.key);
+        (!text.is_dict() && self.has_group(&group)).then_some(group)
     }
 
     /// `${hydra:runtime.choices.group}` in the value of an override that selects no config.
     fn override_references(&mut self, item: &Written) {
-        let Ok(parsed) = Override::parse(&item.text) else {
+        let Some(parsed) = OverrideText::parse(&item.text) else {
             return;
         };
         if self.override_group(&parsed).is_some() {
@@ -773,42 +765,36 @@ impl Reader<'_, '_> {
     }
 
     fn override_text(&mut self, text: &str, site: &dyn Fn(Span<usize>) -> Site) {
-        let Ok(item) = Override::parse(text) else {
+        let Some(parts) = OverrideText::parse(text) else {
             return;
         };
-        let Some(group) = self.override_group(&item) else {
+        let Some(group) = self.override_group(&parts) else {
             return;
         };
-        let start = text.len() - text.trim_start_matches(['+', '~']).len();
-        let end = text.find('=').unwrap_or(text.len());
-        let value = text.get(end + 1..).unwrap_or_default();
         let at = |part: &str| Text {
             text: part.to_string(),
             site: site(span_in(text, part)),
         };
         let mut choices = Vec::new();
         let mut is_open = false;
-        for option in options(value) {
-            if has_wildcard(option) || option.contains(['$', '(', '{']) {
-                is_open = true;
-            } else if !option.is_empty() && !option.eq_ignore_ascii_case("null") {
-                let path = normalize_config_path(&format!("{group}/{option}"));
-                choices.push(self.choice(at(option), path));
+        for option in parts.options() {
+            match option {
+                OptionText::Open => is_open = true,
+                OptionText::Name(option) => {
+                    let path = normalize_config_path(&format!("{group}/{option}"));
+                    choices.push(self.choice(at(option), path));
+                }
             }
         }
-        let key = at(&text[start..end]);
+        let key = at(parts.key);
+        let label = self.label(text, &key.site);
         self.add(Selection {
-            form: Form::Override,
-            label: self.label(text, &key.site),
-            keys: vec![self.launch_key(&group, item.package.as_deref())],
-            key,
-            holder: Default::default(),
+            keys: vec![self.launch_key(&group, parts.item.package.as_deref())],
             new_groups: self.new_groups(&group),
-            group_headers: Vec::new(),
             group,
             choices,
             is_open,
-            is_unclear: false,
+            ..Selection::new(Form::Override, label, key)
         });
     }
 }
