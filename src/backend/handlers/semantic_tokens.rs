@@ -3,9 +3,7 @@ use tower_lsp::lsp_types::{
     MessageType, SemanticTokens, SemanticTokensParams, SemanticTokensResult,
 };
 
-use super::content_modified_error;
 use crate::backend::HydraLspBackend;
-use crate::backend::pools::PoolOutcome;
 use crate::backend::session::open_set;
 use crate::database::HydraDatabase;
 use crate::ide::launches::OpenLaunches;
@@ -51,21 +49,9 @@ impl HydraLspBackend {
             lsp_tokens(db, python_config, &open, doc)
         };
 
-        let data = match self
-            .run_document_job(&self.latency_pool, snapshot, doc, job)
-            .await
-        {
-            PoolOutcome::Completed(Some(data)) => data,
-            // Not a Hydra file.
-            PoolOutcome::Completed(None) => return Ok(None),
-            // A concurrent edit bumped the revision out from under the query,
-            // or (the same situation reached a different way) the pool is not
-            // built yet, so the sender was dropped. Both want a re-request.
-            PoolOutcome::Cancelled => return Err(content_modified_error()),
-            PoolOutcome::Panicked(msg) => {
-                tracing::error!(%msg, "semantic_tokens task panicked");
-                return Ok(None);
-            }
+        let outcome = self.run_document_job(&self.latency_pool, snapshot, doc, job);
+        let Some(data) = self.answer(outcome.await, "semantic_tokens")?.flatten() else {
+            return Ok(None);
         };
 
         self.outbox.log(

@@ -1,11 +1,9 @@
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::{
-    CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeActionResponse, MessageType,
+    CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeActionResponse,
 };
 
-use super::content_modified_error;
 use crate::backend::HydraLspBackend;
-use crate::backend::pools::PoolOutcome;
 use crate::backend::session::open_set;
 use crate::database::HydraDatabase;
 use crate::ide::quick_fixes::quick_fixes;
@@ -42,18 +40,10 @@ impl HydraLspBackend {
             quick_fixes(db, python, &open, doc, uri, &context.diagnostics)
         };
         let outcome = self.run_document_job(&self.worker_pool, snapshot, doc, job);
-        match outcome.await {
-            PoolOutcome::Completed(actions) => {
-                let actions = actions.into_iter().map(CodeActionOrCommand::CodeAction);
-                Ok(Some(actions.collect()))
-            }
-            PoolOutcome::Cancelled => Err(content_modified_error()),
-            PoolOutcome::Panicked(message) => {
-                tracing::error!(%message, "code_action panicked");
-                let message = format!("code_action panicked: {message}");
-                self.outbox.log(MessageType::WARNING, message);
-                Ok(None)
-            }
-        }
+        let actions = self.answer(outcome.await, "code_action")?;
+        Ok(actions.map(|actions| {
+            let actions = actions.into_iter().map(CodeActionOrCommand::CodeAction);
+            actions.collect()
+        }))
     }
 }
