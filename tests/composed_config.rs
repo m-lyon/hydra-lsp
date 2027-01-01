@@ -178,3 +178,32 @@ async fn the_text_has_the_unsaved_changes() {
     let text = answer["text"].as_str().unwrap();
     assert!(text.ends_with("\na: 2  # conf/config.yaml\n"), "{text}");
 }
+
+#[tokio::test]
+async fn a_primary_config_that_does_not_parse_keeps_its_launch() {
+    let mut ctx = launched(&[("config.yaml", "a: [1\n")]).await;
+
+    let answer = ask(&mut ctx, "conf/config.yaml", None).await;
+
+    assert_eq!(answer["launches"], json!(["config"]));
+    insta::assert_snapshot!(answer["text"].as_str().unwrap(), @"
+    # The composed config of `config`
+    # hydrust could not parse the primary config
+    ");
+}
+
+#[tokio::test]
+async fn a_line_break_in_an_override_does_not_split_the_header() {
+    let app = "import hydra\n\nwith hydra.initialize(config_path=\"conf\", version_base=None):\n    hydra.compose(\"config\", overrides=[\"msg='a\\nb'\"])\n";
+    let files = [("app.py", app), ("conf/config.yaml", "msg: x\n")];
+    let mut ctx = workspace(&files, false).await;
+
+    let answer = ask(&mut ctx, "conf/config.yaml", None).await;
+
+    assert_eq!(answer["launch"], "config msg='a\nb'");
+    insta::assert_snapshot!(answer["text"].as_str().unwrap(), @r#"
+    # The composed config of `config msg='a b'`
+
+    msg: "a\nb"  # override msg='a b'
+    "#);
+}

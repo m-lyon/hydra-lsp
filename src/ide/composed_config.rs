@@ -33,7 +33,7 @@ pub(crate) fn launches_of(
     let mut contexts = own.unwrap_or_else(|| declared_contexts(db, python, open));
     contexts.retain(|context| {
         let composition = compose(db, python, context);
-        composition.loads(path) || is_own && !composition.is_composed()
+        composition.loads(path) || is_own && composition.configs.is_empty()
     });
 
     let mut counts: HashMap<String, usize> = HashMap::new();
@@ -64,7 +64,8 @@ pub(crate) fn composed_config(
     launch: &LabelledLaunch,
 ) -> String {
     let composition = compose(db, python, &launch.context);
-    let mut text = format!("# The composed config of `{}`\n", launch.label);
+    let label = launch.label.replace('\n', " ");
+    let mut text = format!("# The composed config of `{label}`\n");
     let writer = Writer {
         db,
         python,
@@ -81,7 +82,7 @@ pub(crate) fn composed_config(
             writer.entry(&entry.key, &entry.value, 0, None, &mut lines);
         }
     }
-    if lines.is_empty() && composition.is_composed() {
+    if lines.is_empty() && !composition.configs.is_empty() {
         text.push_str("{}\n");
     }
     text + &aligned(&lines)
@@ -141,6 +142,12 @@ impl Writer<'_> {
             }
             None => {}
         }
+        if self.composition.can_change {
+            problems.push(
+                "hydrust still searches the installed packages, which can change this config"
+                    .to_string(),
+            );
+        }
         for error in &self.composition.errors {
             let place = match &error.kind {
                 // The message names the file.
@@ -157,10 +164,9 @@ impl Writer<'_> {
                     "hydrust does not find the config that a defaults-list entry selects"
                         .to_string(),
                 ),
-                (UnknownKind::NotSearched, _) => Some(
-                    "hydrust still searches the installed packages, which can change this config"
-                        .to_string(),
-                ),
+                (UnknownKind::Reported, Cause::Primary) => {
+                    Some("hydrust could not parse the primary config".to_string())
+                }
                 _ => unknown.message(overrides),
             };
             if let Some(message) = message {
@@ -328,4 +334,43 @@ fn quoted(text: &str) -> String {
         }
     }
     quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use salsa::Setter;
+
+    use super::*;
+    use crate::compose::test_support::{Fixture, context};
+    use crate::python::test_support::{test_db, write_file, write_venv};
+
+    #[test]
+    fn the_header_tells_once_that_the_packages_are_still_searched() {
+        let fixture = Fixture::with_files(&[
+            (
+                "app.py",
+                "import hydra\nimport lib\n\n@hydra.main(config_path='conf', config_name='config', version_base=None)\ndef main(cfg): ...\n",
+            ),
+            ("conf/config.yaml", "a: 1\n"),
+            ("conf/stored.yaml", "defaults:\n  - one\n  - two\n"),
+        ]);
+        let site_packages = write_venv(&fixture.root.join(".venv"), "3.12");
+        write_file(&site_packages.join("lib.py"), "");
+        let mut db = test_db();
+        let python = PythonConfig::frozen(&db, fixture.path("."), Some(fixture.path(".venv")));
+        for (is_searching, count) in [(true, 1), (false, 0)] {
+            python.set_is_searching_packages(&mut db).to(is_searching);
+            for primary in ["config", "stored"] {
+                let launch = LabelledLaunch {
+                    label: primary.to_string(),
+                    context: context(&fixture, primary, &[]),
+                };
+                let text = composed_config(&db, python, &launch);
+                let found = text
+                    .matches("still searches the installed packages")
+                    .count();
+                assert_eq!(found, count, "{text}");
+            }
+        }
+    }
 }
