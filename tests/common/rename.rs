@@ -110,11 +110,15 @@ pub async fn rename(
 }
 
 /// Ask for the changes of a move of `files`, each with its old and its new path, in the format of
-/// [`rename`].
+/// [`rename`]. The URI of a path that ends with a `/` ends with a `/` too.
 pub async fn move_files(ctx: &mut TestContext, files: &[(&str, &str)]) -> Vec<String> {
     let uri = |path: &str| {
-        let path = ctx.workspace.path().join(path);
-        Url::from_file_path(path).unwrap().to_string()
+        let full = ctx.workspace.path().join(path);
+        let uri = match path.ends_with('/') {
+            true => Url::from_directory_path(full),
+            false => Url::from_file_path(full),
+        };
+        uri.unwrap().to_string()
     };
     let files = files.iter().map(|(old, new)| FileRename {
         old_uri: uri(old),

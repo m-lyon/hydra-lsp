@@ -76,9 +76,10 @@ fn change_config(selection: &Selection, changes: &mut MoveChanges) -> Result<(),
         return changes.keep(&selection.key);
     }
     let text = relative_path(path, holder, new);
-    let is_directive = selection.form == Form::Name
-        && matches!(&selection.key.site, Site::Text { path, .. } if is_yaml_path(path.as_std_path()));
-    if is_directive && text.contains(char::is_whitespace) {
+    if selection.form == Form::Name
+        && is_in_yaml(&selection.key.site)
+        && text.contains(char::is_whitespace)
+    {
         let label = &selection.label;
         return Err(format!(
             "hydrust cannot write `{text}` in place of the config name {label}"
@@ -201,7 +202,7 @@ impl<'a> Group<'a> {
                 self.change_key(selection, &keys, changes)?;
             }
             for choice in &selection.choices {
-                self.change_option(choice, changes)?;
+                self.change_option(selection, choice, changes)?;
             }
             let is_read = selection.form == Form::Reference;
             if is_read && self.changes_options() {
@@ -357,7 +358,12 @@ impl<'a> Group<'a> {
         Ok(canonical_key(&self.new, Some(&package)))
     }
 
-    fn change_option(&self, choice: &Choice, changes: &mut MoveChanges) -> Result<(), String> {
+    fn change_option(
+        &self,
+        selection: &Selection,
+        choice: &Choice,
+        changes: &mut MoveChanges,
+    ) -> Result<(), String> {
         let Some(new) = choice.new_path() else {
             return Ok(());
         };
@@ -368,6 +374,17 @@ impl<'a> Group<'a> {
         }
         let option = new.strip_prefix(&self.new).unwrap_or(new);
         let option = option.trim_start_matches('/');
+        // These split an override, and a space splits a `run` directive.
+        let is_special = |character: char| {
+            ",=$*?'\"\\()[]{}".contains(character)
+                || character.is_whitespace() && is_in_yaml(&choice.text.site)
+        };
+        if selection.form == Form::Override && option.contains(is_special) {
+            let label = &selection.label;
+            return Err(format!(
+                "hydrust cannot write `{option}` in place of `{text}` in {label}"
+            ));
+        }
         add_name(new, changes);
         let option = format!("{option}{}", written_extension(text));
         changes.change(&choice.text.site, text, option)
@@ -466,6 +483,10 @@ fn join(path: &str, package: Option<&str>) -> String {
         Some(package) => format!("{path}@{package}"),
         None => path.to_string(),
     }
+}
+
+fn is_in_yaml(site: &Site) -> bool {
+    matches!(site, Site::Text { path, .. } if is_yaml_path(path.as_std_path()))
 }
 
 fn written_extension(path: &str) -> &str {

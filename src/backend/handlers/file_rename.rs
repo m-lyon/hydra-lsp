@@ -6,6 +6,7 @@ use super::rename::{system_path, unsaved_files};
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::PoolOutcome;
 use crate::backend::session::open_set;
+use crate::config::normalize;
 use crate::database::HydraDatabase;
 use crate::ide::file_rename::file_rename;
 use crate::ide::occurrences::moves::Moves;
@@ -77,6 +78,7 @@ impl HydraLspBackend {
 }
 
 fn paths(file: &FileRename) -> Option<(SystemPathBuf, SystemPathBuf)> {
-    let path = |uri: &str| system_path(&Url::parse(uri).ok()?);
+    // The URI of a directory can end with a `/`.
+    let path = |uri: &str| Some(normalize(&system_path(&Url::parse(uri).ok()?)?));
     Some((path(&file.old_uri)?, path(&file.new_uri)?))
 }

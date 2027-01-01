@@ -464,6 +464,67 @@ async fn a_config_name_with_a_space_follows_only_in_the_project_file() {
 }
 
 #[tokio::test]
+async fn an_option_that_an_override_cannot_have_changes_nothing() {
+    let directive = "# hydrust: run[--main launch:main -cp . -cn config db=a/mysql]\n";
+    let config = "defaults:\n  - db: a/mysql\n  - _self_\n";
+    let with_directive = format!("{directive}{config}");
+    let refused = |option: &str| {
+        format!(
+            "hydrust did not change the configs. hydrust cannot write `{option}` in place of `a/mysql` in `db=a/mysql` at conf/config.yaml:1"
+        )
+    };
+    for (config, new, expected, message) in [
+        (
+            &with_directive,
+            "conf/db/b",
+            vec![
+                "conf/config.yaml:1: # hydrust: run[--main launch:main -cp . -cn config db=b/mysql]",
+                "conf/config.yaml:3: - db: b/mysql",
+            ],
+            None,
+        ),
+        (
+            &with_directive,
+            "conf/db/my a",
+            vec!["none"],
+            Some(refused("my a/mysql")),
+        ),
+        (
+            &with_directive,
+            "conf/db/a,b",
+            vec!["none"],
+            Some(refused("a,b/mysql")),
+        ),
+        (
+            &config.to_string(),
+            "conf/db/my a",
+            vec!["conf/config.yaml:2: - db: my a/mysql"],
+            None,
+        ),
+    ] {
+        let mut ctx = launched(&[("config.yaml", config), ("db/a/mysql.yaml", MYSQL)]).await;
+        assert_eq!(move_files(&mut ctx, &[("conf/db/a", new)]).await, expected);
+        if let Some(message) = message {
+            assert_eq!(shown(&mut ctx).await, [message]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_directory_uri_with_a_slash_at_its_end_is_the_same_directory() {
+    let mut ctx = launched(&[
+        ("config.yaml", "defaults:\n  - db: mysql\n  - _self_\n"),
+        ("db/mysql.yaml", MYSQL),
+    ])
+    .await;
+
+    assert_eq!(
+        move_files(&mut ctx, &[("conf/db/", "conf/store/")]).await,
+        ["conf/config.yaml:2: - store@db: mysql"]
+    );
+}
+
+#[tokio::test]
 async fn a_primary_config_that_loses_its_package_gives_a_message() {
     let launcher = LAUNCHER.replace("VERSION", "None");
     let to_group = ("conf/config.yaml", "conf/sub/config.yaml");
