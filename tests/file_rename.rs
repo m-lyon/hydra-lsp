@@ -1,6 +1,6 @@
 mod common;
 
-use crate::common::files::{LAUNCHER, PROJECT, write_venv};
+use crate::common::files::{NONE_LAUNCHER, PROJECT, write_venv};
 use crate::common::rename::{launched, move_files, rename, shown, start, with_files, workspace};
 
 const MYSQL: &str = "host: localhost\n";
@@ -143,10 +143,9 @@ async fn a_move_that_one_entry_cannot_follow_changes_nothing() {
 
 #[tokio::test]
 async fn a_moved_module_changes_the_targets_and_the_launches() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let mut ctx = workspace(
         &[
-            ("app/cli.py", &launcher),
+            ("app/cli.py", NONE_LAUNCHER),
             ("app/models.py", "class Net: ...\n"),
             ("app/other.py", "class Net: ...\n"),
             (
@@ -190,9 +189,8 @@ async fn a_moved_module_changes_the_targets_and_the_launches() {
 
 #[tokio::test]
 async fn a_module_that_moves_to_another_source_root_gets_its_name_there() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let mut ctx = with_files(&[
-        ("launch.py", &launcher),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", PROJECT),
         ("scripts/models.py", "class Net: ...\n"),
         ("src/app/layers.py", "class Layer: ...\n"),
@@ -238,14 +236,13 @@ async fn a_module_that_moves_to_another_source_root_gets_its_name_there() {
 
 #[tokio::test]
 async fn each_target_of_a_sweep_follows_its_module() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     for (before, after) in [("", ""), ("choice(", ")")] {
         let line = |models: &str, other: &str| {
             format!("overrides = ['net._target_={before}{models}.Net,{other}.Net{after}']")
         };
         let project = format!("{PROJECT}{}\n", line("app.models", "app.other"));
         let files = [
-            ("launch.py", launcher.as_str()),
+            ("launch.py", NONE_LAUNCHER),
             ("app/models.py", "class Net: ...\n"),
             ("app/other.py", "class Net: ...\n"),
             ("hydrust.toml", &project),
@@ -271,9 +268,8 @@ async fn each_target_of_a_sweep_follows_its_module() {
 
 #[tokio::test]
 async fn a_target_in_the_sweeper_params_follows_its_module() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", PROJECT),
         ("app/models.py", "class Net: ...\n"),
         ("app/other.py", "class Net: ...\n"),
@@ -291,12 +287,11 @@ async fn a_target_in_the_sweeper_params_follows_its_module() {
 
 #[tokio::test]
 async fn a_group_reference_in_the_value_of_an_override_follows() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let line =
         |key: &str| format!("overrides = [\"hydra.run.dir=out/${{hydra:runtime.choices.{key}}}\"]");
     let project = format!("{PROJECT}{}\n", line("db"));
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", &project),
         ("conf/config.yaml", "defaults:\n  - db: mysql\n  - _self_\n"),
         ("conf/db/mysql.yaml", MYSQL),
@@ -331,11 +326,10 @@ async fn an_open_config_changes_as_it_is_in_the_editor() {
 
 #[tokio::test]
 async fn the_file_move_of_a_symbol_rename_gives_no_changes_and_no_message() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let project = format!("{PROJECT}overrides = [\"db=mysql\"]\n");
     let mut ctx = workspace(
         &[
-            ("launch.py", &launcher),
+            ("launch.py", NONE_LAUNCHER),
             ("hydrust.toml", &project),
             ("conf/config.yaml", "defaults:\n  - db: mysql\n  - _self_\n"),
             ("conf/db/mysql.yaml", MYSQL),
@@ -370,7 +364,6 @@ async fn the_file_move_of_a_symbol_rename_gives_no_changes_and_no_message() {
 
 #[tokio::test]
 async fn a_launch_follows_its_config_directory() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let project = |directories: &str| {
         format!("[[context]]\nmain = \"app.cli:main\"\n{directories}\nconfig-name = \"config\"\n")
     };
@@ -403,7 +396,7 @@ async fn a_launch_follows_its_config_directory() {
         let project = project(directories);
         let files = [
             ("app/__init__.py", ""),
-            ("app/cli.py", launcher.as_str()),
+            ("app/cli.py", NONE_LAUNCHER),
             ("app/conf/__init__.py", ""),
             ("app/conf/config.yaml", "a: 1\n"),
             ("extra/one/conf/db/mysql.yaml", MYSQL),
@@ -437,7 +430,6 @@ async fn a_moved_directive_still_finds_its_config_directory() {
 
 #[tokio::test]
 async fn a_config_name_with_a_space_follows_only_in_the_project_file() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let project = PROJECT.replace("\"config\"", "\"sub/config\"");
     let moved = ("conf/sub", "conf/my runs");
     let directive = "# hydrust: run[--main launch:main -cp .. -cn sub/config]\na: 1\n";
@@ -446,7 +438,7 @@ async fn a_config_name_with_a_space_follows_only_in_the_project_file() {
         (directive, "none"),
     ] {
         let files = [
-            ("launch.py", launcher.as_str()),
+            ("launch.py", NONE_LAUNCHER),
             ("hydrust.toml", &project),
             ("conf/sub/config.yaml", config),
         ];
@@ -512,7 +504,6 @@ async fn an_option_that_an_override_cannot_have_changes_nothing() {
 
 #[tokio::test]
 async fn a_path_that_the_file_cannot_write_changes_nothing() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let entry = "defaults:\n  - db: a/mysql\n  - _self_\n";
     let project = PROJECT.replace("\"config\"", "\"a/config\"");
     let in_list = [("conf/config.yaml", entry), ("conf/db/a/mysql.yaml", MYSQL)];
@@ -536,7 +527,7 @@ async fn a_path_that_the_file_cannot_write_changes_nothing() {
             (in_project, "conf/a", in_string),
         ] {
             let mut files = files.to_vec();
-            files.push(("launch.py", launcher.as_str()));
+            files.push(("launch.py", NONE_LAUNCHER));
             if !files.iter().any(|(path, _)| *path == "hydrust.toml") {
                 files.push(("hydrust.toml", PROJECT));
             }
@@ -569,7 +560,6 @@ async fn a_directory_uri_with_a_slash_at_its_end_is_the_same_directory() {
 
 #[tokio::test]
 async fn a_primary_config_that_loses_its_package_gives_a_message() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let to_group = ("conf/config.yaml", "conf/sub/config.yaml");
     let in_group = ("conf/config.yaml", "conf/main.yaml");
     for (header, moved, has_message) in [
@@ -579,7 +569,7 @@ async fn a_primary_config_that_loses_its_package_gives_a_message() {
     ] {
         let config = format!("{header}defaults:\n  - db: mysql\n  - _self_\n");
         let files = [
-            ("launch.py", launcher.as_str()),
+            ("launch.py", NONE_LAUNCHER),
             ("hydrust.toml", PROJECT),
             ("conf/config.yaml", &config),
             ("conf/db/mysql.yaml", MYSQL),
@@ -603,9 +593,8 @@ async fn a_primary_config_that_loses_its_package_gives_a_message() {
 
 #[tokio::test]
 async fn a_config_directory_that_leaves_its_pattern_gives_a_message() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         (
             "hydrust.toml",
             "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-dir = \"extra/*/conf\"\nconfig-name = \"config\"\n",
@@ -730,10 +719,9 @@ async fn a_config_in_another_group_still_selects_from_the_hydra_groups() {
 
 #[tokio::test]
 async fn a_config_name_that_leaves_the_config_directory_follows() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let sbc = "conf/full/benchmark/sbc.yaml";
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("conf/benchmark/config.yaml", "a: 1\n"),
         (
             sbc,
@@ -770,9 +758,8 @@ async fn a_config_name_that_leaves_the_config_directory_follows() {
 
 #[tokio::test]
 async fn a_config_name_pattern_follows_its_directory() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         (
             "hydrust.toml",
             "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf/benchmark\"\nconfig-name = [\"*\", \"../full/benchmark/*\"]\n",
@@ -808,10 +795,9 @@ async fn a_config_name_pattern_follows_its_directory() {
 
 #[tokio::test]
 async fn a_launch_in_the_config_directory_of_another_launch_follows() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let project = format!("{PROJECT}\n{PROJECT}").replacen("\"conf\"", "\"conf/benchmark\"", 1);
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", &project),
         ("conf/config.yaml", "a: 1\n"),
         ("conf/db/mysql.yaml", MYSQL),
@@ -876,9 +862,8 @@ async fn a_config_name_that_stays_is_not_checked() {
 
 #[tokio::test]
 async fn the_roots_of_the_hydra_searchpath_follow() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", PROJECT),
         ("app/__init__.py", ""),
         ("app/conf/__init__.py", ""),
@@ -922,10 +907,9 @@ async fn the_roots_of_the_hydra_searchpath_follow() {
 
 #[tokio::test]
 async fn an_entry_of_a_nested_config_directory_changes_only_if_its_config_moves() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let project = format!("{PROJECT}config-dir = \"conf/extra\"\n");
     let files = [
-        ("launch.py", launcher.as_str()),
+        ("launch.py", NONE_LAUNCHER),
         ("hydrust.toml", &project),
         (
             "conf/config.yaml",
@@ -958,7 +942,6 @@ async fn an_entry_of_a_nested_config_directory_changes_only_if_its_config_moves(
 
 #[tokio::test]
 async fn a_group_with_no_known_option_keeps_the_package_of_its_configs() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let own = "# @package _global_\na: 1\n";
     let moves = [("conf/experiment", "conf/experiments")];
     let null = "defaults:\n  - experiment: null\n  - _self_\n";
@@ -981,7 +964,7 @@ async fn a_group_with_no_known_option_keeps_the_package_of_its_configs() {
                 None => own,
             };
             let files = [
-                ("launch.py", launcher.as_str()),
+                ("launch.py", NONE_LAUNCHER),
                 ("hydrust.toml", project),
                 ("conf/config.yaml", config),
                 ("conf/experiment/big.yaml", big),
@@ -1003,7 +986,6 @@ async fn a_group_with_no_known_option_keeps_the_package_of_its_configs() {
 
 #[tokio::test]
 async fn a_group_with_no_known_option_follows_only_if_each_config_directory_moves_it() {
-    let launcher = LAUNCHER.replace("VERSION", "None");
     let own = "# @package _global_\na: 1\n";
     for (directory, first, second) in [
         (
@@ -1018,7 +1000,7 @@ async fn a_group_with_no_known_option_follows_only_if_each_config_directory_move
         let one = format!("{first}/experiment/one.yaml");
         let two = format!("{second}/experiment/two.yaml");
         let files = [
-            ("launch.py", launcher.as_str()),
+            ("launch.py", NONE_LAUNCHER),
             ("hydrust.toml", &project),
             ("conf/config.yaml", "a: 1\n"),
             (&one, own),
