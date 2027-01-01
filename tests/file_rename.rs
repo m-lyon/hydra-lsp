@@ -687,3 +687,89 @@ async fn an_entry_of_a_nested_config_directory_changes_only_if_its_config_moves(
         assert_eq!(move_files(&mut ctx, &[moved]).await, expected, "{moved:?}");
     }
 }
+
+#[tokio::test]
+async fn a_group_with_no_known_option_keeps_the_package_of_its_configs() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let own = "# @package _global_\na: 1\n";
+    let moves = [("conf/experiment", "conf/experiments")];
+    let null = "defaults:\n  - experiment: null\n  - _self_\n";
+    let wildcard = format!("{PROJECT}overrides = [\"+experiment=*\"]\n");
+    for (project, config, place) in [
+        (PROJECT, null, "conf/config.yaml:2: - KEY: null"),
+        (
+            &wildcard,
+            "a: 1\n",
+            "hydrust.toml:5: overrides = [\"+KEY=*\"]",
+        ),
+    ] {
+        for (small, key) in [
+            (own, Some("experiments")),
+            ("a: 1\n", Some("experiments@experiment")),
+            ("a: 1\n", None),
+        ] {
+            let big = match key {
+                Some(_) => small,
+                None => own,
+            };
+            let files = [
+                ("launch.py", launcher.as_str()),
+                ("hydrust.toml", project),
+                ("conf/config.yaml", config),
+                ("conf/experiment/big.yaml", big),
+                ("conf/experiment/small.yaml", small),
+            ];
+            let mut ctx = workspace(&files, true).await;
+            let changes = move_files(&mut ctx, &moves).await;
+            match key {
+                Some(key) => assert_eq!(changes, [place.replace("KEY", key)]),
+                None => {
+                    assert_eq!(changes, ["none"]);
+                    let message = &shown(&mut ctx).await[0];
+                    assert!(message.contains("Only some of the configs"), "{message}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_group_with_no_known_option_follows_only_if_each_config_directory_moves_it() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let own = "# @package _global_\na: 1\n";
+    for (directory, first, second) in [
+        (
+            "experiments/*/configs",
+            "experiments/a/configs",
+            "experiments/b/configs",
+        ),
+        ("experiments/a/configs", "experiments/a/configs", "conf"),
+    ] {
+        let project =
+            format!("{PROJECT}config-dir = \"{directory}\"\noverrides = [\"+experiment=*\"]\n");
+        let one = format!("{first}/experiment/one.yaml");
+        let two = format!("{second}/experiment/two.yaml");
+        let files = [
+            ("launch.py", launcher.as_str()),
+            ("hydrust.toml", &project),
+            ("conf/config.yaml", "a: 1\n"),
+            (&one, own),
+            (&two, own),
+            ("experiments/c/configs/other/three.yaml", "a: 1\n"),
+        ];
+        let mut ctx = workspace(&files, true).await;
+        let (a, new_a) = (format!("{first}/experiment"), format!("{first}/exp"));
+        let (b, new_b) = (format!("{second}/experiment"), format!("{second}/exp"));
+        assert_eq!(
+            move_files(&mut ctx, &[(&a, &new_a), (&b, &new_b)]).await,
+            ["hydrust.toml:6: overrides = [\"+exp=*\"]"]
+        );
+        assert_eq!(move_files(&mut ctx, &[(&a, &new_a)]).await, ["none"]);
+        assert_eq!(
+            shown(&mut ctx).await,
+            [
+                "hydrust did not change the configs. `+experiment=*` at hydrust.toml:6 selects from the group `experiment` of several config directories, and only some of them move"
+            ]
+        );
+    }
+}

@@ -717,7 +717,11 @@ fn chosen_name(config: &ComposedConfig) -> String {
 }
 
 /// The names of the config files of `group`.
-fn options_of(db: &HydraDatabase, search_path: &ResolvedSearchPath, group: &str) -> Vec<String> {
+pub(super) fn options_of(
+    db: &HydraDatabase,
+    search_path: &ResolvedSearchPath,
+    group: &str,
+) -> Vec<String> {
     let loads_yml = search_path.version_base().loads_yml();
     let mut options = Vec::new();
     for directory in search_path.directories().iter().flatten() {

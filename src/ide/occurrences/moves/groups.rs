@@ -1,6 +1,6 @@
 //! The new text of each place that selects a config that moves.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use tower_lsp::lsp_types::Range;
 
@@ -25,7 +25,7 @@ pub(super) fn change_selections(
             let mut choices = selection.choices.iter();
             choices.any(Choice::moves)
                 || selection.holder.0 != selection.holder.1
-                || selection.new_group.is_some()
+                || selection.moves_group()
         });
         if !is_changed {
             for selection in connected {
@@ -116,10 +116,23 @@ impl<'a> Group<'a> {
                 paths.map(|(choice, path)| (*selection, new_group(choice, path, old)))
             })
             .collect();
-        let moved_group = selections.iter().find_map(|it| it.new_group.clone());
+        let directories = selections.iter().flat_map(|it| &it.new_groups);
+        let mut directories: BTreeSet<&str> = directories.map(String::as_str).collect();
+        if directories.is_empty() {
+            directories.insert(old);
+        }
+        let open = selections.iter().find(|selection| selection.is_open);
+        if directories.len() > 1
+            && let Some(unknown) = open.or(groups.is_empty().then_some(&selections[0]))
+        {
+            let label = &unknown.label;
+            return Err(format!(
+                "{label} selects from the group `{old}` of several config directories, and only some of them move"
+            ));
+        }
         let new = match groups.iter().find(|(_, group)| group != old) {
             Some((_, group)) => group.clone(),
-            None if groups.is_empty() => moved_group.clone().unwrap_or_else(|| old.to_string()),
+            None if groups.is_empty() => directories.iter().copied().collect(),
             None => old.to_string(),
         };
         if new.is_empty() {
@@ -141,8 +154,8 @@ impl<'a> Group<'a> {
             ));
         }
         if new != old
-            && moved_group.as_ref() != Some(&new)
-            && let Some(open) = selections.iter().find(|selection| selection.is_open)
+            && !directories.contains(new.as_str())
+            && let Some(open) = open
         {
             let label = &open.label;
             return Err(format!(
@@ -208,32 +221,44 @@ impl<'a> Group<'a> {
             return Ok(selection.key.text.clone());
         }
         let text = relative_path(group, holder, &self.new);
-        let header = self.header()?;
         let package = match package {
             Some(package) if package.contains(GROUP_PACKAGE) => {
                 let label = &selection.label;
                 return Err(format!("The package of {label} has the name of the group"));
             }
             Some(package) => Some(package.to_string()),
-            None if header == Header::Own => None,
-            None => Some(checked_package(written_package(group), header, selection)?),
+            None => match self.header()? {
+                Header::Own => None,
+                header => Some(checked_package(written_package(group), header, selection)?),
+            },
         };
-        let is_default = header == Header::None && package == Some(written_package(&text));
+        let is_default = package == Some(written_package(&text)) && self.header()? == Header::None;
         Ok(join(&text, package.filter(|_| !is_default).as_deref()))
     }
 
     /// Whether the headers of the configs give their packages.
     fn header(&self) -> Result<Header, String> {
+        let of_group = |selection: &&'a Selection| {
+            let (selection, headers) = (*selection, selection.group_headers.iter());
+            headers.map(move |header| (selection, *header))
+        };
         let selections = self.selections.iter();
-        let mut headers = selections.flat_map(|selection| {
-            let found = selection.choices.iter();
-            let found = found.filter(|choice| choice.new != NewPath::Missing);
-            found.map(move |choice| (selection, choice.header))
-        });
-        let Some((_, first)) = headers.next() else {
+        let mut headers: Vec<_> = selections
+            .flat_map(|selection| {
+                let found = selection.choices.iter();
+                let found = found.filter(|choice| choice.new != NewPath::Missing);
+                found.map(move |choice| (*selection, choice.header))
+            })
+            .collect();
+        let open = self.selections.iter().filter(|it| it.is_open);
+        headers.extend(open.flat_map(of_group));
+        if headers.is_empty() {
+            headers.extend(self.selections.iter().flat_map(of_group));
+        }
+        let Some((_, first)) = headers.first().copied() else {
             return Ok(Header::None);
         };
-        match headers.find(|(_, header)| *header != first) {
+        match headers.into_iter().find(|(_, header)| *header != first) {
             Some((selection, _)) => Err(format!(
                 "Only some of the configs of `{}` have a `# @package` header, and {} selects one of them",
                 self.old, selection.label

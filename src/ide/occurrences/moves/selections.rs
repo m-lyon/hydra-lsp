@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range as Span;
 
+use ruff_db::files::{FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
@@ -15,7 +16,7 @@ use crate::config::{
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
 use crate::ide::occurrences::mentions::{SweptOverride, chosen_group, options, text_at};
-use crate::ide::occurrences::scopes::Scope;
+use crate::ide::occurrences::scopes::{Scope, options_of};
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::PythonConfig;
 use crate::yaml::{
@@ -112,14 +113,22 @@ pub(super) struct Selection {
     pub(super) holder: (String, String),
     /// The path of the group from the root. Empty for a config.
     pub(super) group: String,
-    /// The path of the group after the moves, if its directory moves.
-    pub(super) new_group: Option<String>,
+    /// The path of the group after the moves, in each config directory that has it.
+    pub(super) new_groups: BTreeSet<String>,
+    /// The headers of all configs of the group, if it moves and `choices` does not give them.
+    pub(super) group_headers: Vec<Header>,
     pub(super) choices: Vec<Choice>,
     /// Whether it selects configs that hydrust cannot list.
     pub(super) is_open: bool,
     pub(super) keys: Vec<Key>,
     /// Whether two launches find different files.
     pub(super) is_unclear: bool,
+}
+
+impl Selection {
+    pub(super) fn moves_group(&self) -> bool {
+        self.new_groups.iter().any(|group| *group != self.group)
+    }
 }
 
 pub(super) struct Selections<'a> {
@@ -202,7 +211,8 @@ impl<'a> Selections<'a> {
             return index;
         };
         let known = &mut self.found[index];
-        known.new_group = known.new_group.take().or(selection.new_group);
+        known.new_groups.extend(selection.new_groups);
+        known.group_headers.extend(selection.group_headers);
         for key in selection.keys {
             if !known.keys.contains(&key) {
                 known.keys.push(key);
@@ -338,16 +348,7 @@ impl Reader<'_, '_> {
                 header: Header::None,
             };
         };
-        let parsed = file.document.parsed(db);
-        let header = parsed.result().ok().and_then(|it| it.package.as_ref());
-        let header = match header {
-            Some(header) if self.legacy && header.package == GROUP_PACKAGE => Header::None,
-            Some(header) if self.legacy && header.package.contains(GROUP_PACKAGE) => {
-                Header::WithGroup
-            }
-            Some(_) => Header::Own,
-            None => Header::None,
-        };
+        let header = self.header(file.document);
         // Only the extension differs in `db/mysql.yaml`.
         let config_path = strip_extension(&config_path).to_string();
         let new = match self.new_path(&file.path, &config_path) {
@@ -363,17 +364,49 @@ impl Reader<'_, '_> {
         }
     }
 
-    /// The new path of `group`, if its directory moves.
-    fn new_group(&self, group: &str) -> Option<String> {
+    fn header(&self, document: ConfigDocument) -> Header {
+        let parsed = document.parsed(self.selections.db);
+        let header = parsed.result().ok().and_then(|it| it.package.as_ref());
+        match header {
+            Some(header) if self.legacy && header.package == GROUP_PACKAGE => Header::None,
+            Some(header) if self.legacy && header.package.contains(GROUP_PACKAGE) => {
+                Header::WithGroup
+            }
+            Some(_) => Header::Own,
+            None => Header::None,
+        }
+    }
+
+    fn new_groups(&self, group: &str) -> BTreeSet<String> {
         // Hydra and its plugins also have configs in these groups, and those do not move.
         if in_hydra_group(group) {
-            return None;
+            return BTreeSet::new();
         }
-        self.roots.iter().find_map(|(root, new_root)| {
-            let new = self.selections.moves.moved(&root.join(group))?;
-            let relative = self.path_in_root(&new, Some(new_root))?;
-            (relative != group).then_some(relative)
-        })
+        let roots = self.roots.iter().filter_map(|(root, new_root)| {
+            let directory = root.join(group);
+            let found = system_path_to_file(self.selections.db, &directory);
+            if !matches!(found, Err(FileError::IsADirectory)) {
+                return None;
+            }
+            self.path_in_root(&self.selections.moves.place(&directory), Some(new_root))
+        });
+        roots.collect()
+    }
+
+    fn group_headers(&self, group: &str) -> Vec<Header> {
+        let (db, search_path) = (self.selections.db, &self.scope.search_path);
+        let options = options_of(db, search_path, group).into_iter();
+        let files = options.filter_map(|option| {
+            search_path.find_config(db, &self.open, &format!("{group}/{option}"))
+        });
+        let mut headers = Vec::new();
+        for file in files {
+            let header = self.header(file.document);
+            if !headers.contains(&header) {
+                headers.push(header);
+            }
+        }
+        headers
     }
 
     /// Whether the moves change the configs of `group`.
@@ -382,7 +415,12 @@ impl Reader<'_, '_> {
         roots.any(|(root, _)| self.selections.moves.touches(&root.join(group)))
     }
 
-    fn add(&mut self, selection: Selection) {
+    fn add(&mut self, mut selection: Selection) {
+        let mut choices = selection.choices.iter();
+        let is_unknown = selection.is_open || choices.all(|it| it.new == NewPath::Missing);
+        if is_unknown && selection.moves_group() {
+            selection.group_headers = self.group_headers(&selection.group);
+        }
         let keys = selection.keys.clone();
         let index = self.selections.add(selection);
         for key in keys {
@@ -440,7 +478,8 @@ impl Reader<'_, '_> {
                         key,
                         holder: holder.clone(),
                         group: String::new(),
-                        new_group: None,
+                        new_groups: BTreeSet::new(),
+                        group_headers: Vec::new(),
                         is_open: false,
                         keys: Vec::new(),
                         is_unclear: false,
@@ -497,7 +536,8 @@ impl Reader<'_, '_> {
             label: format!("`{keyword}{}: {names}` at {place}", key.text),
             key,
             holder: holder.clone(),
-            new_group: self.new_group(&group),
+            new_groups: self.new_groups(&group),
+            group_headers: Vec::new(),
             group,
             choices,
             is_open,
@@ -550,7 +590,8 @@ impl Reader<'_, '_> {
             keys: vec![self.launch_key(&group, package)],
             key,
             holder: Default::default(),
-            new_group: self.new_group(&group),
+            new_groups: self.new_groups(&group),
+            group_headers: Vec::new(),
             group,
             choices: Vec::new(),
             is_open: false,
@@ -667,7 +708,8 @@ impl Reader<'_, '_> {
             key,
             holder: Default::default(),
             group: String::new(),
-            new_group: None,
+            new_groups: BTreeSet::new(),
+            group_headers: Vec::new(),
             is_open: false,
             keys: Vec::new(),
             is_unclear: false,
@@ -746,7 +788,8 @@ impl Reader<'_, '_> {
             keys: vec![self.launch_key(&group, item.package.as_deref())],
             key,
             holder: Default::default(),
-            new_group: self.new_group(&group),
+            new_groups: self.new_groups(&group),
+            group_headers: Vec::new(),
             group,
             choices,
             is_open,
