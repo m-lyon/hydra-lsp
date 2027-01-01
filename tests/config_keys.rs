@@ -296,6 +296,52 @@ async fn a_config_uses_the_launches_of_closed_files() {
 }
 
 #[tokio::test]
+async fn a_declaration_replaces_the_main_launch_in_a_closed_file() {
+    let path = "conf/db/mysql.yaml";
+    let value = |port: u32, source: &str| format!("```yaml\ndb.port: {port}\n```\n\n{source}");
+    let plain = value(3307, "Set in `conf/config.yaml`");
+    let declared = value(5, "Set by an override");
+    let undeclared = CONFIG.split_once("defaults:").unwrap().1;
+    let directive = "# hydrust: run[--main my_app.cli:main db.port=5]\n";
+    let project = "[[context]]\nmain = \"my_app.cli:main\"\noverrides = [[\"db.port=5\"]]\n";
+    for (header, project, expected) in [
+        ("", "", &plain),
+        (directive, "", &declared),
+        ("", project, &declared),
+    ] {
+        let mut ctx = context().await;
+        ctx.write("conf/experiment/big.yaml", "");
+        ctx.write(
+            "conf/config.yaml",
+            &format!("{header}defaults:{undeclared}"),
+        );
+        ctx.write("hydrust.toml", project);
+        open(&mut ctx, path).await;
+        let shown = hover(&mut ctx, path, "${.po|rt}").await.unwrap();
+        assert_eq!(shown, *expected, "{header}{project}");
+    }
+}
+
+#[tokio::test]
+async fn a_compose_call_gives_a_launch_only_if_hydrust_can_read_it() {
+    let path = "conf/db/mysql.yaml";
+    let undeclared = CONFIG.split_once("defaults:").unwrap().1;
+    for (overrides, is_launch) in [("overrides", false), ("['db.port=[']", false), ("[]", true)] {
+        let mut ctx = context().await;
+        ctx.write("conf/experiment/big.yaml", "");
+        ctx.write("conf/config.yaml", &format!("defaults:{undeclared}"));
+        ctx.write(
+            "my_app/cli.py",
+            &format!("from hydra import compose, initialize\n\ndef test(overrides):\n    with initialize(\"../conf\"):\n        compose(\"config\", overrides={overrides})\n"),
+        );
+        open(&mut ctx, path).await;
+        let shown = hover(&mut ctx, path, "${.po|rt}").await;
+        let uses_launch = shown.is_some_and(|shown| shown.contains("3307"));
+        assert_eq!(uses_launch, is_launch, "{overrides}");
+    }
+}
+
+#[tokio::test]
 async fn a_file_at_two_packages_names_both() {
     let mut ctx = context().await;
     ctx.write(
