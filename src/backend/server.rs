@@ -4,10 +4,18 @@
 //! append transport flags of its own; see `ServerCommand` in `cli/args.rs` for why
 //! those are ignored rather than rejected.
 
-use tower_lsp::{LspService, Server};
+use tower_lsp::{ClientSocket, LspService, Server};
 
 use super::HydraLspBackend;
+use super::handlers::COMPOSED_CONFIG;
 use super::pools::MAX_CONCURRENT_REQUESTS;
+
+/// The service, with the methods that are not in the LSP.
+pub fn lsp_service() -> (LspService<HydraLspBackend>, ClientSocket) {
+    LspService::build(HydraLspBackend::new)
+        .custom_method(COMPOSED_CONFIG, HydraLspBackend::composed_config)
+        .finish()
+}
 
 /// Initialise tracing for the language server.
 ///
@@ -75,7 +83,7 @@ pub fn serve() {
         let stdin = tokio::io::stdin();
         let stdout = tokio::io::stdout();
 
-        let (service, socket) = LspService::new(HydraLspBackend::new);
+        let (service, socket) = lsp_service();
 
         Server::new(stdin, stdout, socket)
             .concurrency_level(MAX_CONCURRENT_REQUESTS)

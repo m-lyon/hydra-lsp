@@ -56,6 +56,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - From Python code: a class, function, method, argument or dataclass field, in the configs.
     - ***N.B.***: A use that `hydrust` cannot confirm is not listed, such as `cfg.db.port` where `cfg` has no type.
 - ✅ **Document Highlight**: Marks the other places in the file that use the name at the cursor
+- ✅ **Composed Config**: Shows the whole config of a launch, with the file or the override that supplies each value: `host: localhost  # conf/db/mysql.yaml`. It needs [runtime context](#runtime-context), and an editor with the command, such as VS Code.
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features

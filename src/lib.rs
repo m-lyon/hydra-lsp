@@ -17,7 +17,7 @@ pub use crate::context::{
     FileContext, FileContexts, Launch, ProjectFile, WildcardOptions, is_launch_flag,
     is_override_argument, load_project_file, long_flag,
 };
-pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, serve};
+pub use backend::{HydraLspBackend, HydrustCapabilities, NegotiatedFeatures, lsp_service, serve};
 pub use database::HydraDatabase;
 pub use ide::diagnostics::{
     DocumentContexts, DocumentLaunches, LaunchCheck, LaunchDiagnostic, Place, check_launch,

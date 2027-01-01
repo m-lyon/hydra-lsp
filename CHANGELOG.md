@@ -18,6 +18,7 @@
 - Find references now works on the keys, groups, options, targets and arguments of a config, and on the Python names that a config uses. From a Python file, it lists the places in the configs. A use that hydrust cannot confirm is not listed.
 - The other places of the name at the cursor are now highlighted in a config.
 - Added the `enableReferences` setting, which turns off find references and highlights.
+- An editor can now show the composed config of a launch, with the source of each value. The request is `hydrust/composedConfig`.
 - Completion in a defaults list now suggests `.yml` configs.
 - Completion now suggests the keys of the composed config, `# hydrust:` directives and their values, the package in a `# @package` header, and the resolvers of OmegaConf and Hydra in an interpolation.
 - A `ConfigStore` config that is stored or imported in `if not TYPE_CHECKING:` is now found.
