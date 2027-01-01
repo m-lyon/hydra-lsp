@@ -106,20 +106,8 @@ impl Lookup<'_> {
         let config_keys = self
             .content
             .zip(self.launches)
-            .map(|(content, launches)| {
-                config_keys(
-                    self.db,
-                    self.python_config,
-                    launches,
-                    content,
-                    entry.mapping,
-                )
-            })
+            .map(|(content, launches)| config_keys(launches, content, entry.mapping))
             .unwrap_or_default();
-        let replaced = |name: &str| {
-            let key = config_keys.iter().find(|key| key.name == name)?;
-            key.replaces()
-        };
         let colon = if has_colon { "" } else { ": " };
         let mut seen: HashSet<&str> = entry.written.into_iter().collect();
         let mut items = Vec::new();
@@ -132,13 +120,11 @@ impl Lookup<'_> {
                 continue;
             }
             let order = if argument.is_needed { 0 } else { 1 };
-            let description = argument.description.clone().into_iter();
-            let description: Vec<String> = description.chain(replaced(&parameter.name)).collect();
             items.push(CompletionItem {
-                documentation: (!description.is_empty()).then(|| {
+                documentation: argument.description.clone().map(|value| {
                     Documentation::MarkupContent(MarkupContent {
                         kind: MarkupKind::Markdown,
-                        value: description.join("\n\n"),
+                        value,
                     })
                 }),
                 sort_text: Some(format!("{order}{index:04}")),

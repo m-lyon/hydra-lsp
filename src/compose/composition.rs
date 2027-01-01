@@ -141,31 +141,6 @@ impl Composition {
         root
     }
 
-    /// The config that the content of the config `id` merges into, with the schema of `id`.
-    pub(crate) fn root_before(
-        &self,
-        db: &dyn ty_python_semantic::Db,
-        python: PythonConfig,
-        id: ConfigId,
-    ) -> ComposedNode {
-        let classes = Classes { db, python };
-        let mut merged = Merged::new(empty_root(), Vec::new(), &self.configs, classes);
-        for loaded in &self.merge_order {
-            let parsed = match *loaded == id {
-                true => ParsedYaml::empty(),
-                false => self.config(*loaded).document.parsed(db),
-            };
-            if let Some((node, cause)) = placed_config(*loaded, &self.configs, &parsed, &mut merged)
-            {
-                merged.merge(node, cause);
-            }
-            if *loaded == id {
-                break;
-            }
-        }
-        merged.root
-    }
-
     pub(crate) fn view(&self) -> ConfigView<'_> {
         ConfigView {
             root: &self.root,

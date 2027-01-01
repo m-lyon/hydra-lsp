@@ -211,7 +211,7 @@ fn write_entry(key: &str, value: &ComposedNode, indent: usize, lines: &mut Vec<S
 }
 
 /// `value` on one line, as YAML writes it.
-pub(super) fn inline(value: &ComposedNode) -> String {
+fn inline(value: &ComposedNode) -> String {
     match &value.kind {
         ComposedKind::Scalar(scalar) => scalar_text(scalar),
         ComposedKind::Sequence(items) => {

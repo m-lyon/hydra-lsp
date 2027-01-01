@@ -569,26 +569,6 @@ async fn a_key_that_only_a_later_config_has_completes() {
 }
 
 #[tokio::test]
-async fn an_argument_shows_each_value_that_it_replaces_in_the_launches() {
-    let other = RUN.replace("]", " db=sqlite]");
-    let text = format!("{RUN}{other}{DEFAULTS}db:\n  _target_: lib.Model\n  w|\n");
-    let mut editor = Editor::new(&[
-        APP,
-        ("app/__init__.py", ""),
-        ("conf/db/mysql.yaml", "width: 1\n"),
-        ("conf/db/sqlite.yaml", "width: 2\n"),
-        ("conf/config.yaml", &text),
-    ])
-    .await;
-    let items = editor.items().await;
-    let width = items.iter().find(|item| item.label == "width").unwrap();
-    let Some(Documentation::MarkupContent(docs)) = &width.documentation else {
-        panic!("expected documentation");
-    };
-    assert_eq!(docs.value, "How wide it is.\n\nReplaces `1` or `2`");
-}
-
-#[tokio::test]
 async fn a_key_of_a_schema_completes_in_the_config_that_uses_it() {
     let schema = "from dataclasses import dataclass\n\nimport hydra\nfrom hydra.core.config_store import ConfigStore\n\n\n@dataclass\nclass Db:\n    port: int = 1\n    batch_size: int = 2\n\n\nConfigStore.instance().store(group=\"db\", name=\"typed\", node=Db)\n\n\n@hydra.main(version_base=None, config_path=\"conf\", config_name=\"config\")\ndef main(cfg): ...\n";
     let config = "defaults:\n  - db: typed\n";
@@ -634,7 +614,7 @@ async fn a_key_is_written_as_yaml_reads_it() {
 }
 
 #[tokio::test]
-async fn an_argument_shows_the_value_that_it_replaces() {
+async fn an_argument_shows_only_its_description() {
     let run = "# @package _global_\n# hydrust: run[--main app.cli:main +experiment=big]\n";
     let text = format!("{run}model:\n  w|\n");
     let primary = format!("{RUN}{DEFAULTS}model:\n  _target_: lib.Model\n  width: 64\n");
@@ -651,7 +631,7 @@ async fn an_argument_shows_the_value_that_it_replaces() {
     let Some(Documentation::MarkupContent(docs)) = &width.documentation else {
         panic!("expected documentation");
     };
-    assert_eq!(docs.value, "How wide it is.\n\nReplaces `64`");
+    assert_eq!(docs.value, "How wide it is.");
 }
 
 #[tokio::test]
