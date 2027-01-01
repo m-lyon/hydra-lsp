@@ -2,8 +2,7 @@ use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::{FileRename, MessageType, RenameFilesParams, Url, WorkspaceEdit};
 
-use super::content_modified_error;
-use super::rename::unsaved_files;
+use super::rename::{system_path, unsaved_files};
 use crate::backend::HydraLspBackend;
 use crate::backend::pools::PoolOutcome;
 use crate::backend::session::open_set;
@@ -20,10 +19,14 @@ impl HydraLspBackend {
         if !self.settings.read().features.rename {
             return Ok(None);
         }
+        let moves: Vec<_> = params.files.iter().filter_map(paths).collect();
+        if self.are_own_moves(&moves) {
+            return Ok(None);
+        }
         let Some(snapshot) = self.snapshot() else {
             return Ok(None);
         };
-        let moves = Moves::new(params.files.iter().filter_map(paths));
+        let moves = Moves::new(moves);
         let docs = self.documents();
         let others = self.other_files.read().clone();
         let client = self.client_features().edits;
@@ -40,34 +43,40 @@ impl HydraLspBackend {
         let outcome = self
             .run_job(&self.worker_pool, snapshot, |_| true, job)
             .await;
-        match outcome {
+        // The client moves the files after an error too, so no arm gives a failed request.
+        let reason = match outcome {
             PoolOutcome::Completed(Ok(rename)) => {
                 if let Some(note) = rename.note {
                     self.outbox.show(MessageType::WARNING, note);
                 }
-                Ok(Some(rename.edit))
+                return Ok(Some(rename.edit));
             }
-            // The client moves the files after an error too, so this is not a failed request.
-            PoolOutcome::Completed(Err(error)) => {
-                let message = format!("hydrust did not change the configs. {error}");
-                self.outbox.show(MessageType::WARNING, message);
-                Ok(None)
-            }
-            PoolOutcome::Cancelled => Err(content_modified_error()),
+            PoolOutcome::Completed(Err(error)) => error.to_string(),
+            PoolOutcome::Cancelled => "A file changed during the search".to_string(),
             PoolOutcome::Panicked(message) => {
                 tracing::error!(%message, "will_rename_files panicked");
                 let message = format!("will_rename_files panicked: {message}");
                 self.outbox.log(MessageType::WARNING, message);
-                Ok(None)
+                "The search failed".to_string()
             }
-        }
+        };
+        let message = format!("hydrust did not change the configs. {reason}");
+        self.outbox.show(MessageType::WARNING, message);
+        Ok(None)
+    }
+
+    /// Whether the last rename asked for all of `moves`. It forgets them, because the user can
+    /// make the same move later.
+    fn are_own_moves(&self, moves: &[(SystemPathBuf, SystemPathBuf)]) -> bool {
+        let mut own = self.own_moves.write();
+        let are_own = !moves.is_empty() && moves.iter().all(|moved| own.contains(moved));
+        // The client can send one request for each file.
+        own.retain(|moved| are_own && !moves.contains(moved));
+        are_own
     }
 }
 
 fn paths(file: &FileRename) -> Option<(SystemPathBuf, SystemPathBuf)> {
-    let path = |uri: &str| {
-        let path = Url::parse(uri).ok()?.to_file_path().ok()?;
-        SystemPathBuf::from_path_buf(path).ok()
-    };
+    let path = |uri: &str| system_path(&Url::parse(uri).ok()?);
     Some((path(&file.old_uri)?, path(&file.new_uri)?))
 }

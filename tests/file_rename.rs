@@ -1,7 +1,7 @@
 mod common;
 
 use crate::common::files::{LAUNCHER, PROJECT, write_venv};
-use crate::common::rename::{launched, move_files, shown, start, with_files, workspace};
+use crate::common::rename::{launched, move_files, rename, shown, start, with_files, workspace};
 
 const MYSQL: &str = "host: localhost\n";
 const SQLITE: &str = "host: file\n";
@@ -326,6 +326,45 @@ async fn an_open_config_changes_as_it_is_in_the_editor() {
     assert_eq!(
         move_files(&mut ctx, &[("conf/db/mysql.yaml", "conf/db/maria.yaml")]).await,
         ["conf/config.yaml:2: - db: maria"]
+    );
+}
+
+#[tokio::test]
+async fn the_file_move_of_a_symbol_rename_gives_no_changes_and_no_message() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let project = format!("{PROJECT}overrides = [\"db=mysql\"]\n");
+    let mut ctx = workspace(
+        &[
+            ("launch.py", &launcher),
+            ("hydrust.toml", &project),
+            ("conf/config.yaml", "defaults:\n  - db: mysql\n  - _self_\n"),
+            ("conf/db/mysql.yaml", MYSQL),
+        ],
+        true,
+    )
+    .await;
+    let moves = [("conf/db/mysql.yaml", "conf/db/maria.yaml")];
+    assert_eq!(
+        rename(&mut ctx, "conf/config.yaml", "db: my|sql", "maria")
+            .await
+            .unwrap(),
+        [
+            "conf/config.yaml:2: - db: maria",
+            "hydrust.toml:5: overrides = [\"db=maria\"]",
+            "conf/db/mysql.yaml -> conf/db/maria.yaml",
+        ]
+    );
+    ctx.open_document("hydrust.toml", project.replace("mysql", "maria"))
+        .await;
+
+    assert_eq!(move_files(&mut ctx, &moves).await, ["none"]);
+    assert!(ctx.shown.is_empty(), "{:?}", ctx.shown);
+
+    // The same move in the file explorer.
+    assert_eq!(move_files(&mut ctx, &moves).await, ["none"]);
+    assert_eq!(
+        shown(&mut ctx).await,
+        ["hydrust did not change the configs. `hydrust.toml` has changes that are not saved"]
     );
 }
 

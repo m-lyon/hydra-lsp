@@ -1,5 +1,6 @@
 use dashmap::DashMap;
 use parking_lot::RwLock;
+use ruff_db::system::SystemPathBuf;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -66,6 +67,9 @@ pub struct HydraLspBackend {
     ///
     /// Only the protocol thread uses this field, like `documents`.
     other_files: RwLock<Arc<HashMap<PathBuf, String>>>,
+    /// The old and the new path of each file move in the edit of the last rename. The client can
+    /// send `workspace/willRenameFiles` for them, but the edit already has all the changes.
+    own_moves: RwLock<Vec<(SystemPathBuf, SystemPathBuf)>>,
     /// The latest push-diagnostics round started for each document; only that
     /// round may publish. See `docs/threading-model.md`.
     push_rounds: DashMap<Url, u64>,
@@ -124,6 +128,7 @@ impl HydraLspBackend {
             session: Arc::new(parking_lot::RwLock::new(None)),
             documents: RwLock::new(Arc::default()),
             other_files: RwLock::default(),
+            own_moves: RwLock::default(),
             push_rounds: DashMap::new(),
             launch_files: Arc::default(),
             has_partial_diagnostics: Arc::default(),
