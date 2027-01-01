@@ -411,7 +411,6 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         completion_provider: Some(CompletionOptions {
-            // An editor may give no suggestions in a comment without one of these.
             trigger_characters: Some([".", "_", "{", "[", "="].map(str::to_string).to_vec()),
             resolve_provider: Some(false),
             ..Default::default()
