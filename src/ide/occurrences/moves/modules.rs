@@ -5,6 +5,7 @@ use std::ops::Range as Span;
 
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_stdlib::identifiers::is_identifier;
+use ty_module_resolver::system_module_search_paths;
 
 use super::{MoveChanges, Moves};
 use crate::compose::is_dynamic;
@@ -17,7 +18,7 @@ use crate::ide::launches::shown_path;
 use crate::ide::occurrences::mentions::{SweptOverride, options, visit_scalars};
 use crate::ide::occurrences::scopes::LaunchText;
 use crate::ide::occurrences::written::{Site, Written, span_in};
-use crate::python::environment::PythonConfig;
+use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::python::modules::module_file_for_config;
 use crate::yaml::{ConfigNode, HYDRA_KEY, RangedText, Scalar, TARGET_KEY, is_yaml_path};
 
@@ -182,7 +183,8 @@ impl<'a> Modules<'a> {
             return Ok(());
         }
         let new = checked_directory(relative_from(&new, &new_parent), text)?;
-        changes.change(&text.site(span_in(&text.text, inner)), inner, new)
+        let start = start + span_in(package, inner).start;
+        changes.change(&text.site(start..start + inner.len()), inner, new)
     }
 
     /// Change the config directory `text`, a path from `base`, which is `new_base` after the moves.
@@ -293,7 +295,14 @@ impl<'a> Modules<'a> {
         let root = root.map(|root| self.moves.place(root));
         let workspace = self.python.workspace_root(self.db).clone();
         let new = without_suffix(&new);
-        let mut roots = root.into_iter().chain([workspace]);
+        let environment = resolver_environment(self.db, self.python);
+        let mut entered: Vec<_> = system_module_search_paths(self.db, environment)
+            .filter(|root| !path.starts_with(root))
+            .map(|root| self.moves.place(root))
+            .filter(|root| new.starts_with(root))
+            .collect();
+        entered.sort_by_key(|root| std::cmp::Reverse(root.components().count()));
+        let mut roots = entered.into_iter().chain(root).chain([workspace]);
         let name = roots.find_map(|root| {
             let parts = new.strip_prefix(&root).ok()?;
             let parts: Vec<&str> = parts.components().map(|part| part.as_str()).collect();

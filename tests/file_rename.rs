@@ -1,7 +1,7 @@
 mod common;
 
-use crate::common::files::{LAUNCHER, PROJECT};
-use crate::common::rename::{launched, move_files, shown, workspace};
+use crate::common::files::{LAUNCHER, PROJECT, write_venv};
+use crate::common::rename::{launched, move_files, shown, start, with_files, workspace};
 
 const MYSQL: &str = "host: localhost\n";
 const SQLITE: &str = "host: file\n";
@@ -186,6 +186,54 @@ async fn a_moved_module_changes_the_targets_and_the_launches() {
             "hydrust did not change the configs. Python cannot import `app/my-nets`, and the configs use the module `app.models`"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_module_that_moves_to_another_source_root_gets_its_name_there() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let mut ctx = with_files(&[
+        ("launch.py", &launcher),
+        ("hydrust.toml", PROJECT),
+        ("scripts/models.py", "class Net: ...\n"),
+        ("src/app/layers.py", "class Layer: ...\n"),
+        ("packages/my-pkg/src/my_pkg/__init__.py", ""),
+        (
+            "conf/config.yaml",
+            "net:\n  _target_: scripts.models.Net\nlayer:\n  _target_: app.layers.Layer\n",
+        ),
+    ]);
+    let root = ctx.workspace.path();
+    let sources = ["src", "packages/my-pkg/src"].map(|path| root.join(path).display().to_string());
+    write_venv(root, ".venv", &[("editable.pth", &sources.join("\n"))]);
+    start(&mut ctx, true).await;
+
+    for (moved, expected) in [
+        (
+            ("scripts/models.py", "src/app/models.py"),
+            "2: _target_: app.models.Net",
+        ),
+        (
+            ("src/app/layers.py", "packages/my-pkg/src/my_pkg/layers.py"),
+            "4: _target_: my_pkg.layers.Layer",
+        ),
+        (
+            ("src/app/layers.py", "src/app/nets/core.py"),
+            "4: _target_: app.nets.core.Layer",
+        ),
+        (
+            ("src/app/layers.py", "scripts/layers.py"),
+            "4: _target_: scripts.layers.Layer",
+        ),
+    ] {
+        let expected = format!("conf/config.yaml:{expected}");
+        assert_eq!(
+            move_files(&mut ctx, &[moved]).await,
+            [expected],
+            "{moved:?}"
+        );
+    }
+    let changes = move_files(&mut ctx, &[("src", "source")]).await;
+    assert_eq!(changes, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -634,6 +682,13 @@ async fn the_roots_of_the_hydra_searchpath_follow() {
             vec![
                 "conf/config.yaml:6: - pkg://lib/conf",
                 "conf/config.yaml:7: - pkg://lib.conf",
+            ],
+        ),
+        (
+            ("app/conf", "app/configs"),
+            vec![
+                "conf/config.yaml:6: - pkg://app/configs",
+                "conf/config.yaml:7: - pkg://app.configs",
             ],
         ),
         (
