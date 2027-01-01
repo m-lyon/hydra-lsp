@@ -167,6 +167,21 @@ async fn a_config_with_no_launch_gets_a_run_directive() {
 }
 
 #[tokio::test]
+async fn a_run_directive_selects_from_a_relative_search_path_of_the_workspace() {
+    let config = "defaults:\n  - db: mysql\nhydra:\n  searchpath: [file://extra]\n";
+    let files = [
+        ("conf/config.yaml", config),
+        ("conf/db/mysql.yaml", "b: 1\n"),
+        ("extra/db/sqlite.yaml", "defaults:\n  - _self_\na: 1\n"),
+    ];
+    let directive = "# hydrust: run[--main main:main db=sqlite]";
+    assert_eq!(
+        fixes(&files, "extra/db/sqlite.yaml").await,
+        [format!("Add `{directive}` -> 0: {directive}")]
+    );
+}
+
+#[tokio::test]
 async fn two_main_functions_give_no_run_directive() {
     let list = "defaults:\n  - _self_\na: 1\n";
     let files = [("other.py", MAIN), ("conf/other.yaml", list)];

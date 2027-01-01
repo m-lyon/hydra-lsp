@@ -175,7 +175,7 @@ fn run_directive(
     let mut lines = vec![format!("--main {main} -cp . -cn {name}")];
 
     let of_main = Launch::parse_line(&format!("--main {main}")).ok()?;
-    let context = of_main.contexts(db, python, directory).ok();
+    let context = of_main.directive_contexts(db, python, directory).ok();
     if let Some(context) = context.and_then(|contexts| contexts.into_iter().next())
         && let Some(group) = context.resolve(db, python, open).group_of(path)
     {
@@ -194,7 +194,7 @@ fn run_directive(
     let launches = lines.into_iter().filter_map(|line| {
         let launch = Launch::parse_line(&line).ok()?;
         let context = launch
-            .contexts(db, python, directory)
+            .directive_contexts(db, python, directory)
             .ok()?
             .into_iter()
             .next()?;

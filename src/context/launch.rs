@@ -273,6 +273,23 @@ impl Launch {
             .collect())
     }
 
+    /// The [`contexts`](Self::contexts) of this launch in a `run` directive of a config in
+    /// `directory`.
+    pub(crate) fn directive_contexts(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        directory: &SystemPath,
+    ) -> Result<Vec<Context>, LaunchError> {
+        let mut contexts = self.contexts(db, python, directory)?;
+        for context in &mut contexts {
+            // Hydra resolves `hydra.searchpath` from the current directory of the process, which
+            // a directive does not give.
+            context.base_directory = python.workspace_root(db).clone();
+        }
+        Ok(contexts)
+    }
+
     /// Find the contexts of this launch that the config file `path` takes part in: those
     /// whose config search path holds it. A relative directory starts at `base`. The file
     /// is unknown if no context holds it, or if the launch cannot be read.
