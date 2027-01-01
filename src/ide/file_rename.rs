@@ -72,6 +72,12 @@ pub(crate) fn file_rename(
             listed(&changes.dependents)
         ));
     }
+    if !changes.patterns.is_empty() {
+        note.push(format!(
+            "A config directory moves to a path that does not match {}.",
+            listed(&changes.patterns)
+        ));
+    }
     if changes.has_more_launches {
         note.push(
             "The workspace has too many launches to check. Search for other uses of the files."
@@ -80,4 +86,49 @@ pub(crate) fn file_rename(
     }
     let note = (!note.is_empty()).then(|| note.join(" "));
     Ok(Rename { edit, note })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use salsa::Setter;
+
+    use super::*;
+    use crate::compose::test_support::Fixture;
+    use crate::config::OpenSet;
+    use crate::python::test_support::{write_file, write_venv};
+
+    #[test]
+    fn a_move_waits_for_the_search_of_the_packages_that_a_launch_needs() {
+        for (entry, waits) in [("  - extra\n", true), ("", false)] {
+            let fixture = Fixture::new();
+            let site_packages = write_venv(&fixture.root.join(".venv"), "3.12");
+            write_file(&site_packages.join("lib.py"), "");
+            fixture.write(
+                "app.py",
+                "import hydra\nimport lib\n\n@hydra.main(config_path='conf', config_name='config', version_base=None)\ndef main(cfg): ...\n",
+            );
+            let config = format!("defaults:\n  - db: mysql\n{entry}  - _self_\n");
+            fixture.write("conf/config.yaml", &config);
+            fixture.write("conf/db/mysql.yaml", "a: 1\n");
+            let mut db = HydraDatabase::new(&fixture.path("."));
+            let python = PythonConfig::frozen(&db, fixture.path("."), Some(fixture.path(".venv")));
+            db.set_python_config(python);
+            let (old, new) = ("conf/db/mysql.yaml", "conf/db/maria.yaml");
+            let moves = Moves::new([(fixture.path(old), fixture.path(new))]);
+            let mut is_changed = |is_searching: bool| {
+                python.set_is_searching_packages(&mut db).to(is_searching);
+                let configs = OpenSet::new(&db, []);
+                let open = OpenFiles {
+                    configs: &configs,
+                    unsaved: &BTreeSet::new(),
+                };
+                let found = file_rename(&db, python, open, &moves, ClientEdits::default());
+                found.is_ok_and(|found| found.edit.changes.is_some_and(|it| !it.is_empty()))
+            };
+            assert_eq!(is_changed(true), !waits, "{entry:?}");
+            assert!(is_changed(false), "{entry:?}");
+        }
+    }
 }

@@ -205,3 +205,155 @@ async fn an_open_config_changes_as_it_is_in_the_editor() {
         ["conf/config.yaml:2: - db: maria"]
     );
 }
+
+#[tokio::test]
+async fn a_launch_follows_its_config_directory() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let project = |directories: &str| {
+        format!("[[context]]\nmain = \"app.cli:main\"\n{directories}\nconfig-name = \"config\"\n")
+    };
+    for (directories, moved, expected) in [
+        (
+            "config-path = \"pkg://app.conf\"",
+            ("app", "lib"),
+            vec![
+                "main = \"lib.cli:main\"",
+                "config-path = \"pkg://lib.conf\"",
+            ],
+        ),
+        (
+            "config-path = \"pkg://app/conf\"",
+            ("app/conf", "app/configs"),
+            vec!["config-path = \"pkg://app/configs\""],
+        ),
+        (
+            "config-path = \"app/conf\"",
+            ("app/conf", "configs"),
+            vec!["config-path = \"configs\""],
+        ),
+        (
+            "config-path = \"app/conf\"\nconfig-dir = \"extra/*/conf\"",
+            ("extra", "more"),
+            vec!["config-dir = \"more/*/conf\""],
+        ),
+        ("config-path = \"app/conf\"", ("extra", "more"), vec![]),
+    ] {
+        let project = project(directories);
+        let files = [
+            ("app/__init__.py", ""),
+            ("app/cli.py", launcher.as_str()),
+            ("app/conf/__init__.py", ""),
+            ("app/conf/config.yaml", "a: 1\n"),
+            ("extra/one/conf/db/mysql.yaml", MYSQL),
+            ("hydrust.toml", &project),
+        ];
+        let mut ctx = workspace(&files, true).await;
+        let changes = move_files(&mut ctx, &[moved]).await;
+        let lines = changes.iter().map(|line| line.splitn(3, ':').nth(2));
+        let lines: Vec<_> = lines.map(|line| line.unwrap().trim()).collect();
+        assert_eq!(lines, expected, "{directories} {moved:?}");
+        assert!(ctx.shown.is_empty(), "{:?}", ctx.shown);
+    }
+}
+
+#[tokio::test]
+async fn a_moved_directive_still_finds_its_config_directory() {
+    let config = "# hydrust: run[--main launch:main -cp . -cn config]\na: 1\n";
+    let mut ctx = launched(&[("config.yaml", config)]).await;
+    assert_eq!(
+        move_files(&mut ctx, &[("conf/config.yaml", "conf/sub/config.yaml")]).await,
+        [
+            "conf/config.yaml:1: # hydrust: run[--main launch:main -cp .. -cn sub/config]",
+            "hydrust.toml:4: config-name = \"sub/config\"",
+        ]
+    );
+    assert_eq!(
+        move_files(&mut ctx, &[("conf", "configs")]).await,
+        ["hydrust.toml:3: config-path = \"configs\""]
+    );
+}
+
+#[tokio::test]
+async fn a_config_directory_that_leaves_its_pattern_gives_a_message() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        (
+            "hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf\"\nconfig-dir = \"extra/*/conf\"\nconfig-name = \"config\"\n",
+        ),
+        ("conf/config.yaml", "a: 1\n"),
+        ("extra/one/conf/db/mysql.yaml", MYSQL),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let moves = [("extra/one/conf", "extra/one/configs")];
+    assert_eq!(move_files(&mut ctx, &moves).await, [""; 0]);
+    assert_eq!(
+        shown(&mut ctx).await,
+        ["A config directory moves to a path that does not match `extra/*/conf`."]
+    );
+}
+
+#[tokio::test]
+async fn a_config_with_no_defaults_list_follows_if_no_launch_selects_it() {
+    let mut ctx = launched(&[
+        (
+            "config.yaml",
+            "defaults:\n  - db: mysql\n  - logger: csv\n  - _self_\n",
+        ),
+        ("db/mysql.yaml", MYSQL),
+        ("db/sqlite.yaml", SQLITE),
+        ("logger/csv.yaml", "a: 1\n"),
+        ("logger/wandb.yaml", "group: ${hydra:runtime.choices.db}\n"),
+        (
+            "experiment/sweep.yaml",
+            "# @package _global_\nhydra:\n  sweeper:\n    params:\n      db: mysql,sqlite\n",
+        ),
+    ])
+    .await;
+    assert_eq!(
+        move_files(&mut ctx, &[("conf/db", "conf/store")]).await,
+        [
+            "conf/config.yaml:2: - store@db: mysql",
+            "conf/experiment/sweep.yaml:5: store@db: mysql,sqlite",
+            "conf/logger/wandb.yaml:1: group: ${hydra:runtime.choices.store@db}",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_config_of_a_hydra_group_changes_the_entries_that_select_it() {
+    let mut ctx = launched(&[
+        (
+            "config.yaml",
+            "# hydrust: run[--main launch:main -cp . -cn config hydra/launcher=custom]\ndefaults:\n  - hydra: default\n  - override hydra/launcher: custom\n  - override hydra/sweeper: optuna\n  - _self_\n",
+        ),
+        ("hydra/default.yaml", "a: 1\n"),
+        ("hydra/launcher/custom.yaml", "a: 1\n"),
+        ("hydra/sweeper/other.yaml", "a: 1\n"),
+    ])
+    .await;
+    let launcher = "conf/hydra/launcher/custom.yaml";
+    assert_eq!(
+        move_files(&mut ctx, &[(launcher, "conf/hydra/launcher/slurm.yaml")]).await,
+        [
+            "conf/config.yaml:1: # hydrust: run[--main launch:main -cp . -cn config hydra/launcher=slurm]",
+            "conf/config.yaml:4: - override hydra/launcher: slurm",
+        ]
+    );
+    assert_eq!(
+        move_files(
+            &mut ctx,
+            &[("conf/hydra/default.yaml", "conf/hydra/own.yaml")]
+        )
+        .await,
+        ["conf/config.yaml:3: - hydra: own"]
+    );
+    let moves = [("conf/hydra/sweeper", "conf/hydra/sweepers")];
+    assert_eq!(move_files(&mut ctx, &moves).await, [""; 0]);
+    assert_eq!(
+        move_files(&mut ctx, &[(launcher, "conf/store/custom.yaml")]).await,
+        ["none"]
+    );
+    assert!(shown(&mut ctx).await[0].contains("Hydra reads the group `hydra/launcher` only"));
+}

@@ -66,6 +66,8 @@ pub(crate) struct MoveChanges {
     pub(crate) names: Vec<(String, HashSet<Name>)>,
     /// The entries whose config name hydrust does not know before Hydra runs.
     pub(crate) dependents: BTreeSet<String>,
+    /// The patterns of `config-dir` that do not match a config directory at its new path.
+    pub(crate) patterns: BTreeSet<String>,
     /// Whether the workspace has too many launches to visit.
     pub(crate) has_more_launches: bool,
 }
@@ -111,7 +113,7 @@ pub(crate) fn move_changes(
     let files = config_files(db, python, open);
     let launches = declared_launches(db, python, open, &files);
 
-    let mut modules = Modules::new(db, python, moves);
+    let mut modules = Modules::new(db, python, moves, &files);
     for (path, document) in &files {
         modules.config(path, *document, &mut changes)?;
     }
@@ -123,10 +125,18 @@ pub(crate) fn move_changes(
 
     if files.iter().any(|(path, _)| moves.moved(path).is_some()) {
         let mut selections = Selections::new(db, python, moves);
-        // A file with no defaults list selects nothing.
-        let visited = visit_scopes(db, python, open, None, "defaults", &mut |scope| {
+        let mut waits = false;
+        // A file with none of these texts selects nothing.
+        let wanted = ["defaults", "runtime.choices", "sweeper"];
+        let visited = visit_scopes(db, python, open, None, &wanted, &mut |scope| {
+            waits |= scope.composition.waits_for_packages();
             selections.add_scope(scope);
         });
+        if waits && python.is_searching_packages(db) {
+            return Err(
+                "hydrust still searches the installed packages. Try again soon".to_string(),
+            );
+        }
         changes.has_more_launches = visited.is_break();
         change_selections(selections, &mut changes)?;
     }

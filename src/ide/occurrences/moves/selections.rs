@@ -9,8 +9,8 @@ use tower_lsp::lsp_types::Range;
 use super::Moves;
 use crate::compose::{ComposedConfig, in_hydra_group, is_dynamic, override_key};
 use crate::config::{
-    ConfigDocument, EditorOpen, Override, config_name, has_wildcard, is_hydra_key, parent_group,
-    slashed, strip_extension,
+    ConfigDocument, EditorOpen, Override, config_name, has_wildcard, parent_group, slashed,
+    strip_extension,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
@@ -68,6 +68,10 @@ impl Choice {
             NewPath::Moved(path) => Some(path),
             NewPath::Lost | NewPath::Missing => None,
         }
+    }
+
+    pub(super) fn moves(&self) -> bool {
+        matches!(self.new, NewPath::Moved(_) | NewPath::Lost)
     }
 }
 
@@ -341,6 +345,10 @@ impl Reader<'_, '_> {
 
     /// The new path of `group`, if its directory moves.
     fn new_group(&self, group: &str) -> Option<String> {
+        // Hydra and its plugins also have configs in these groups, and those do not move.
+        if in_hydra_group(group) {
+            return None;
+        }
         self.roots.iter().find_map(|(root, _)| {
             let new = self.selections.moves.moved(&root.join(group))?;
             let mut roots = self.roots.iter();
@@ -399,14 +407,18 @@ impl Reader<'_, '_> {
                         self.dynamic(&path, &place);
                         continue;
                     }
-                    if is_dynamic(&entry.path.text) || in_hydra_group(&path) {
+                    if is_dynamic(&entry.path.text) {
                         continue;
                     }
                     let key = text(&with_package(&entry.path, entry.package.as_ref()));
+                    let choice = self.choice(key.clone(), path.clone());
+                    if in_hydra_group(&path) && !choice.moves() {
+                        continue;
+                    }
                     self.add(Selection {
                         form: Form::Config,
                         label: format!("`- {}` at {place}", key.text),
-                        choices: vec![self.choice(key.clone(), path)],
+                        choices: vec![choice],
                         key,
                         holder: holder.clone(),
                         group: String::new(),
@@ -433,7 +445,7 @@ impl Reader<'_, '_> {
         text: &dyn Fn(&RangedText) -> Text,
     ) {
         let group = entry.group_path(&holder.0);
-        if is_dynamic(&entry.group.text) || in_hydra_group(&group) {
+        if is_dynamic(&entry.group.text) {
             return;
         }
         let key = text(&with_package(&entry.group, entry.package.as_ref()));
@@ -458,6 +470,9 @@ impl Reader<'_, '_> {
             }
             let path = normalize_config_path(&format!("{group}/{}", option.text));
             choices.push(self.choice(text(option), path));
+        }
+        if in_hydra_group(&group) && !choices.iter().any(Choice::moves) {
+            return;
         }
         self.add(Selection {
             form,
@@ -527,9 +542,7 @@ impl Reader<'_, '_> {
 
     fn has_group(&self, group: &str) -> bool {
         let search_path = &self.scope.search_path;
-        !group.is_empty()
-            && !is_hydra_key(group)
-            && search_path.has_group(self.selections.db, group)
+        !group.is_empty() && search_path.has_group(self.selections.db, group)
     }
 
     fn launch_key(&self, group: &str, package: Option<&str>) -> Key {

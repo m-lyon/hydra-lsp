@@ -14,7 +14,7 @@
 - Hover, go to definition, completion and signature help in a config with no runtime context of its own now use every launch of the workspace. Before, they used only those of the open files.
 - Rename now works on the keys, groups and options of a config. It changes the keys, interpolations, defaults lists, packages, `run` directives and overrides of the project file that use the name, in every config of the launches that hydrust knows.
 - Rename also works on the names that the Python code of the workspace defines: the classes, functions and methods in a `_target_`, their arguments, the fields of a dataclass config, and the names in `ConfigStore` and `compose` calls. It changes the code and every config that uses the name.
-- If you rename or move a config, a Python module or a directory in the editor, the defaults lists, overrides, `_target_` paths and `run` directives that use it now follow. `enableRename` turns this off.
+- If you rename or move a config, a Python module or a directory in the editor, the defaults lists, overrides, `_target_` paths, `run` directives and launches of the project file that use it now follow. `enableRename` turns this off.
 - Find references now works on the keys, groups, options, targets and arguments of a config, and on the Python names that a config uses. From a Python file, it lists the places in the configs. A use that hydrust cannot confirm is not listed.
 - The other places of the name at the cursor are now highlighted in a config.
 - Added the `enableReferences` setting, which turns off find references and highlights.

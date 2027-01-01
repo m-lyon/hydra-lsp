@@ -8,7 +8,10 @@ use ruff_python_stdlib::identifiers::is_identifier;
 
 use super::{MoveChanges, Moves};
 use crate::compose::is_dynamic;
-use crate::config::{ConfigDocument, unquote};
+use crate::config::{
+    ConfigDocument, SearchPathRoot, matches_absolute, matching_ancestors, normalize, relative_from,
+    slashed, unquote,
+};
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
 use crate::ide::occurrences::mentions::visit_scalars;
@@ -16,7 +19,7 @@ use crate::ide::occurrences::scopes::LaunchText;
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
-use crate::yaml::{RangedText, TARGET_KEY};
+use crate::yaml::{RangedText, TARGET_KEY, is_yaml_path};
 
 const PACKAGE_SCHEME: &str = "pkg://";
 
@@ -24,6 +27,7 @@ pub(super) struct Modules<'a> {
     db: &'a HydraDatabase,
     python: PythonConfig,
     moves: &'a Moves,
+    files: &'a [(SystemPathBuf, ConfigDocument)],
     /// A module that moves has one of these names in its path.
     names: Vec<String>,
     /// The new name of each module. `None` if it stays.
@@ -31,7 +35,12 @@ pub(super) struct Modules<'a> {
 }
 
 impl<'a> Modules<'a> {
-    pub(super) fn new(db: &'a HydraDatabase, python: PythonConfig, moves: &'a Moves) -> Self {
+    pub(super) fn new(
+        db: &'a HydraDatabase,
+        python: PythonConfig,
+        moves: &'a Moves,
+        files: &'a [(SystemPathBuf, ConfigDocument)],
+    ) -> Self {
         let names = moves.0.iter().filter_map(|(old, _)| {
             let name = match old.extension() {
                 Some("py" | "pyi") => old.file_stem(),
@@ -44,6 +53,7 @@ impl<'a> Modules<'a> {
             db,
             python,
             moves,
+            files,
             names: names.collect(),
             known: HashMap::new(),
         }
@@ -95,6 +105,12 @@ impl<'a> Modules<'a> {
             let module = entry.text.split(':').next().unwrap_or_default();
             self.module(module, false, changes, &|span| entry.site(span))?;
         }
+        for directory in &text.directories {
+            match directory.text.strip_prefix(PACKAGE_SCHEME) {
+                Some(package) => self.package(directory, package, changes)?,
+                None => self.directory(directory, changes)?,
+            }
+        }
         for item in &text.overrides {
             let Some((key, value)) = item.text.split_once('=') else {
                 continue;
@@ -108,6 +124,85 @@ impl<'a> Modules<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Change `package`, the package in the config directory `text`: `a.b`, or `a.b/dir`.
+    fn package(
+        &mut self,
+        text: &Written,
+        package: &str,
+        changes: &mut MoveChanges,
+    ) -> Result<(), String> {
+        let (module, inner) = package.split_once('/').unwrap_or((package, ""));
+        let start = PACKAGE_SCHEME.len();
+        self.module(module, false, changes, &|span| {
+            text.site(start + span.start..start + span.end)
+        })?;
+        let inner = inner.trim_matches('/');
+        let file = module_file_for_config(self.db, self.python, module);
+        let parent = file.and_then(|file| file.path(self.db).as_system_path()?.parent());
+        let Some(parent) = parent.filter(|_| !inner.is_empty()) else {
+            return Ok(());
+        };
+        let new = self.moves.place(&normalize(&parent.join(inner)));
+        let new_parent = self.moves.place(parent);
+        if new == normalize(&new_parent.join(inner)) {
+            return Ok(());
+        }
+        let new = checked_directory(relative_from(&new, &new_parent), text)?;
+        changes.change(&text.site(span_in(&text.text, inner)), inner, new)
+    }
+
+    /// Change the config directory `text`, a path from the directory of its file.
+    fn directory(&mut self, text: &Written, changes: &mut MoveChanges) -> Result<(), String> {
+        let SearchPathRoot::Directory(written) = SearchPathRoot::parse(&text.text) else {
+            return Ok(());
+        };
+        let Some(file) = text.path() else {
+            return Ok(());
+        };
+        let new_file = self.moves.place(file);
+        let (Some(base), Some(new_base)) = (file.parent(), new_file.parent()) else {
+            return Ok(());
+        };
+        let written = written.as_str();
+        let fixed = match written.find(['*', '?']) {
+            Some(at) => &written[..written[..at].rfind('/').map_or(0, |end| end + 1)],
+            None => written,
+        };
+        let pattern = &written[fixed.len()..];
+        let new = self
+            .moves
+            .place(&normalize(&SystemPath::absolute(fixed, base)));
+        if !pattern.is_empty() {
+            let old_pattern = normalize(&SystemPath::absolute(written, base));
+            let new_pattern = new.join(pattern);
+            let is_lost = self.files.iter().any(|(path, _)| {
+                matching_ancestors(&old_pattern, path).any(|root| {
+                    let root = self.moves.moved(root);
+                    root.is_some_and(|root| !matches_absolute(&new_pattern, &root))
+                })
+            });
+            if is_lost {
+                changes.patterns.insert(format!("`{}`", text.text));
+            }
+        }
+        if normalize(&SystemPath::absolute(fixed, new_base)) == new {
+            return Ok(());
+        }
+        let path = match SystemPath::new(fixed).is_absolute() {
+            true => slashed(&new),
+            false => relative_from(&new, new_base),
+        };
+        let path = checked_directory(path, text)?;
+        let parts = [path.as_str(), pattern];
+        let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        let path = match parts.as_slice() {
+            [] => ".".to_string(),
+            parts => parts.join("/"),
+        };
+        let start = text.text.len() - written.len();
+        changes.change(&text.site(start..text.text.len()), written, path)
     }
 
     /// Change the module at the start of `text`. With `has_member`, the last part of `text` is not
@@ -181,5 +276,22 @@ impl<'a> Modules<'a> {
                 shown_path(self.db, self.python, &new)
             )),
         }
+    }
+}
+
+/// `path`, if the file of `text` can write it in place of `text`.
+fn checked_directory(path: String, text: &Written) -> Result<String, String> {
+    let is_directive = text
+        .path()
+        .is_some_and(|file| is_yaml_path(file.as_std_path()));
+    let is_special = |character: char| {
+        "'\"\\[]*?".contains(character) || is_directive && character.is_whitespace()
+    };
+    match path.contains(is_special) {
+        true => Err(format!(
+            "hydrust cannot write `{path}` in place of the config directory `{}`",
+            text.text
+        )),
+        false => Ok(path),
     }
 }

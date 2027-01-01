@@ -8,7 +8,7 @@ use super::MoveChanges;
 use super::selections::{
     Choice, Form, Header, Key, NewPath, Selection, Selections, canonical_key, split_key,
 };
-use crate::compose::override_key;
+use crate::compose::{in_hydra_group, override_key};
 use crate::config::{CONFIG_EXTENSION, YML_EXTENSION, parent_group, strip_extension};
 use crate::ide::occurrences::mentions::Name;
 use crate::yaml::{
@@ -23,7 +23,7 @@ pub(super) fn change_selections(
     for connected in selections.connected() {
         let is_changed = connected.iter().any(|selection| {
             let mut choices = selection.choices.iter();
-            choices.any(|choice| matches!(choice.new, NewPath::Moved(_) | NewPath::Lost))
+            choices.any(Choice::moves)
                 || selection.holder.0 != selection.holder.1
                 || selection.new_group.is_some()
         });
@@ -119,6 +119,12 @@ impl<'a> Group<'a> {
             let label = &selection.label;
             return Err(format!(
                 "One entry selects from one group only. {label} selects from `{group}`, and the moved config is in `{new}`"
+            ));
+        }
+        if new != old && in_hydra_group(old) {
+            let label = &selections[0].label;
+            return Err(format!(
+                "Hydra reads the group `{old}` only at this path. {label} selects from it, and the moved config is in `{new}`"
             ));
         }
         if new != old
