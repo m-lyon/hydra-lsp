@@ -12,11 +12,12 @@ use crate::config::{OpenSet, config_name, parent_group};
 use crate::context::Launch;
 use crate::database::HydraDatabase;
 use crate::ide::completion::completion_at;
+use crate::ide::occurrences::written::text_in;
 use crate::launch::workspace_mains;
 use crate::python::environment::PythonConfig;
 use crate::rules::DiagnosticRule;
+use crate::yaml::PACKAGE_DIRECTIVE;
 use crate::yaml::document::{Document, parsed_yaml};
-use crate::yaml::{PACKAGE_DIRECTIVE, utf16_col_to_byte_offset};
 
 /// The fixes for `diagnostics`, which the editor shows in `doc`.
 pub(crate) fn quick_fixes(
@@ -88,7 +89,7 @@ fn close_names(
     let Some(replaced) = items.first().and_then(edit) else {
         return Vec::new();
     };
-    let Some(written) = text_at(doc.text(db), replaced.range) else {
+    let Some(written) = text_in(doc.text(db), replaced.range) else {
         return Vec::new();
     };
     if items.iter().any(|item| item.label == written) {
@@ -102,13 +103,6 @@ fn close_names(
     chosen
         .filter_map(|item| Some((format!("Change to `{}`", item.label), edit(item)?)))
         .collect()
-}
-
-/// The text at `range`, which is on one line.
-fn text_at(text: &str, range: Range) -> Option<&str> {
-    let line = text.lines().nth(range.start.line as usize)?;
-    let offset = |position: Position| utf16_col_to_byte_offset(line, position.character as usize);
-    line.get(offset(range.start)..offset(range.end))
 }
 
 /// The changes of the first key that the configs do not have, in the interpolation at `range`.

@@ -137,6 +137,23 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    /// A selection of nothing yet, in a file of the root group.
+    fn new(form: Form, label: String, key: Text) -> Self {
+        Self {
+            form,
+            label,
+            key,
+            holder: Default::default(),
+            group: String::new(),
+            new_groups: BTreeSet::new(),
+            group_headers: Vec::new(),
+            choices: Vec::new(),
+            is_open: false,
+            keys: Vec::new(),
+            is_unclear: false,
+        }
+    }
+
     pub(super) fn moves_group(&self) -> bool {
         self.new_groups.iter().any(|group| *group != self.group)
     }
@@ -486,18 +503,11 @@ impl Reader<'_, '_> {
                         // Hydra or a plugin can have the config, and it stays there.
                         choice.new = NewPath::Same;
                     }
+                    let label = format!("`- {}` at {place}", key.text);
                     self.add(Selection {
-                        form: Form::Config,
-                        label: format!("`- {}` at {place}", key.text),
                         choices: vec![choice],
-                        key,
                         holder: holder.clone(),
-                        group: String::new(),
-                        new_groups: BTreeSet::new(),
-                        group_headers: Vec::new(),
-                        is_open: false,
-                        keys: Vec::new(),
-                        is_unclear: false,
+                        ..Selection::new(Form::Config, label, key)
                     });
                 }
                 DefaultKind::Group(entry) => {
@@ -547,13 +557,10 @@ impl Reader<'_, '_> {
         if in_hydra_group(&group) && holder_stays && !choices.iter().any(Choice::moves) {
             return;
         }
+        let label = format!("`{keyword}{}: {names}` at {place}", key.text);
         self.add(Selection {
-            form,
-            label: format!("`{keyword}{}: {names}` at {place}", key.text),
-            key,
             holder: holder.clone(),
             new_groups: self.new_groups(&group),
-            group_headers: Vec::new(),
             group,
             choices,
             is_open,
@@ -562,7 +569,7 @@ impl Reader<'_, '_> {
                 parent_package: package.to_string(),
                 legacy: self.legacy,
             }],
-            is_unclear: false,
+            ..Selection::new(form, label, key)
         });
     }
 
@@ -601,17 +608,10 @@ impl Reader<'_, '_> {
             site,
         };
         self.add(Selection {
-            form: Form::Reference,
-            label: place.to_string(),
             keys: vec![self.launch_key(&group, package)],
-            key,
-            holder: Default::default(),
             new_groups: self.new_groups(&group),
-            group_headers: Vec::new(),
             group,
-            choices: Vec::new(),
-            is_open: false,
-            is_unclear: false,
+            ..Selection::new(Form::Reference, place.to_string(), key)
         });
     }
 
@@ -717,18 +717,10 @@ impl Reader<'_, '_> {
 
     fn add_config_name(&mut self, name: &Written, choice: Choice) {
         let key = choice.text.clone();
+        let label = self.label(&name.text, &key.site);
         self.add(Selection {
-            form: Form::Name,
-            label: self.label(&name.text, &key.site),
             choices: vec![choice],
-            key,
-            holder: Default::default(),
-            group: String::new(),
-            new_groups: BTreeSet::new(),
-            group_headers: Vec::new(),
-            is_open: false,
-            keys: Vec::new(),
-            is_unclear: false,
+            ..Selection::new(Form::Name, label, key)
         });
     }
 
@@ -795,18 +787,14 @@ impl Reader<'_, '_> {
             }
         }
         let key = at(parts.key);
+        let label = self.label(text, &key.site);
         self.add(Selection {
-            form: Form::Override,
-            label: self.label(text, &key.site),
             keys: vec![self.launch_key(&group, parts.item.package.as_deref())],
-            key,
-            holder: Default::default(),
             new_groups: self.new_groups(&group),
-            group_headers: Vec::new(),
             group,
             choices,
             is_open,
-            is_unclear: false,
+            ..Selection::new(Form::Override, label, key)
         });
     }
 }
