@@ -48,9 +48,9 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
     - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, is not included in the rename.
   - Defaults-list entries, including the directory and filenames that they refer to.
   - The classes, functions and arguments of a `_target_`, and the names of a `ConfigStore` config, including the Python code where they are defined.
-- ✅ **File Renames**: If you rename or move a config, a Python module or a directory in the editor, the defaults lists, overrides, `_target_` paths and config directories of the declared launches that use it follow. A config in a new group keeps its package: `db: mysql` becomes `store@db: mysql`. A primary config with no `# @package` header cannot keep its package, and a message tells you so. A message also names each interpolation that cannot read the new override key of its group, such as `store@server.db`.
+- ✅ **File Renames**: If you rename or move a config, a Python module or a directory in the editor, the defaults lists, overrides, `_target_` paths and config directories of the declared launches that use it follow. A config in a new group keeps its package: `db: mysql` becomes `store@db: mysql`.
   - ***N.B.***: If a defaults list cannot follow, nothing changes and a message says why.
-  - ***N.B.***: `hydrust` does not change the `config_path` of `@hydra.main` or `initialize`, or a `_target_` string, in Python code. It also does not change the roots in a `hydra.searchpath=[...]` override, or the `exclude` globs of the project file. Change these yourself.
+  - ***N.B.***: A `config_path` or a `_target_` in Python code, a `hydra.searchpath` override, and the `exclude` globs of the project file do not follow.
 - ✅ **Find References**: Lists every place that uses a name:
   - From a config: a key, a group, an option, or a `_target_` and its arguments, in the configs and the Python code.
   - From Python code: a class, function, method, argument or dataclass field, in the configs.
