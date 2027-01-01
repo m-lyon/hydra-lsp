@@ -14,7 +14,7 @@ use crate::config::{
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::ide::occurrences::mentions::{options, visit_scalars};
+use crate::ide::occurrences::mentions::{SweptOverride, options, visit_scalars};
 use crate::ide::occurrences::scopes::LaunchText;
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::PythonConfig;
@@ -94,6 +94,9 @@ impl<'a> Modules<'a> {
             }
         });
         result?;
+        for item in SweptOverride::in_config(path, &shown, tree) {
+            self.override_targets(&item.text(), changes, &|span| item.site(span))?;
+        }
         let roots = tree.get_path(&[HYDRA_KEY, "searchpath"]);
         let workspace = self.python.workspace_root(self.db);
         for root in roots.and_then(ConfigNode::items).unwrap_or_default() {
@@ -128,17 +131,29 @@ impl<'a> Modules<'a> {
             }
         }
         for item in &text.overrides {
-            let Some((key, value)) = item.text.split_once('=') else {
-                continue;
-            };
-            if key.rsplit('.').next() == Some(TARGET_KEY) {
-                for target in options(value) {
-                    let start = span_in(&item.text, target).start;
-                    self.module(target, true, changes, &|span| {
-                        item.site(start + span.start..start + span.end)
-                    })?;
-                }
-            }
+            self.override_targets(&item.text, changes, &|span| item.site(span))?;
+        }
+        Ok(())
+    }
+
+    /// Change each target in the override `text`, if its key is a `_target_`.
+    fn override_targets(
+        &mut self,
+        text: &str,
+        changes: &mut MoveChanges,
+        site: &dyn Fn(Span<usize>) -> Site,
+    ) -> Result<(), String> {
+        let Some((key, value)) = text.split_once('=') else {
+            return Ok(());
+        };
+        if key.rsplit('.').next() != Some(TARGET_KEY) {
+            return Ok(());
+        }
+        for target in options(value) {
+            let start = span_in(text, target).start;
+            self.module(target, true, changes, &|span| {
+                site(start + span.start..start + span.end)
+            })?;
         }
         Ok(())
     }

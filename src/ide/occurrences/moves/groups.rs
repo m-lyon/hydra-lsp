@@ -279,6 +279,11 @@ impl<'a> Group<'a> {
         if is_same {
             return changes.keep(&selection.key);
         }
+        // OmegaConf splits the key of an interpolation at each `.`.
+        if selection.form == Form::Reference && new.contains('.') {
+            changes.references.insert(selection.label.clone());
+            return changes.keep(&selection.key);
+        }
         let new = match selection.form {
             Form::OverrideEntry => {
                 let (group, package) = split_key(new);

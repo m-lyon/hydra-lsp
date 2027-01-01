@@ -123,8 +123,8 @@ pub async fn move_files(ctx: &mut TestContext, files: &[(&str, &str)]) -> Vec<St
     let params = RenameFilesParams {
         files: files.collect(),
     };
-    let edit = ctx.request::<request::WillRenameFiles>(params).await;
-    match edit {
+    let edit = ctx.try_request::<request::WillRenameFiles>(params).await;
+    match edit.unwrap() {
         Some(edit) => changed_lines(ctx, edit, &[], &[]),
         None => vec!["none".to_string()],
     }

@@ -75,16 +75,16 @@ async fn a_group_directory_moves_with_the_keys_of_its_nested_entries() {
         move_files(&mut ctx, &[("conf/server/db", "conf/store")]).await,
         [
             "conf/config.yaml:1: # hydrust: run[--main launch:main -cp . -cn config store@server.db=sqlite]",
-            "conf/config.yaml:5: name: ${hydra:runtime.choices.store@server.db}",
             "conf/server/a.yaml:2: - /store@db: mysql",
         ]
     );
+    let message = "The new override key of a group has a `.`, and an interpolation cannot read such a key. Change the interpolation at conf/config.yaml:5 yourself.";
+    assert_eq!(shown(&mut ctx).await, [message]);
     assert_eq!(
         move_files(&mut ctx, &[("conf/server", "conf/srv")]).await,
         [
             "conf/config.yaml:1: # hydrust: run[--main launch:main -cp . -cn config srv/db@server.db=sqlite]",
             "conf/config.yaml:3: - srv@server: a",
-            "conf/config.yaml:5: name: ${hydra:runtime.choices.srv/db@server.db}",
         ]
     );
 }
@@ -219,6 +219,48 @@ async fn each_target_of_a_sweep_follows_its_module() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_target_in_the_sweeper_params_follows_its_module() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", PROJECT),
+        ("app/models.py", "class Net: ...\n"),
+        ("app/other.py", "class Net: ...\n"),
+        (
+            "conf/config.yaml",
+            "hydra:\n  sweeper:\n    params:\n      net._target_: 'app.models.Net,app.other.Net'\n      text: app.models.Net\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    assert_eq!(
+        move_files(&mut ctx, &[("app", "lib")]).await,
+        ["conf/config.yaml:4: net._target_: 'lib.models.Net,lib.other.Net'"]
+    );
+}
+
+#[tokio::test]
+async fn a_group_reference_in_the_value_of_an_override_follows() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let line =
+        |key: &str| format!("overrides = [\"hydra.run.dir=out/${{hydra:runtime.choices.{key}}}\"]");
+    let project = format!("{PROJECT}{}\n", line("db"));
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", &project),
+        ("conf/config.yaml", "defaults:\n  - db: mysql\n  - _self_\n"),
+        ("conf/db/mysql.yaml", MYSQL),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    assert_eq!(
+        move_files(&mut ctx, &[("conf/db", "conf/store")]).await,
+        [
+            "conf/config.yaml:2: - store@db: mysql".to_string(),
+            format!("hydrust.toml:5: {}", line("store@db")),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -434,13 +476,13 @@ async fn a_config_name_that_leaves_the_config_directory_follows() {
         ("conf/benchmark/config.yaml", "a: 1\n"),
         (
             sbc,
-            "# hydrust: run[--main launch:main -cp ../../benchmark -cn ../full/benchmark/sbc]\n# @package _global_\ndefaults:\n  - part\n  - _self_\n",
+            "# @package _global_\n# hydrust: run[--main launch:main -cp ../../benchmark -cn ../full/benchmark/sbc]\ndefaults:\n  - part\n  - _self_\n",
         ),
         ("conf/full/benchmark/part.yaml", "a: 1\n"),
     ];
     let mut ctx = workspace(&files, true).await;
     let directive = |name: &str| {
-        format!("{sbc}:1: # hydrust: run[--main launch:main -cp ../../benchmark -cn {name}]")
+        format!("{sbc}:2: # hydrust: run[--main launch:main -cp ../../benchmark -cn {name}]")
     };
     for (moved, expected) in [
         (("conf", "configs"), vec![]),

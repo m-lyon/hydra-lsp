@@ -76,6 +76,12 @@ pub(crate) fn file_rename(
             listed(&changes.dependents)
         ));
     }
+    if !changes.references.is_empty() {
+        note.push(format!(
+            "The new override key of a group has a `.`, and an interpolation cannot read such a key. Change the interpolation at {} yourself.",
+            listed(&changes.references)
+        ));
+    }
     if !changes.packages.is_empty() {
         note.push(format!(
             "The package of the primary config changes with its group: {}. To keep the package, add a `# @package` header with the old group, or with `_global_` if it had no group.",

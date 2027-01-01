@@ -20,7 +20,7 @@ use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::PythonConfig;
 use crate::yaml::{
     DefaultKind, DefaultsEntry, DefaultsList, GLOBAL_PACKAGE, GROUP_PACKAGE, GroupDefault,
-    HYDRA_KEY, InterpolationKind, RangedText, interpolations, is_yaml_path, normalize_config_path,
+    InterpolationKind, RangedText, interpolations, is_yaml_path, normalize_config_path,
     resolve_config_path, utf16_len,
 };
 
@@ -263,6 +263,7 @@ impl Reader<'_, '_> {
             }
             for item in &text.overrides {
                 self.override_text(&item.text, &|span| item.site(span));
+                self.override_references(item);
             }
         }
     }
@@ -596,16 +597,11 @@ impl Reader<'_, '_> {
     fn sweeper(&mut self, path: &SystemPath, document: ConfigDocument) {
         let parsed = document.parsed(self.selections.db);
         let tree = parsed.result().ok().and_then(|it| it.tree.as_ref());
-        let params = tree.and_then(|tree| {
-            let mut keys = [HYDRA_KEY, "sweeper", "params"].iter();
-            keys.try_fold(tree, |node, key| Some(&node.entry(key)?.value))
-        });
-        let entries = params.and_then(|params| params.entries());
-        let shown = self.shown(path);
-        for entry in entries.unwrap_or_default() {
-            if let Some(item) = SweptOverride::new(path, &shown, entry, true) {
-                self.override_text(&item.text(), &|span| item.site(span));
-            }
+        let Some(tree) = tree else {
+            return;
+        };
+        for item in SweptOverride::in_config(path, &self.shown(path), tree) {
+            self.override_text(&item.text(), &|span| item.site(span));
         }
     }
 
@@ -679,23 +675,53 @@ impl Reader<'_, '_> {
     }
 
     fn label(&self, text: &str, site: &Site) -> String {
+        match self.place(site) {
+            Some(place) => format!("`{text}` at {place}"),
+            None => format!("`{text}`"),
+        }
+    }
+
+    fn place(&self, site: &Site) -> Option<String> {
         let (path, line) = match site {
             Site::Text { path, line, .. } => (path, *line),
             Site::Escaped { path, start, .. } => (path, start.0),
-            _ => return format!("`{text}`"),
+            _ => return None,
         };
-        format!("`{text}` at {}:{}", self.shown(path), line + 1)
+        Some(format!("{}:{}", self.shown(path), line + 1))
+    }
+
+    /// The group that `item` selects from. `None` if `item` changes a value.
+    fn override_group(&self, item: &Override) -> Option<String> {
+        let value = item.value.as_deref().unwrap_or_default();
+        let group = normalize_config_path(&item.key);
+        (!value.trim_start().starts_with('{') && self.has_group(&group)).then_some(group)
+    }
+
+    /// `${hydra:runtime.choices.group}` in the value of an override that selects no config.
+    fn override_references(&mut self, item: &Written) {
+        let Ok(parsed) = Override::parse(&item.text) else {
+            return;
+        };
+        if self.override_group(&parsed).is_some() {
+            return;
+        }
+        for found in interpolations(&item.text) {
+            if let Some(group) = chosen_group(&item.text[found.span]) {
+                let site = item.site(span_in(&item.text, group));
+                let place = self.place(&site);
+                let place = place.unwrap_or_else(|| format!("`{}`", item.text));
+                self.reference(group, site, &place);
+            }
+        }
     }
 
     fn override_text(&mut self, text: &str, site: &dyn Fn(Span<usize>) -> Site) {
         let Ok(item) = Override::parse(text) else {
             return;
         };
-        let value = item.value.as_deref().unwrap_or_default();
-        let group = normalize_config_path(&item.key);
-        if value.trim_start().starts_with('{') || !self.has_group(&group) {
+        let Some(group) = self.override_group(&item) else {
             return;
-        }
+        };
         let start = text.len() - text.trim_start_matches(['+', '~']).len();
         let end = text.find('=').unwrap_or(text.len());
         let value = text.get(end + 1..).unwrap_or_default();

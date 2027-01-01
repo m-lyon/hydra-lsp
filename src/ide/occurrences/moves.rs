@@ -66,6 +66,8 @@ pub(crate) struct MoveChanges {
     pub(crate) names: Vec<(String, HashSet<Name>)>,
     /// The entries whose config name hydrust does not know before Hydra runs.
     pub(crate) dependents: BTreeSet<String>,
+    /// The references that cannot follow, because their new override key has a `.`.
+    pub(crate) references: BTreeSet<String>,
     /// The names of the primary configs whose package changes.
     pub(crate) packages: BTreeSet<String>,
     /// The patterns of `config-dir` that do not match a config directory at its new path.

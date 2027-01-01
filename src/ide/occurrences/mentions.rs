@@ -1410,12 +1410,17 @@ pub(super) struct SweptOverride {
 }
 
 impl SweptOverride {
-    pub(super) fn new(
-        path: &SystemPath,
-        shown: &str,
-        entry: &ConfigEntry,
-        has_value: bool,
-    ) -> Option<Self> {
+    /// The entries of `hydra.sweeper.params` in the config `tree`.
+    pub(super) fn in_config(path: &SystemPath, shown: &str, tree: &ConfigNode) -> Vec<Self> {
+        let params = tree.get_path(&[HYDRA_KEY, "sweeper", SWEEPER_KEYS[0]]);
+        let entries = params.and_then(ConfigNode::entries).unwrap_or_default();
+        let items = entries.iter();
+        items
+            .filter_map(|entry| Self::new(path, shown, entry, true))
+            .collect()
+    }
+
+    fn new(path: &SystemPath, shown: &str, entry: &ConfigEntry, has_value: bool) -> Option<Self> {
         let written = |node: &ConfigNode| {
             let scalar = node.scalar()?;
             let text = RangedText {
