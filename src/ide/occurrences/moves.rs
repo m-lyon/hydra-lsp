@@ -14,10 +14,11 @@ use self::groups::change_selections;
 use self::modules::Modules;
 use self::selections::{Selections, Text};
 use super::mentions::Name;
-use super::scopes::{config_files, declared_launches, visit_scopes};
+use super::scopes::{declared_launches, visit_scopes};
 use super::written::Site;
 use crate::config::{OpenSet, path_key, slashed};
 use crate::database::HydraDatabase;
+use crate::ide::launches::config_files;
 use crate::python::environment::PythonConfig;
 use crate::yaml::is_yaml_path;
 

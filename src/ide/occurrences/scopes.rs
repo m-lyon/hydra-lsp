@@ -13,16 +13,16 @@ use crate::compose::{ComposedConfig, Composition, FoundConfig, Inclusion, Resolu
 use crate::compose::{ResolvedSearchPath, compose, in_hydra_group, override_key, resolve_default};
 use crate::config::{
     ConfigDocument, ConfigId, ConfigSearchPath, Context, EditorOpen, EntryCode, EntryPoint,
-    OpenDocuments, OpenSet, Override, OverrideKind, SearchPathRoot, VersionBase, config_name,
-    parent_group, path_key, slashed, strip_extension, sweep_function,
+    OpenSet, Override, OverrideKind, SearchPathRoot, VersionBase, config_name, parent_group,
+    path_key, slashed, strip_extension, sweep_function,
 };
 use crate::context::{
     ProjectFile, TomlText, WildcardOptions, block_texts, file_contexts, is_launch_flag,
     load_project_file, located_arguments, long_flag,
 };
 use crate::database::HydraDatabase;
-use crate::ide::launches::shown_path;
-use crate::launch::{launch_texts, workspace_launches, yaml_files};
+use crate::ide::launches::{config_files, shown_path};
+use crate::launch::launch_texts;
 use crate::python::environment::PythonConfig;
 use crate::yaml::{ContextDirectives, DefaultKind, RangedText, RunDirective, utf16_len};
 
@@ -146,26 +146,6 @@ pub(super) fn document_scope(
     })
 }
 
-/// The open YAML files, then those of the workspace.
-pub(super) fn config_files(
-    db: &HydraDatabase,
-    python: PythonConfig,
-    open: &OpenSet,
-) -> Vec<(SystemPathBuf, ConfigDocument)> {
-    let documents = open.documents();
-    let documents = documents.filter_map(|doc| {
-        let path = doc.path(db)?.to_path_buf();
-        Some((path, ConfigDocument::Open(doc)))
-    });
-    let files = yaml_files(db, python);
-    let on_disk = files.iter().filter_map(|file| {
-        let path = file.path(db).as_system_path()?;
-        let is_open = open.open_document(path).is_some();
-        (!is_open).then(|| (path.to_path_buf(), ConfigDocument::Disk(*file)))
-    });
-    documents.chain(on_disk).collect()
-}
-
 /// Every launch that the config files, the project file and the Python files declare, with the
 /// texts that declare it.
 pub(super) fn declared_launches(
@@ -230,53 +210,6 @@ pub(super) fn declared_launches(
         add(launch.context, text);
     }
     launches
-}
-
-/// The contexts that the config files, the project file and the Python files declare, as
-/// [`file_contexts`] gives them for each file.
-pub(crate) fn declared_contexts(
-    db: &HydraDatabase,
-    python: PythonConfig,
-    open: &OpenSet,
-) -> Vec<Context> {
-    let mut contexts: Vec<Context> = Vec::new();
-    let mut known: HashSet<Context> = HashSet::new();
-    let mut add = |context: Context| {
-        if known.insert(context.clone()) {
-            contexts.push(context);
-        }
-    };
-    let project = load_project_file(db, python.workspace_root(db)).unwrap_or(None);
-    let mut files = config_files(db, python, open);
-    files.retain(|(_, document)| project.is_some() || document.text(db).contains("hydrust:"));
-
-    let by_file_name = workspace_launches(db, python);
-    let launches = by_file_name.values().flatten();
-    let mut launches: Vec<_> = launches.filter(|it| it.problem.is_none()).collect();
-    launches.sort_by_key(|launch| (&launch.call.path, launch.call.line));
-    for launch in launches {
-        let search_path = launch.context.resolve(db, python, open);
-        match launch.context.primary_file(db, open, &search_path) {
-            Some(primary) => files.push((primary.path, primary.document)),
-            // `ConfigStore` can have the primary config.
-            None => add(launch.context.clone()),
-        }
-    }
-
-    let mut seen: HashSet<String> = HashSet::new();
-    files.retain(|(path, _)| seen.insert(path_key(path)));
-    let no_directives = ContextDirectives::default();
-    for (path, document) in &files {
-        let parsed = document.parsed(db);
-        let directives = parsed
-            .result()
-            .map_or(&no_directives, |content| &content.context_directives);
-        let wildcards = WildcardOptions::Expand;
-        let project = project.as_ref();
-        let found = file_contexts(db, python, open, project, wildcards, path, directives);
-        found.contexts.into_iter().for_each(|it| add(it.context));
-    }
-    contexts
 }
 
 fn directive_text(path: &SystemPath, shown: &str, run: &RunDirective) -> LaunchText {

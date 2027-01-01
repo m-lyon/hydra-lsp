@@ -14,7 +14,7 @@ use crate::backend::capabilities::{ClientFeatures, server_capabilities};
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
 use crate::backend::session::{SessionSnapshot, open_set};
 use crate::database::HydraDatabase;
-use crate::ide::occurrences::declared_contexts;
+use crate::ide::launches::declared_contexts;
 use crate::launch::search_python_files;
 
 impl HydraLspBackend {

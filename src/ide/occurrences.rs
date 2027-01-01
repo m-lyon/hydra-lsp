@@ -17,19 +17,18 @@ use tower_lsp::lsp_types::{Position, Range};
 use self::graph::{Connected, connected};
 use self::mentions::{EVERY_APP, Mentions};
 use self::python::{PythonPlaces, link};
-use self::scopes::{Scope, config_files, declared_launches, document_scope, loads, visit_scopes};
+use self::scopes::{Scope, declared_launches, document_scope, loads, visit_scopes};
 use self::uses::{Changed, uses};
 use self::written::{Site, text_in};
 use crate::config::{ConfigDocument, EditorOpen, OpenSet};
 use crate::database::HydraDatabase;
-use crate::ide::launches::OpenLaunches;
+use crate::ide::launches::{OpenLaunches, config_files};
 use crate::python::environment::PythonConfig;
 use crate::python::names::Symbol;
 use crate::yaml::contains;
 use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
 
 pub(crate) use self::mentions::Name;
-pub(crate) use self::scopes::declared_contexts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Goal<'a> {
