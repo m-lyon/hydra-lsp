@@ -323,6 +323,46 @@ async fn a_declaration_replaces_the_main_launch_in_a_closed_file() {
 }
 
 #[tokio::test]
+async fn a_fragment_mark_keeps_a_closed_file_from_running() {
+    let value =
+        |port: u32, file: &str| format!("```yaml\nport: {port}\n```\n\nSet in `conf/{file}.yaml`");
+    let only_config = value(2, "config");
+    let all = "[[context]]\nmain = \"my_app.cli:main\"\nconfig-name = \"*\"\n";
+    let mark = "# hydrust: fragment\n";
+    let run = "# hydrust: run[--main my_app.cli:main -cn base]\n";
+    for (header, project, base_runs) in [
+        (String::new(), all, true),
+        (mark.to_string(), all, false),
+        (format!("{mark}{run}"), "", false),
+        (format!("{run}{mark}"), "", true),
+    ] {
+        let mut ctx = context().await;
+        ctx.write("conf/experiment/big.yaml", "");
+        ctx.write("conf/config.yaml", "defaults: [base, _self_]\nport: 2\n");
+        ctx.write(
+            "conf/base.yaml",
+            &format!("{header}defaults: [db@_global_: leaf, _self_]\nport: 1\nurl: ${{port}}\n"),
+        );
+        ctx.write("conf/db/leaf.yaml", "link: ${port}\n");
+        ctx.write("hydrust.toml", project);
+        open(&mut ctx, "conf/db/leaf.yaml").await;
+        let shown = hover(&mut ctx, "conf/db/leaf.yaml", "${po|rt}").await;
+        let shown = shown.unwrap();
+        assert!(shown.contains(&only_config), "{header}{project}: {shown}");
+        assert_eq!(
+            shown.contains(&value(1, "base")),
+            base_runs,
+            "{header}{project}: {shown}"
+        );
+        if !base_runs {
+            open(&mut ctx, "conf/base.yaml").await;
+            let shown = hover(&mut ctx, "conf/base.yaml", "${po|rt}").await;
+            assert_eq!(shown.as_ref(), Some(&only_config), "{header}{project}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_compose_call_gives_a_launch_only_if_hydrust_can_read_it() {
     let path = "conf/db/mysql.yaml";
     let undeclared = CONFIG.split_once("defaults:").unwrap().1;
