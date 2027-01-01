@@ -3,6 +3,7 @@
 mod graph;
 mod mentions;
 pub(crate) mod moves;
+mod override_text;
 pub(crate) mod python;
 mod scopes;
 mod uses;
