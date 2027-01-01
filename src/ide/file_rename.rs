@@ -115,6 +115,47 @@ mod tests {
     use crate::config::OpenSet;
     use crate::python::test_support::{write_file, write_venv};
 
+    #[cfg(unix)]
+    #[test]
+    fn a_module_follows_in_a_workspace_that_is_a_link() {
+        let fixture = Fixture::new();
+        let site_packages = write_venv(&fixture.root.join("real/.venv"), "3.12");
+        let source = fixture.path("real/src");
+        write_file(&site_packages.join("editable.pth"), source.as_str());
+        fixture.write("real/src/app/layers.py", "");
+        fixture.write("real/scripts/models.py", "");
+        fixture.write(
+            "real/conf/config.yaml",
+            "a:\n  _target_: app.layers.Layer\nb:\n  _target_: scripts.models.Net\n",
+        );
+        std::os::unix::fs::symlink(fixture.root.join("real"), fixture.root.join("link")).unwrap();
+        let mut db = HydraDatabase::new(&fixture.path("link"));
+        let venv = fixture.path("link/.venv");
+        let python = PythonConfig::frozen(&db, fixture.path("link"), Some(venv));
+        db.set_python_config(python);
+        for (old, new, expected) in [
+            ("src/app/layers.py", "src/app/core.py", "app.core"),
+            ("scripts/models.py", "src/app/models.py", "app.models"),
+            ("src/app/layers.py", "scripts/layers.py", "scripts.layers"),
+        ] {
+            let path = |path: &str| fixture.path(&format!("link/{path}"));
+            let moves = Moves::new([(path(old), path(new))]);
+            let configs = OpenSet::new(&db, []);
+            let open = OpenFiles {
+                configs: &configs,
+                unsaved: &BTreeSet::new(),
+            };
+            let found = file_rename(&db, python, open, &moves, ClientEdits::default()).unwrap();
+            let edits = found.edit.changes.unwrap();
+            let texts: Vec<_> = edits
+                .values()
+                .flatten()
+                .map(|edit| &edit.new_text)
+                .collect();
+            assert_eq!(texts, [expected], "{old} {new}");
+        }
+    }
+
     #[test]
     fn a_move_waits_for_the_search_of_the_packages_that_a_launch_needs() {
         for (entry, waits) in [("  - extra\n", true), ("", false)] {

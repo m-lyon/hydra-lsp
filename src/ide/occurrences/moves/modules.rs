@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range as Span;
 
+use ruff_db::Db as _;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_stdlib::identifiers::is_identifier;
 use ty_module_resolver::system_module_search_paths;
@@ -29,6 +30,8 @@ pub(super) struct Modules<'a> {
     python: PythonConfig,
     moves: &'a Moves,
     files: &'a [(SystemPathBuf, ConfigDocument)],
+    /// The workspace root with no links. The resolver gives some paths in this form.
+    real_workspace: Option<SystemPathBuf>,
     /// A module that moves has one of these names in its path.
     names: Vec<String>,
     /// The new name of each module. `None` if it stays.
@@ -50,13 +53,24 @@ impl<'a> Modules<'a> {
             };
             name.map(str::to_string)
         });
+        let workspace = python.workspace_root(db);
         Self {
             db,
             python,
             moves,
             files,
+            real_workspace: db.system().canonicalize_path(workspace).ok(),
             names: names.collect(),
             known: HashMap::new(),
+        }
+    }
+
+    /// `path` in the form that the client uses for the files of the workspace.
+    fn client_path(&self, path: &SystemPath) -> SystemPathBuf {
+        let real = self.real_workspace.as_ref();
+        match real.and_then(|real| path.strip_prefix(real).ok()) {
+            Some(inner) => self.python.workspace_root(self.db).join(inner),
+            None => path.to_path_buf(),
         }
     }
 
@@ -174,11 +188,12 @@ impl<'a> Modules<'a> {
         let inner = inner.trim_matches('/');
         let file = module_file_for_config(self.db, self.python, module);
         let parent = file.and_then(|file| file.path(self.db).as_system_path()?.parent());
+        let parent = parent.map(|parent| self.client_path(parent));
         let Some(parent) = parent.filter(|_| !inner.is_empty()) else {
             return Ok(());
         };
         let new = self.moves.place(&normalize(&parent.join(inner)));
-        let new_parent = self.moves.place(parent);
+        let new_parent = self.moves.place(&parent);
         if new == normalize(&new_parent.join(inner)) {
             return Ok(());
         }
@@ -265,7 +280,7 @@ impl<'a> Modules<'a> {
             let known = match self.known.get(module) {
                 Some(known) => known.clone(),
                 None => {
-                    let found = self.new_name(module, path);
+                    let found = self.new_name(module, &self.client_path(path));
                     self.known.insert(module.to_string(), found.clone());
                     found
                 }
@@ -297,8 +312,9 @@ impl<'a> Modules<'a> {
         let new = without_suffix(&new);
         let environment = resolver_environment(self.db, self.python);
         let mut entered: Vec<_> = system_module_search_paths(self.db, environment)
+            .map(|root| self.client_path(root))
             .filter(|root| !path.starts_with(root))
-            .map(|root| self.moves.place(root))
+            .map(|root| self.moves.place(&root))
             .filter(|root| new.starts_with(root))
             .collect();
         entered.sort_by_key(|root| std::cmp::Reverse(root.components().count()));
