@@ -11,7 +11,7 @@ use tower_lsp::lsp_types::{Position, Range};
 
 use self::groups::change_selections;
 use self::modules::Modules;
-use self::selections::Selections;
+use self::selections::{Selections, Text};
 use super::mentions::Name;
 use super::scopes::{config_files, declared_launches, visit_scopes};
 use super::written::Site;
@@ -51,7 +51,7 @@ impl Moves {
     }
 }
 
-/// A text at one place that gets another text.
+/// A text at one place, and its text after the moves. They are equal if a launch keeps the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NewText {
     pub(crate) range: Range,
@@ -75,9 +75,6 @@ pub(crate) struct MoveChanges {
 impl MoveChanges {
     /// Give the text `old` at `site` the text `new`.
     fn change(&mut self, site: &Site, old: &str, new: String) -> Result<(), String> {
-        if old == new {
-            return Ok(());
-        }
         let (path, line, start, end) = match site {
             Site::Text {
                 path,
@@ -85,7 +82,9 @@ impl MoveChanges {
                 start,
                 end,
             } => (path, *line, *start, *end),
-            Site::Escaped { reason, .. } | Site::Blocked(reason) => return Err(reason.clone()),
+            Site::Escaped { reason, .. } | Site::Blocked(reason) if old != new => {
+                return Err(reason.clone());
+            }
             _ => return Ok(()),
         };
         let text = NewText {
@@ -98,6 +97,10 @@ impl MoveChanges {
             texts.push(text);
         }
         Ok(())
+    }
+
+    fn keep(&mut self, text: &Text) -> Result<(), String> {
+        self.change(&text.site, &text.text, text.text.clone())
     }
 }
 

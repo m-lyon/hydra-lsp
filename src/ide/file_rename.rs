@@ -29,12 +29,6 @@ pub(crate) fn file_rename(
     let mut texts: BTreeMap<_, Vec<Change<'_>>> = BTreeMap::new();
     for (path, new_texts) in &changes.texts {
         let shown = shown_path(db, python, path);
-        if !is_own(db, python, path) {
-            return error(format!("`{shown}` is not a file of the workspace"));
-        }
-        if open.unsaved.contains(path) {
-            return error(format!("`{shown}` has changes that are not saved"));
-        }
         let mut ends = BTreeMap::new();
         for text in new_texts {
             if ends
@@ -44,7 +38,17 @@ pub(crate) fn file_rename(
                 return error(format!("Two launches read `{shown}` in different ways"));
             }
         }
-        let new_texts = new_texts.iter().map(|text| Change {
+        let mut new_texts = new_texts.iter().filter(|it| it.old != it.new).peekable();
+        if new_texts.peek().is_none() {
+            continue;
+        }
+        if !is_own(db, python, path) {
+            return error(format!("`{shown}` is not a file of the workspace"));
+        }
+        if open.unsaved.contains(path) {
+            return error(format!("`{shown}` has changes that are not saved"));
+        }
+        let new_texts = new_texts.map(|text| Change {
             range: text.range,
             old: &text.old,
             new: &text.new,

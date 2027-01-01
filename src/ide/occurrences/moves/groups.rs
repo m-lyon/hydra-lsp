@@ -28,6 +28,14 @@ pub(super) fn change_selections(
                 || selection.new_group.is_some()
         });
         if !is_changed {
+            for selection in connected {
+                let choices = &selection.choices;
+                let mut found = choices.iter().filter(|it| it.new != NewPath::Missing);
+                if choices.is_empty() || found.clone().next().is_some() {
+                    changes.keep(&selection.key)?;
+                }
+                found.try_for_each(|choice| changes.keep(&choice.text))?;
+            }
             continue;
         }
         for selection in &connected {
@@ -63,7 +71,7 @@ fn change_config(selection: &Selection, changes: &mut MoveChanges) -> Result<(),
     let holder = &selection.holder.1;
     let (path, package) = split_key(&selection.key.text);
     if resolve_config_path(holder, strip_extension(path)) == new {
-        return Ok(());
+        return changes.keep(&selection.key);
     }
     let text = relative_path(path, holder, new);
     let old_package = written_package(parent_group(path));
@@ -79,7 +87,11 @@ fn change_config(selection: &Selection, changes: &mut MoveChanges) -> Result<(),
         None => Some(or_here(&checked_package(old_package, choice.header, selection)?).to_string()),
     };
     let extension = written_extension(path);
-    add_name(new, changes);
+    let is_new_name = new.rsplit('/').next() != choice.config_path.rsplit('/').next();
+    // `2024` is a number in YAML, and `exp/2024` is a string.
+    if is_new_name || !text.contains('/') {
+        add_name(new, changes);
+    }
     let text = join(&format!("{text}{extension}"), package.as_deref());
     changes.change(&selection.key.site, &selection.key.text, text)
 }
@@ -264,7 +276,7 @@ impl<'a> Group<'a> {
             _ => selection.keys.iter().all(|key| key.key == *new),
         };
         if is_same {
-            return Ok(());
+            return changes.keep(&selection.key);
         }
         let new = match selection.form {
             Form::OverrideEntry => {
@@ -312,7 +324,7 @@ impl<'a> Group<'a> {
         let text = &choice.text.text;
         let written = format!("{}/{}", self.new, strip_extension(text));
         if normalize_config_path(&written) == new {
-            return Ok(());
+            return changes.keep(&choice.text);
         }
         let option = new.strip_prefix(&self.new).unwrap_or(new);
         let option = option.trim_start_matches('/');

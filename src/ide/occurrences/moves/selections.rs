@@ -25,7 +25,7 @@ use crate::yaml::{
 };
 
 /// A text, and the place to change it at.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Text {
     pub(super) text: String,
     pub(super) site: Site,
@@ -127,7 +127,9 @@ pub(super) struct Selections<'a> {
     python: PythonConfig,
     moves: &'a Moves,
     pub(super) found: Vec<Selection>,
-    index: HashMap<(Site, String), usize>,
+    /// The index of each selection, by its key, its holder and its group. These differ if one config
+    /// directory is in another one.
+    index: HashMap<(Text, (String, String), String), usize>,
     /// The selection that each one is connected to: one launch gives them the same key.
     parents: Vec<usize>,
     pub(super) dependents: BTreeSet<String>,
@@ -184,7 +186,11 @@ impl<'a> Selections<'a> {
     }
 
     fn add(&mut self, selection: Selection) -> usize {
-        let id = (selection.key.site.clone(), selection.key.text.clone());
+        let id = (
+            selection.key.clone(),
+            selection.holder.clone(),
+            selection.group.clone(),
+        );
         let Some(index) = self.index.get(&id).copied() else {
             self.found.push(selection);
             let index = self.found.len() - 1;
@@ -193,7 +199,6 @@ impl<'a> Selections<'a> {
             return index;
         };
         let known = &mut self.found[index];
-        known.is_unclear |= known.holder != selection.holder || known.group != selection.group;
         known.new_group = known.new_group.take().or(selection.new_group);
         for key in selection.keys {
             if !known.keys.contains(&key) {
@@ -602,6 +607,12 @@ impl Reader<'_, '_> {
     }
 
     fn config_name(&mut self, name: &Written) {
+        if let Some(wildcard) = name.text.find(['*', '?']) {
+            if let Some(end) = name.text[..wildcard].rfind('/') {
+                self.pattern_directory(name, end);
+            }
+            return;
+        }
         let context = self.scope.context.as_ref();
         let primary = context.and_then(|context| context.primary_config.as_deref());
         let path = normalize_config_path(strip_extension(&name.text));
@@ -612,10 +623,41 @@ impl Reader<'_, '_> {
             text: name.text.clone(),
             site: name.site(0..name.text.len()),
         };
+        let choice = self.choice(key.clone(), path);
+        self.add_config_name(name, choice);
+    }
+
+    /// The directory `..end` of the pattern `name`, which is a path from the primary directory.
+    fn pattern_directory(&mut self, name: &Written, end: usize) {
+        let primary = self.scope.search_path.directories().first();
+        let Some(Some(root)) = primary else {
+            return;
+        };
+        let moves = self.selections.moves;
+        let directory = normalize(&root.join(&name.text[..end]));
+        let config_path = relative_from(&directory, root);
+        let new = relative_from(&moves.place(&directory), &moves.place(root));
+        let choice = Choice {
+            text: Text {
+                text: name.text[..end].to_string(),
+                site: name.site(0..end),
+            },
+            new: match new == config_path {
+                true => NewPath::Same,
+                false => NewPath::Moved(new),
+            },
+            config_path,
+            header: Header::None,
+        };
+        self.add_config_name(name, choice);
+    }
+
+    fn add_config_name(&mut self, name: &Written, choice: Choice) {
+        let key = choice.text.clone();
         self.add(Selection {
             form: Form::Name,
             label: self.label(&name.text, &key.site),
-            choices: vec![self.choice(key.clone(), path)],
+            choices: vec![choice],
             key,
             holder: Default::default(),
             group: String::new(),

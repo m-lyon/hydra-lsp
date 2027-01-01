@@ -399,6 +399,112 @@ async fn a_config_name_that_leaves_the_config_directory_follows() {
 }
 
 #[tokio::test]
+async fn a_config_name_pattern_follows_its_directory() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        (
+            "hydrust.toml",
+            "[[context]]\nmain = \"launch:main\"\nconfig-path = \"conf/benchmark\"\nconfig-name = [\"*\", \"../full/benchmark/*\"]\n",
+        ),
+        ("conf/benchmark/config.yaml", "a: 1\n"),
+        ("conf/full/benchmark/sbc.yaml", "a: 1\n"),
+        ("conf/full/benchmark/other.yaml", "a: 1\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    for (moved, expected) in [
+        (
+            ("conf/full", "conf/all"),
+            vec!["hydrust.toml:4: config-name = [\"*\", \"../all/benchmark/*\"]"],
+        ),
+        (
+            ("conf/benchmark", "conf/sub/benchmark"),
+            vec![
+                "hydrust.toml:3: config-path = \"conf/sub/benchmark\"",
+                "hydrust.toml:4: config-name = [\"*\", \"../../full/benchmark/*\"]",
+            ],
+        ),
+        (
+            (
+                "conf/full/benchmark/sbc.yaml",
+                "conf/full/benchmark/sbc2.yaml",
+            ),
+            vec![],
+        ),
+    ] {
+        assert_eq!(move_files(&mut ctx, &[moved]).await, expected, "{moved:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_launch_in_the_config_directory_of_another_launch_follows() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let project = format!("{PROJECT}\n{PROJECT}").replacen("\"conf\"", "\"conf/benchmark\"", 1);
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", &project),
+        ("conf/config.yaml", "a: 1\n"),
+        ("conf/db/mysql.yaml", MYSQL),
+        (
+            "conf/benchmark/config.yaml",
+            "defaults:\n  - model: big\n  - /db: mysql\n  - _self_\n",
+        ),
+        ("conf/benchmark/model/big.yaml", "a: 1\n"),
+        ("conf/benchmark/db/mysql.yaml", MYSQL),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    for (moved, expected) in [
+        (
+            (
+                "conf/benchmark/model/big.yaml",
+                "conf/benchmark/model/large.yaml",
+            ),
+            "conf/benchmark/config.yaml:2: - model: large",
+        ),
+        (
+            ("conf/benchmark", "conf/bench"),
+            "hydrust.toml:3: config-path = \"conf/bench\"",
+        ),
+    ] {
+        assert_eq!(
+            move_files(&mut ctx, &[moved]).await,
+            [expected],
+            "{moved:?}"
+        );
+    }
+
+    let moved = ("conf/db/mysql.yaml", "conf/db/maria.yaml");
+    assert_eq!(move_files(&mut ctx, &[moved]).await, ["none"]);
+    assert_eq!(
+        shown(&mut ctx).await,
+        [
+            "hydrust did not change the configs. Two launches read `conf/benchmark/config.yaml` in different ways"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_config_name_that_stays_is_not_checked() {
+    let files = [
+        ("config.yaml", "defaults:\n  - exp/2024\n  - _self_\n"),
+        ("exp/2024.yaml", "# @package _global_\na: 1\n"),
+    ];
+    let mut ctx = launched(&files).await;
+    assert_eq!(
+        move_files(&mut ctx, &[("conf/exp", "conf/runs")]).await,
+        ["conf/config.yaml:2: - runs/2024"]
+    );
+    for (new, name) in [("conf/exp/1.yaml", "1"), ("conf/2024.yaml", "2024")] {
+        let mut ctx = launched(&files).await;
+        let moved = ("conf/exp/2024.yaml", new);
+        assert_eq!(move_files(&mut ctx, &[moved]).await, ["none"], "{new}");
+        let expected =
+            format!("hydrust did not change the configs. YAML does not read `{name}` as a string");
+        assert_eq!(shown(&mut ctx).await, [expected], "{new}");
+    }
+}
+
+#[tokio::test]
 async fn the_roots_of_the_hydra_searchpath_follow() {
     let launcher = LAUNCHER.replace("VERSION", "None");
     let files = [
