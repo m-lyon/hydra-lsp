@@ -500,7 +500,12 @@ impl<'a> Written<'a> {
             });
         }
         let text = self.completed(start)?;
-        let is_key = |text: &str| text.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+        let is_key = |text: &str| {
+            !text.starts_with('-')
+                && text
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || ['_', '-'].contains(&ch))
+        };
         if text.is_quoted || !is_key(&text.partial) {
             return None;
         }
@@ -649,6 +654,8 @@ mod tests {
             ("  hid|den: 3", "key `hid` `hidden` colon"),
             ("  |hidden: 3", "key `` `hidden` colon"),
             ("  - lr|", "key `lr` `lr`"),
+            ("  batch-s|ize: 1", "key `batch-s` `batch-size` colon"),
+            ("  -|", "none"),
             ("  a: |", "a = `` ``"),
             ("  a:|", "a = `` `` space"),
             ("  a: re|lu # x", "a = `re` `relu`"),

@@ -14,9 +14,9 @@ use super::model::{ContextDirectives, HydraParameter, InstantiateDirectives, Run
 use super::position::{EntrySpan, line_range, utf16_len};
 use crate::rules::DiagnosticRule;
 
-const IGNORE: &str = "ignore";
-const RUN: &str = "run";
-const FRAGMENT: &str = "fragment";
+pub(super) const IGNORE: &str = "ignore";
+pub(super) const RUN: &str = "run";
+pub(super) const FRAGMENT: &str = "fragment";
 
 /// The directives in the header comments.
 #[derive(Debug, Default)]
@@ -73,7 +73,7 @@ pub(crate) fn inline_suppressions(line: &str) -> HashSet<DiagnosticRule> {
 }
 
 /// The comment lines of the header, with their 0-based line numbers.
-fn header_comments(content: &str) -> impl Iterator<Item = (u32, &str)> {
+pub(super) fn header_comments(content: &str) -> impl Iterator<Item = (u32, &str)> {
     // Header = leading blanks + comment lines. Stop once we see real YAML content.
     content
         .lines()
@@ -135,7 +135,7 @@ fn directives(line: &str) -> Vec<Directive<'_>> {
 }
 
 /// The byte offset of the directive list after `# hydrust:` on `line`.
-fn directive_list_start(line: &str) -> Option<usize> {
+pub(super) fn directive_list_start(line: &str) -> Option<usize> {
     line.match_indices('#').find_map(|(hash, _)| {
         let list = line[hash + 1..].trim_start().strip_prefix("hydrust:")?;
         Some(line.len() - list.len())
@@ -143,7 +143,7 @@ fn directive_list_start(line: &str) -> Option<usize> {
 }
 
 /// `list` split on the commas outside brackets, with each entry's byte offset in `list`.
-fn split_top_level(list: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(super) fn split_top_level(list: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut depth = 0usize;
     let mut entry_start = 0;
     let mut cuts = Vec::new();

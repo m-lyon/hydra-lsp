@@ -1,11 +1,12 @@
-//! Completion of the names and the values of the arguments of a `_target_`.
+//! Completion of the keys of a mapping, and of the values of the arguments of a `_target_`.
 
 use std::collections::HashSet;
 
 use tower_lsp::lsp_types::{
-    CompletionItem, CompletionItemKind, Documentation, MarkupContent, MarkupKind, Position,
+    CompletionItem, CompletionItemKind, Documentation, MarkupContent, MarkupKind, Position, Range,
 };
 
+use super::config_keys::config_keys;
 use super::{item, spaced};
 use crate::database::HydraDatabase;
 use crate::ide::composed_calls::DocumentCompositions;
@@ -14,10 +15,10 @@ use crate::ide::target_definition::{call_definitions, definition};
 use crate::python::annotation::{AnnotatedValue, annotated_values};
 use crate::python::docstring::parameter_docs;
 use crate::python::environment::PythonConfig;
-use crate::python::model::{DefaultStyle, DefinitionInfo, ParameterInfo, ParameterKind};
+use crate::python::model::{DefinitionInfo, ParameterInfo, ParameterKind};
 use crate::yaml::{
-    ARGS_KEY, CompletedText, ConfigScalar, ConvertMode, HYDRA_KEYWORDS, HydraObject,
-    InstantiateFlag, ParsedContent, Scalar, TARGET_KEY,
+    ARGS_KEY, ArgumentAtCursor, CompletedText, ConfigScalar, ConvertMode, HYDRA_KEYWORDS,
+    HydraObject, InstantiateFlag, ParsedContent, Scalar, TARGET_KEY,
 };
 
 /// Finds the call that an entry of the document is an argument of.
@@ -29,6 +30,16 @@ pub(super) struct Lookup<'a> {
     pub(super) launches: Option<&'a DocumentCompositions>,
 }
 
+/// The mapping that an entry is in.
+struct Entry<'a> {
+    mapping: Range,
+    /// The keys that the mapping has.
+    written: Vec<&'a str>,
+    /// The parameters that a new entry can set, for each launch. `None` if the mapping describes
+    /// no call.
+    arguments: Option<Vec<Argument>>,
+}
+
 /// A parameter that an entry can set.
 struct Argument {
     parameter: ParameterInfo,
@@ -38,11 +49,22 @@ struct Argument {
 }
 
 impl Lookup<'_> {
-    /// The parameters that a new entry at `key_start` can set, for each launch, and the keys
-    /// that its mapping has. `None` if the mapping describes no call.
-    fn arguments(&self, key_start: Position) -> Option<(Vec<Argument>, Vec<&str>)> {
+    fn entry(&self, key_start: Position) -> Option<Entry<'_>> {
         let content = self.content?;
         let found = content.arguments_at(key_start).into_iter().next()?;
+        let mapping = found.entry.mapping;
+        Some(Entry {
+            mapping,
+            written: content.keys_of(mapping),
+            arguments: self.arguments(content, &found),
+        })
+    }
+
+    fn arguments(
+        &self,
+        content: &ParsedContent,
+        found: &ArgumentAtCursor,
+    ) -> Option<Vec<Argument>> {
         let mapping = found.entry.mapping;
         let calls = self
             .launches
@@ -65,22 +87,29 @@ impl Lookup<'_> {
             })
             .map(Option::unwrap_or_default)
         };
-        Some((arguments.unwrap_or_default(), content.keys_of(mapping)))
+        Some(arguments.unwrap_or_default())
     }
 
-    /// The names of the arguments that the mapping at `key_start` does not have, then the Hydra
-    /// keywords.
+    /// The keys that the mapping at `key_start` does not have: the names of the arguments, the
+    /// other keys of the composed config, then the Hydra keywords.
     pub(super) fn names(
         &self,
         key_start: Position,
         text: &CompletedText,
         has_colon: bool,
     ) -> Vec<CompletionItem> {
-        let Some((arguments, written)) = self.arguments(key_start) else {
+        let Some(entry) = self.entry(key_start) else {
             return Vec::new();
         };
+        let is_call = entry.arguments.is_some();
+        let arguments = entry.arguments.unwrap_or_default();
+        let config_keys = self
+            .content
+            .zip(self.launches)
+            .map(|(content, launches)| config_keys(launches, content, entry.mapping))
+            .unwrap_or_default();
         let colon = if has_colon { "" } else { ": " };
-        let mut seen: HashSet<&str> = written.into_iter().collect();
+        let mut seen: HashSet<&str> = entry.written.into_iter().collect();
         let mut items = Vec::new();
         for (index, argument) in arguments.iter().enumerate() {
             let parameter = &argument.parameter;
@@ -91,10 +120,8 @@ impl Lookup<'_> {
                 continue;
             }
             let order = if argument.is_needed { 0 } else { 1 };
-            let description = argument.description.clone();
             items.push(CompletionItem {
-                detail: Some(parameter.label(DefaultStyle::Value)),
-                documentation: description.map(|value| {
+                documentation: argument.description.clone().map(|value| {
                     Documentation::MarkupContent(MarkupContent {
                         kind: MarkupKind::Markdown,
                         value,
@@ -109,10 +136,25 @@ impl Lookup<'_> {
                 )
             });
         }
-        for keyword in HYDRA_KEYWORDS {
+        for (index, key) in config_keys.iter().enumerate() {
+            if let Some(written) = key_text(&key.name)
+                && seen.insert(&key.name)
+            {
+                items.push(CompletionItem {
+                    sort_text: Some(format!("2{index:04}")),
+                    ..item(
+                        &key.name,
+                        key.kind(),
+                        text.range,
+                        format!("{written}{colon}"),
+                    )
+                });
+            }
+        }
+        for keyword in HYDRA_KEYWORDS.iter().filter(|_| is_call) {
             if *keyword != TARGET_KEY && seen.insert(keyword) {
                 items.push(CompletionItem {
-                    sort_text: Some(format!("2{keyword}")),
+                    sort_text: Some(format!("3{keyword}")),
                     ..item(
                         *keyword,
                         CompletionItemKind::KEYWORD,
@@ -142,9 +184,9 @@ impl Lookup<'_> {
                 .collect(),
             None if key == ARGS_KEY => Vec::new(),
             None => {
-                let arguments = self.arguments(key_start);
+                let arguments = self.entry(key_start).and_then(|entry| entry.arguments);
                 let mut values = Vec::new();
-                let parameters = arguments.into_iter().flat_map(|(arguments, _)| arguments);
+                let parameters = arguments.into_iter().flatten();
                 for Argument { parameter, .. } in parameters {
                     let is_named = parameter.name == key
                         && !parameter.is_variadic()
@@ -212,6 +254,14 @@ fn call_arguments(definition_info: &DefinitionInfo, object: &HydraObject) -> Vec
         }
     }
     found
+}
+
+/// `key` as YAML writes it. `None` if a plain `key` is not a string, because hydrust does not know
+/// whether the config has the string or the other value.
+fn key_text(key: &str) -> Option<String> {
+    let is_string = matches!(Scalar::plain(key).config_value(), ConfigScalar::Str(_));
+    let text = AnnotatedValue::Str(key.to_string());
+    is_string.then(|| yaml_text(&text, false))?
 }
 
 /// `value` as YAML writes it. `None` if it cannot be between the quotes that are there.

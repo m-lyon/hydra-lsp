@@ -1,6 +1,8 @@
 //! Completion in a Hydra document.
 
 mod arguments;
+mod comments;
+mod config_keys;
 mod defaults;
 mod targets;
 
@@ -12,10 +14,10 @@ use tower_lsp::lsp_types::{
 use crate::config::OpenSet;
 use crate::database::HydraDatabase;
 use crate::ide::composed_calls::DocumentCompositions;
-use crate::ide::interpolations::{key_completions, unfinished_interpolation};
+use crate::ide::interpolations::{key_completions, resolver_completions, unfinished_interpolation};
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::{Document, edited_yaml, is_hydra_file};
-use crate::yaml::{CompletedText, CompletionPlace, TARGET_KEY};
+use crate::yaml::{CommentPlace, CompletedText, CompletionPlace, TARGET_KEY};
 
 /// The completions at `position` of `doc`.
 pub(crate) fn completion_at(
@@ -27,12 +29,19 @@ pub(crate) fn completion_at(
 ) -> Option<CompletionResponse> {
     let text = doc.text(db);
     let line = text.lines().nth(position.line as usize).unwrap_or_default();
+    if let Some(place) = CommentPlace::at(text, position) {
+        let items = comments::completions(db, python_config, open, doc, line, &place);
+        return (!items.is_empty()).then_some(CompletionResponse::Array(items));
+    }
     if let Some(unfinished) = unfinished_interpolation(line, position) {
         let launches = DocumentCompositions::find(db, python_config, open, doc);
         if launches.is_none() && !is_hydra_file(db, doc) {
             return None;
         }
-        return key_completions(db, doc, &unfinished, launches.as_ref());
+        let keys = key_completions(db, doc, &unfinished, launches.as_ref());
+        let mut items = keys.unwrap_or_default();
+        items.extend(resolver_completions(&unfinished));
+        return Some(CompletionResponse::Array(items));
     }
 
     let place = CompletionPlace::at(text, position)?;

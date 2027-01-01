@@ -230,12 +230,10 @@ async fn the_names_of_the_arguments_complete_with_the_required_ones_first() {
 }
 
 #[tokio::test]
-async fn the_name_of_an_argument_shows_its_parameter() {
+async fn the_name_of_an_argument_shows_its_description() {
     let text = "m:\n  _target_: lib.Model\n  |";
     let mut editor = Editor::new(&[("test.yaml", text)]).await;
     let items = editor.items().await;
-    let details: Vec<_> = items.iter().filter_map(|it| it.detail.as_deref()).collect();
-    assert_eq!(details[..2], ["width: int", "depth: int = 2"]);
     let Some(Documentation::MarkupContent(docs)) = &items[0].documentation else {
         panic!("expected documentation");
     };
@@ -358,7 +356,7 @@ async fn an_argument_completes_if_its_target_is_in_another_config() {
     ctx.ctx.open_document("conf/config.yaml", PRIMARY).await;
     assert_eq!(
         ctx.labels().await,
-        with_keywords(&["width", "depth", "activation"])
+        with_keywords(&["width", "depth", "activation", "_target_"])
     );
 
     let mut ctx = Editor::new(&[
@@ -377,7 +375,7 @@ async fn an_argument_completes_in_the_config_that_is_launched() {
     let mut editor = Editor::new(&[small, ("conf/config.yaml", config)]).await;
     assert_eq!(
         editor.labels().await,
-        with_keywords(&["width", "depth", "activation", "bias"])
+        with_keywords(&["width", "depth", "activation", "bias", "_target_"])
     );
 }
 
@@ -496,5 +494,271 @@ async fn the_defaults_list_completes_the_configs_of_the_config_store() {
         ])
         .await;
         assert_eq!(editor.labels().await, expected, "{item}");
+    }
+}
+
+const MYSQL: (&str, &str) = (
+    "conf/db/mysql.yaml",
+    "host: localhost\nport: 3306\nuser: root\n",
+);
+const SQLITE: (&str, &str) = ("conf/db/sqlite.yaml", "host: file\nport: 0\n");
+const APP: (&str, &str) = (
+    "app/cli.py",
+    "import hydra\n\n\n@hydra.main(version_base=None, config_path=\"../conf\", config_name=\"config\")\ndef main(cfg): ...\n\n\n@hydra.main(version_base=None)\ndef other(cfg): ...\n\n\ndef helper(): ...\n",
+);
+const RUN: &str = "# hydrust: run[--main app.cli:main]\n";
+const DEFAULTS: &str = "defaults:\n  - db: mysql\n  - _self_\n";
+
+/// The label of each item of the config `path`.
+async fn config_labels(path: &str, text: &str) -> Vec<String> {
+    let primary = format!(
+        "{RUN}{DEFAULTS}model:\n  _target_: lib.Model\n  width: 64\nurl: ${{db.host}}\ndb:\n  port: 3307\n"
+    );
+    let mut files = vec![APP, MYSQL, SQLITE, ("app/__init__.py", "")];
+    if path != "conf/config.yaml" {
+        files.push(("conf/config.yaml", &primary));
+    }
+    files.push((path, text));
+    let mut editor = Editor::new(&files).await;
+    editor.labels().await
+}
+
+#[tokio::test]
+async fn a_key_of_the_composed_config_completes() {
+    let all = ["host", "port", "user"];
+    for (end, expected) in [
+        ("db:\n  po|\n", &all[..]),
+        ("db:\n  po|rt: 3307\n", &all),
+        ("db:\n  user: me\n  |\nname: a\n", &all[..2]),
+        ("db: {user: me, |}\n", &all[..2]),
+        ("name: a\n|", &["db"]),
+        ("name: a\ndb:\n  user:\n    a|\n", &[]),
+        ("dbs:\n  - p|\n", &[]),
+        ("hydra:\n  r|\n", &[]),
+    ] {
+        let text = format!("{RUN}{DEFAULTS}{end}");
+        let found = config_labels("conf/config.yaml", &text).await;
+        assert_eq!(found, expected, "{end}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_completes_in_a_config_at_another_package() {
+    let run = "# hydrust: run[--main app.cli:main +experiment=big]\n";
+    let global = format!("# @package _global_\n{run}defaults:\n  - override /db: sqlite\n");
+    for (header, end, expected) in [
+        (global.as_str(), "mod|\n", &["db", "model", "url"][..]),
+        (&global, "db:\n  |\n", &["host", "port"]),
+        (&global, "model:\n  width: 1\n  _tar|\n", &["_target_"]),
+        (run, "db:\n  |\n", &[]),
+    ] {
+        let text = format!("{header}{end}");
+        let found = config_labels("conf/experiment/big.yaml", &text).await;
+        let found: Vec<_> = found
+            .iter()
+            .filter(|item| !end.contains("_tar") || *item == "_target_")
+            .collect();
+        assert_eq!(found, expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_only_a_later_config_has_completes() {
+    let text = "# hydrust: run[--main app.cli:main]\nhost: localhost\n|";
+    assert_eq!(config_labels("conf/db/mysql.yaml", text).await, ["port"]);
+}
+
+#[tokio::test]
+async fn a_key_of_a_schema_completes_in_the_config_that_uses_it() {
+    let schema = "from dataclasses import dataclass\n\nimport hydra\nfrom hydra.core.config_store import ConfigStore\n\n\n@dataclass\nclass Db:\n    port: int = 1\n    batch_size: int = 2\n\n\nConfigStore.instance().store(group=\"db\", name=\"typed\", node=Db)\n\n\n@hydra.main(version_base=None, config_path=\"conf\", config_name=\"config\")\ndef main(cfg): ...\n";
+    let config = "defaults:\n  - db: typed\n";
+    for (path, config, text) in [
+        (
+            "conf/config.yaml",
+            config,
+            "# hydrust: run[--main typed_app:main]\ndefaults:\n  - db: typed\n  - _self_\ndb:\n  po|\n",
+        ),
+        (
+            "conf/db/typed.yaml",
+            config,
+            "# hydrust: run[--main typed_app:main]\npo|\n",
+        ),
+    ] {
+        let mut files = vec![("typed_app.py", schema)];
+        if path != "conf/config.yaml" {
+            files.push(("conf/config.yaml", config));
+        }
+        files.push((path, text));
+        let mut editor = Editor::new(&files).await;
+        assert_eq!(editor.labels().await, ["port", "batch_size"], "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_is_written_as_yaml_reads_it() {
+    let base = "batch-size: 1\n'a: b': 2\n1: 3\n'yes': 4\n";
+    for (line, label, expected) in [
+        ("ba|", "batch-size", "batch-size: "),
+        ("batch-|", "batch-size", "batch-size: "),
+        ("ba|: 5", "batch-size", "batch-size: 5"),
+        ("|", "a: b", "'a: b': "),
+    ] {
+        let text = format!(
+            "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - base\n  - _self_\n{line}"
+        );
+        let files = [("conf/base.yaml", base), ("conf/config.yaml", &text)];
+        let mut editor = Editor::new(&files).await;
+        assert_eq!(editor.labels().await, ["batch-size", "a: b"], "{line}");
+        assert_eq!(editor.accept(label).await, expected, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn an_argument_shows_only_its_description() {
+    let run = "# @package _global_\n# hydrust: run[--main app.cli:main +experiment=big]\n";
+    let text = format!("{run}model:\n  w|\n");
+    let primary = format!("{RUN}{DEFAULTS}model:\n  _target_: lib.Model\n  width: 64\n");
+    let mut editor = Editor::new(&[
+        APP,
+        MYSQL,
+        ("app/__init__.py", ""),
+        ("conf/config.yaml", &primary),
+        ("conf/experiment/big.yaml", &text),
+    ])
+    .await;
+    let items = editor.items().await;
+    let width = items.iter().find(|item| item.label == "width").unwrap();
+    let Some(Documentation::MarkupContent(docs)) = &width.documentation else {
+        panic!("expected documentation");
+    };
+    assert_eq!(docs.value, "How wide it is.");
+}
+
+#[tokio::test]
+async fn a_run_directive_completes_its_options_and_its_code() {
+    for (run, expected) in [
+        ("--main app.cli:main db=|", &["mysql", "sqlite"][..]),
+        ("db=my| --main app.cli:main", &["mysql", "sqlite"]),
+        ("--main app.cli:main +db@x=mysql,|", &["mysql", "sqlite"]),
+        ("--main app.cli:main db=[mysql,|]", &["mysql", "sqlite"]),
+        ("--main app.cli:main +experiment=|", &["big"]),
+        ("--main app.cli:main db.port=|", &[]),
+        ("--main lost:main db=|", &[]),
+        ("--main app.|", &["cli", "tests"]),
+        ("--main=app.|", &["cli", "tests"]),
+        ("--main app.cli:|", &["main", "other"]),
+        ("--compose app.tests:|", &["TestApp.test_fit", "test_app"]),
+        ("-cn |", &[]),
+    ] {
+        let tests = "from hydra import compose, initialize\n\n\ndef test_app():\n    with initialize(version_base=None):\n        compose(\"config\")\n\n\nclass TestApp:\n    def test_fit(self):\n        compose(\"config\")\n\n\ndef plain(): ...\n";
+        let text = format!("# hydrust: run[{run}]\na: 1\n");
+        let mut editor = Editor::new(&[
+            APP,
+            MYSQL,
+            SQLITE,
+            ("app/__init__.py", ""),
+            ("app/tests.py", tests),
+            ("conf/config.yaml", DEFAULTS),
+            ("conf/experiment/big.yaml", &text),
+        ])
+        .await;
+        assert_eq!(editor.labels().await, expected, "{run}");
+    }
+    let top = labels("# hydrust: run[--main |]\na: 1\n").await;
+    assert!(top.contains(&"lib".to_string()));
+}
+
+#[tokio::test]
+async fn an_accepted_part_of_a_run_directive_keeps_the_rest() {
+    for (run, label, expected) in [
+        ("db=my|sql x=1", "sqlite", "db=sqlite x=1"),
+        ("db=my|sql,sqlite", "sqlite", "db=sqlite,sqlite"),
+        ("--main ap|p.cli:main", "app", "--main app.cli:main"),
+        (
+            "--main app.cli:ma|in db=x",
+            "other",
+            "--main app.cli:other db=x",
+        ),
+    ] {
+        let main = match run.contains("--main") {
+            true => "",
+            false => "--main app.cli:main ",
+        };
+        let text = format!("# hydrust: run[{main}{run}]\n{DEFAULTS}");
+        let mut editor = Editor::new(&[
+            APP,
+            MYSQL,
+            SQLITE,
+            ("app/__init__.py", ""),
+            ("conf/config.yaml", &text),
+        ])
+        .await;
+        let line = format!("# hydrust: run[{main}{expected}]");
+        assert_eq!(editor.accept(label).await, line, "{run}");
+    }
+}
+
+#[tokio::test]
+async fn the_directives_and_their_values_complete() {
+    let directives = ["convert", "fragment", "ignore", "recursive", "run"];
+    for (text, expected) in [
+        ("# hydrust: |\na: 1\n", &directives[..]),
+        ("a: 1  # hydrust: |\n", &["ignore"]),
+        (
+            "# hydrust: convert[|]\n",
+            &["all", "none", "object", "partial"],
+        ),
+        ("# hydrust: recursive[|]\n", &["false", "true"]),
+        ("# @package |\na: 1\n", &["_global_"]),
+        ("a: 1  # a comment |\n", &[]),
+    ] {
+        assert_eq!(labels(text).await, expected, "{text}");
+    }
+    let rules = labels("# hydrust: ignore[missing-value, miss|]\na: 1\n").await;
+    let missing = rules.iter().filter(|rule| rule.starts_with("missing-"));
+    assert_eq!(
+        missing.collect::<Vec<_>>(),
+        ["missing-argument", "missing-default"]
+    );
+    let text = "a: 1  # hydrust: ignore[miss|ing-value]\n";
+    assert_eq!(
+        accepted(text, "missing-default").await,
+        "a: 1  # hydrust: ignore[missing-default]"
+    );
+    assert_eq!(
+        accepted("# hydrust:|\n", "fragment").await,
+        "# hydrust: fragment"
+    );
+}
+
+#[tokio::test]
+async fn the_resolvers_complete_in_an_interpolation() {
+    let config = |value: &str| format!("# @hydra\noc:\n  own: 1\na: {value}\n");
+    let oc = [
+        "own",
+        "oc.create",
+        "oc.decode",
+        "oc.deprecated",
+        "oc.dict.keys",
+        "oc.dict.values",
+        "oc.env",
+        "oc.select",
+    ];
+    for (value, expected) in [
+        ("${oc.|}", &oc[..]),
+        ("${oc.dict.|}", &["oc.dict.keys", "oc.dict.values"]),
+        ("${a.|}", &[]),
+        ("${.oc.|}", &["own"]),
+    ] {
+        assert_eq!(labels(&config(value)).await, expected, "{value}");
+    }
+    assert!(labels(&config("${|}")).await.contains(&"now".to_string()));
+    for (value, label, expected) in [
+        ("${oc.|}", "oc.env", "a: ${oc.env:}"),
+        ("${oc.e|nv:HOME}", "oc.select", "a: ${oc.select:HOME}"),
+        ("${n|", "now", "a: ${now:"),
+    ] {
+        let found = accepted(&config(value), label).await;
+        assert_eq!(found, expected, "{value}");
     }
 }

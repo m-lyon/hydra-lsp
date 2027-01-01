@@ -113,6 +113,35 @@ pub fn is_launch_flag(argument: &str) -> bool {
         .any(|(short, long, _)| [*short, *long].contains(&argument))
 }
 
+/// The flag that names the code of a launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryFlag {
+    Main,
+    Compose,
+}
+
+impl EntryFlag {
+    fn named(name: &str) -> Option<Self> {
+        let (_, _, flag) = FLAGS.iter().find(|(_, long, _)| *long == name)?;
+        match flag {
+            Flag::Main => Some(Self::Main),
+            Flag::Compose => Some(Self::Compose),
+            Flag::ConfigPath | Flag::ConfigName | Flag::ConfigDir => None,
+        }
+    }
+}
+
+/// The flag at the end of `text`, the start of a launch, that has no value yet.
+pub(crate) fn dangling_entry_flag(text: &str) -> Option<EntryFlag> {
+    EntryFlag::named(split_arguments(text).ok()?.last()?)
+}
+
+/// The flag and the value of `argument`, such as `--main=app:main`.
+pub(crate) fn inline_entry_flag(argument: &str) -> Option<(EntryFlag, &str)> {
+    let (name, value) = argument.split_once('=')?;
+    Some((EntryFlag::named(name)?, value))
+}
+
 /// `text` split into arguments at whitespace. Single and double quotes keep whitespace in
 /// one argument.
 pub fn split_arguments(text: &str) -> Result<Vec<String>, LaunchError> {

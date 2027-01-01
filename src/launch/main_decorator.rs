@@ -1,11 +1,12 @@
 //! Reading `config_path`, `config_name` and `version_base` from the `@hydra.main(...)` decorator of a
 //! Python function.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use ruff_db::files::File;
 use ruff_db::system::{SystemPath, SystemPathBuf};
-use ruff_python_ast::{Decorator, Expr, Stmt};
+use ruff_python_ast::{Decorator, Expr, Stmt, StmtFunctionDef};
 
 use super::python_names::{PythonNames, argument};
 use crate::config::{SearchPathRoot, VersionBase, search_path_root};
@@ -162,6 +163,31 @@ pub fn hydra_main(
     Ok(read_decorator(&names, &path, function, decorator))
 }
 
+/// The names of the functions in `file` that have `@hydra.main`.
+pub(super) fn main_function_names(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    file: File,
+) -> BTreeSet<String> {
+    let parsed = parsed_file_for_config(db, python, file);
+    let names = PythonNames::of(parsed.suite());
+    decorated_functions(parsed.suite(), &names)
+        .map(|function| function.name.to_string())
+        .collect()
+}
+
+/// The functions of `suite` that have `@hydra.main`.
+fn decorated_functions<'a>(
+    suite: &'a [Stmt],
+    names: &PythonNames<'a>,
+) -> impl Iterator<Item = &'a StmtFunctionDef> {
+    let functions = suite.iter().filter_map(Stmt::as_function_def_stmt);
+    functions.filter(|function| {
+        let mut decorators = function.decorator_list.iter();
+        decorators.any(|decorator| is_hydra_main(names, decorator))
+    })
+}
+
 /// The class in the annotation of the config parameter of the `@hydra.main` function in `file`.
 /// `None` if the file has several of these functions.
 pub(crate) fn main_config_class(
@@ -171,11 +197,7 @@ pub(crate) fn main_config_class(
 ) -> Option<ClassRef> {
     let parsed = parsed_file_for_config(db, python, file);
     let names = PythonNames::of(parsed.suite());
-    let functions = parsed.suite().iter().filter_map(Stmt::as_function_def_stmt);
-    let mut mains = functions.filter(|function| {
-        let mut decorators = function.decorator_list.iter();
-        decorators.any(|decorator| is_hydra_main(&names, decorator))
-    });
+    let mut mains = decorated_functions(parsed.suite(), &names);
     let main = mains.next().filter(|_| mains.next().is_none())?;
     let annotation = main.parameters.iter().next()?.annotation()?;
     PythonModule::new(db, python, file)?.class(annotation)

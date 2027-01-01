@@ -34,6 +34,16 @@ pub(super) fn completions(
         Some(launches) => launches.defaults_roots(db, python_config),
         None => roots_without_launch(db, python_config, doc),
     };
+    completions_in(db, &roots, doc.path(db), place)
+}
+
+/// The names that `place` can have in `roots`, without the config at `own_path`.
+pub(super) fn completions_in(
+    db: &HydraDatabase,
+    roots: &[DefaultsRoot],
+    own_path: Option<&SystemPath>,
+    place: &DefaultPlace,
+) -> Vec<CompletionItem> {
     let (text, group) = match place {
         DefaultPlace::Name { text, .. } => (text, ""),
         DefaultPlace::Option { group, text } => (text, group.as_str()),
@@ -49,9 +59,9 @@ pub(super) fn completions(
         DefaultPlace::Option { .. } => format!("{group}/{directory}"),
     };
     let mut names: BTreeMap<(String, bool), Named> = BTreeMap::new();
-    for root in &roots {
+    for root in roots {
         let group = resolve_config_path(&root.group, &directory);
-        for (name, named) in names_in(db, root, &group, doc.path(db)) {
+        for (name, named) in names_in(db, root, &group, own_path) {
             names.insert((name, named == Named::Group), named);
         }
     }

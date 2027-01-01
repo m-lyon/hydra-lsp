@@ -6,6 +6,20 @@ use super::overrides::unquote;
 use super::value::split_top_level;
 use crate::yaml::{InterpolationKind, InterpolationPath, interpolations, whole_interpolation};
 
+/// The resolvers that OmegaConf 2.3 and Hydra 1.3 register.
+pub(crate) const BUILT_IN_RESOLVERS: [&str; 10] = [
+    "oc.create",
+    "oc.decode",
+    "oc.deprecated",
+    "oc.dict.keys",
+    "oc.dict.values",
+    "oc.env",
+    "oc.select",
+    "hydra",
+    "now",
+    "python_version",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResolverType {
     Str,

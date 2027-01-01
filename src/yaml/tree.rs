@@ -135,6 +135,19 @@ impl ConfigNode {
         children.find_map(|child| child.mapping_at(range))
     }
 
+    /// The keys from this node to the mapping that is written at `range`. `None` for a mapping in
+    /// a list.
+    pub(crate) fn mapping_path(&self, range: Range) -> Option<Vec<String>> {
+        if self.range == range && self.entries().is_some() {
+            return Some(Vec::new());
+        }
+        self.entries_written_here().find_map(|entry| {
+            let mut path = entry.value.mapping_path(range)?;
+            path.insert(0, entry.key_text()?.to_string());
+            Some(path)
+        })
+    }
+
     /// The keys and list indexes from this node to the scalar at `position`.
     pub(crate) fn scalar_path_at(&self, position: Position) -> Option<Vec<String>> {
         if self.range.start > position || position > self.range.end {

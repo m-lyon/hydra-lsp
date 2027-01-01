@@ -23,7 +23,7 @@ pub(crate) use interpolation::Interpolation;
 pub use overrides::{Override, OverrideError, OverrideKind};
 pub(crate) use overrides::{expand_sweeps, is_group_key, is_hydra_key, option_list, unquote};
 pub(crate) use path::{parent_group, path_key, same_path};
-pub(crate) use resolver::{ResolverType, key_argument, resolver_type};
+pub(crate) use resolver::{BUILT_IN_RESOLVERS, ResolverType, key_argument, resolver_type};
 pub(crate) use schema::{
     Assignment, EnumClass, Mismatch, StructuredClass, TypeHint, ValueType, described, string,
 };

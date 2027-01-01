@@ -54,17 +54,15 @@ async fn hover(ctx: &mut TestContext, path: &str, text: &str) -> Option<String> 
     ctx.hover_text(path, cursor(ctx, path, text)).await
 }
 
-/// Each completion as `label = detail`.
+/// The label of each completion of a key.
 async fn completions(ctx: &mut TestContext, path: &str, text: &str) -> Vec<String> {
     let response = ctx.completion(path, cursor(ctx, path, text)).await;
     let Some(CompletionResponse::Array(items)) = response else {
         return Vec::new();
     };
-    let shown = items.into_iter().map(|item| match item.detail {
-        Some(detail) => format!("{} = {detail}", item.label),
-        None => item.label,
-    });
-    shown.collect()
+    let is_resolver = |item: &CompletionItem| item.kind == Some(CompletionItemKind::FUNCTION);
+    let keys = items.into_iter().filter(|item| !is_resolver(item));
+    keys.map(|item| item.label).collect()
 }
 
 #[tokio::test]
@@ -153,28 +151,13 @@ async fn completion_gives_the_keys_of_the_composed_config() {
     let path = "conf/config.yaml";
     assert_eq!(
         completions(&mut ctx, path, "one: ${|").await,
-        [
-            "db",
-            "name = app",
-            "url = ${db.host}:${db.port}",
-            "all = ${db}",
-            "one = ${",
-            "two = ${db.po}",
-            "three"
-        ]
+        ["db", "name", "url", "all", "one", "two", "three"]
     );
     assert_eq!(
         completions(&mut ctx, path, "${db.p|o}").await,
-        [
-            "host = localhost",
-            "port = 3306",
-            "title = ${name} ${.port}"
-        ]
+        ["host", "port", "title"]
     );
-    assert_eq!(
-        completions(&mut ctx, path, "${.|}").await,
-        ["four = ${.}", "five = 5"]
-    );
+    assert_eq!(completions(&mut ctx, path, "${.|}").await, ["four", "five"]);
     assert_eq!(
         completions(&mut ctx, "conf/db/mysql.yaml", "${.p|ort}")
             .await
