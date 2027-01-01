@@ -11,9 +11,10 @@ use super::selections::{
 use crate::compose::{in_hydra_group, override_key};
 use crate::config::{CONFIG_EXTENSION, YML_EXTENSION, parent_group, strip_extension};
 use crate::ide::occurrences::mentions::Name;
+use crate::ide::occurrences::written::Site;
 use crate::yaml::{
     DefaultOptions, GLOBAL_PACKAGE, GROUP_PACKAGE, GroupDefault, HERE_PACKAGE, RangedText,
-    normalize_config_path, resolve_config_path,
+    is_yaml_path, normalize_config_path, resolve_config_path,
 };
 
 pub(super) fn change_selections(
@@ -75,6 +76,14 @@ fn change_config(selection: &Selection, changes: &mut MoveChanges) -> Result<(),
         return changes.keep(&selection.key);
     }
     let text = relative_path(path, holder, new);
+    let is_directive = selection.form == Form::Name
+        && matches!(&selection.key.site, Site::Text { path, .. } if is_yaml_path(path.as_std_path()));
+    if is_directive && text.contains(char::is_whitespace) {
+        let label = &selection.label;
+        return Err(format!(
+            "hydrust cannot write `{text}` in place of the config name {label}"
+        ));
+    }
     let old_package = written_package(parent_group(path));
     let new_package = written_package(parent_group(&text));
     let has_header = choice.header != Header::None;

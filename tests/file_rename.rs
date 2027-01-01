@@ -397,6 +397,34 @@ async fn a_moved_directive_still_finds_its_config_directory() {
 }
 
 #[tokio::test]
+async fn a_config_name_with_a_space_follows_only_in_the_project_file() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let project = PROJECT.replace("\"config\"", "\"sub/config\"");
+    let moved = ("conf/sub", "conf/my runs");
+    let directive = "# hydrust: run[--main launch:main -cp .. -cn sub/config]\na: 1\n";
+    for (config, expected) in [
+        ("a: 1\n", "hydrust.toml:4: config-name = \"my runs/config\""),
+        (directive, "none"),
+    ] {
+        let files = [
+            ("launch.py", launcher.as_str()),
+            ("hydrust.toml", &project),
+            ("conf/sub/config.yaml", config),
+        ];
+        let mut ctx = workspace(&files, true).await;
+        assert_eq!(move_files(&mut ctx, &[moved]).await, [expected]);
+        if expected == "none" {
+            assert_eq!(
+                shown(&mut ctx).await,
+                [
+                    "hydrust did not change the configs. hydrust cannot write `my runs/config` in place of the config name `sub/config` at conf/sub/config.yaml:1"
+                ]
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_primary_config_that_loses_its_package_gives_a_message() {
     let launcher = LAUNCHER.replace("VERSION", "None");
     let to_group = ("conf/config.yaml", "conf/sub/config.yaml");
