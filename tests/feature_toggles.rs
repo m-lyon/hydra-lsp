@@ -147,6 +147,36 @@ async fn test_file_rename_disabled_returns_none() {
     assert!(res.is_none());
 }
 
+// ── Code Actions ───────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_code_actions_disabled_returns_none() {
+    let mut ctx = TestContext::new(TestWorkspace::Simple);
+    init_with_disabled(&mut ctx, "enableCodeActions").await;
+    ctx.write("conf/db/mysql.yaml", "a: 1\n");
+    let config = "# hydrust: run[--main launch:main -cp . -cn config]\ndefaults:\n  - db: mysq\n";
+    ctx.write("conf/config.yaml", config);
+    ctx.write("launch.py", files::LAUNCHER);
+    let diagnostics = ctx.open_and_check("conf/config.yaml", config).await;
+    assert!(!diagnostics.is_empty());
+
+    let params = CodeActionParams {
+        text_document: TextDocumentIdentifier {
+            uri: ctx.doc_uri("conf/config.yaml"),
+        },
+        range: diagnostics[0].range,
+        context: CodeActionContext {
+            diagnostics,
+            ..Default::default()
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    let res = ctx.request::<request::CodeActionRequest>(params).await;
+
+    assert!(res.is_none());
+}
+
 // ── Diagnostics ────────────────────────────────────────────────────
 
 #[tokio::test]

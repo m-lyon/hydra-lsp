@@ -907,6 +907,7 @@ dependencies = [
  "saphyr-parser",
  "serde",
  "serde_json",
+ "strsim",
  "temp-dir",
  "tempfile",
  "tokio",

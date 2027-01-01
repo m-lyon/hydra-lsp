@@ -57,6 +57,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
     - ***N.B.***: A use that `hydrust` cannot confirm is not listed, such as `cfg.db.port` where `cfg` has no type.
 - ✅ **Document Highlight**: Marks the other places in the file that use the name at the cursor
 - ✅ **Composed Config**: Shows the whole config of a launch, with the file or the override that supplies each value: `host: localhost  # conf/db/mysql.yaml`. It needs [runtime context](#runtime-context), and an editor with the command, such as VS Code.
+- ✅ **Quick Fixes**: Changes an unknown option or interpolation key to the closest name, and adds a `run` directive to a config with no runtime context if the workspace has one `@hydra.main` function
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
 ### Planned Features

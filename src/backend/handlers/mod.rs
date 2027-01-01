@@ -3,6 +3,7 @@
 //! `foo_notification`, each in its own file. The answer itself comes from
 //! `crate::ide`.
 
+mod code_action;
 mod completion;
 mod composed_config;
 mod diagnostic;
@@ -79,6 +80,10 @@ impl LanguageServer for HydraLspBackend {
 
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
         timed("rename", self.rename_response(params)).await
+    }
+
+    async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
+        timed("code_action", self.code_action_response(params)).await
     }
 
     async fn will_rename_files(&self, params: RenameFilesParams) -> Result<Option<WorkspaceEdit>> {

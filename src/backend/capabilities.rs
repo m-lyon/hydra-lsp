@@ -65,6 +65,7 @@ feature_toggles! {
     diagnostics => "enableDiagnostics", "diagnostics",
     rename => "enableRename", "rename",
     references => "enableReferences", "references",
+    code_actions => "enableCodeActions", "codeActions",
     config_store => "enableConfigStore", "configStore",
 }
 
@@ -224,6 +225,8 @@ pub(crate) struct ClientFeatures {
     pub(crate) related_information: bool,
     /// The client asks whether it can rename a name before it asks for the new one.
     pub(crate) prepare_rename: bool,
+    /// The client shows a code action that has its edit. An older client only runs commands.
+    pub(crate) code_action_literals: bool,
     /// Whether the server can ask for the text of files that are not YAML.
     pub(crate) document_registration: bool,
     /// Whether the server can ask for references requests in files that are not YAML.
@@ -276,6 +279,11 @@ impl ClientFeatures {
                 .and_then(|t| t.rename.as_ref())
                 .and_then(|r| r.prepare_support)
                 .unwrap_or(false),
+            code_action_literals: capabilities
+                .text_document
+                .as_ref()
+                .and_then(|t| t.code_action.as_ref())
+                .is_some_and(|c| c.code_action_literal_support.is_some()),
             document_registration: capabilities
                 .text_document
                 .as_ref()
@@ -435,6 +443,12 @@ pub(super) fn server_capabilities(client: &ClientFeatures) -> ServerCapabilities
                 work_done_progress_options: WorkDoneProgressOptions::default(),
             }),
             false => OneOf::Left(true),
+        }),
+        code_action_provider: client.code_action_literals.then(|| {
+            CodeActionProviderCapability::Options(CodeActionOptions {
+                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                ..Default::default()
+            })
         }),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
