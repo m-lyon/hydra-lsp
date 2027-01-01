@@ -190,7 +190,6 @@ impl HydraLspBackend {
         while let Some(SessionSnapshot { db, python_config }) = self.snapshot() {
             let docs = self.documents();
             let job = move |db: &HydraDatabase| {
-                // The first hover needs the `run` directives of every config.
                 declared_contexts(db, python_config, &open_set(&docs, db));
                 search_python_files(db, python_config)
             };
