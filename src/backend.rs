@@ -62,7 +62,7 @@ pub struct HydraLspBackend {
     /// size. Per-query LRUs (`lru = 512`) bound cached computation memory.
     documents: RwLock<Arc<Documents>>,
     /// The text of each open file that is not a config, from its last edit. A rename does not
-    /// change a file with text that is not on disk.
+    /// change a file with text that is not on disk, and references give places in this text.
     ///
     /// Only the protocol thread uses this field, like `documents`.
     other_files: RwLock<Arc<HashMap<PathBuf, String>>>,

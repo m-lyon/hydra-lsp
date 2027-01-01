@@ -1,4 +1,4 @@
-//! Which mentions change together.
+//! Which mentions have the same name.
 
 use std::collections::{HashMap, HashSet};
 

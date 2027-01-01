@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range as Span;
 
-use ruff_db::files::File;
+use ruff_db::files::{File, system_path_to_file};
 use ruff_db::source::{line_index, source_text};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::Expr;
@@ -15,17 +15,18 @@ use super::scopes::{LaunchText, Scope};
 use super::written::{Site, Written, span_in, text_in, text_range};
 use crate::compose::{ComposedConfig, Inclusion, NamedKey, is_dynamic};
 use crate::config::{
-    ComposedKind, ComposedNode, ConfigDocument, ConfigId, Override, OverrideKind, Source,
-    YML_EXTENSION, has_wildcard, is_group_key, is_hydra_key, key_argument, option_list,
+    ComposedKind, ComposedNode, ConfigDocument, ConfigId, EntryCode, Override, OverrideKind,
+    Source, YML_EXTENSION, has_wildcard, is_group_key, is_hydra_key, key_argument, option_list,
     parent_group, same_path, select, split_top_level, strip_extension, sweep_function, unquote,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::{launch_label, shown_path};
-use crate::launch::{StoreCall, StoreTexts, store_texts};
+use crate::launch::{StoreCall, StoreTexts, main_config_class, store_texts};
 use crate::python::environment::PythonConfig;
 use crate::python::location::ClassRef;
 use crate::python::names::{NameFinder, Named, Parameters, Symbol};
 use crate::python::reachable::parsed_file_for_config;
+use crate::structured_config::structured_class;
 use crate::yaml::{
     ConfigEntry, ConfigNode, DEFAULTS_KEY, DefaultKind, DefaultsEntry, GLOBAL_PACKAGE,
     GROUP_PACKAGE, HERE_PACKAGE, HYDRA_KEY, InterpolationKind, InterpolationPath, NAME_PACKAGE,
@@ -44,7 +45,7 @@ const SWEEPER_KEYS: [&str; 2] = ["params", "search_space"];
 
 /// What a launch calls a name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum Name {
+pub(crate) enum Name {
     /// The path of a key in the composed config.
     Key(Vec<String>),
     /// The path of a group from the root of the search path.
@@ -79,6 +80,8 @@ pub(super) struct Mentions<'a> {
     pub(super) wanted: Option<&'a str>,
     /// The name to give.
     pub(super) new_name: Option<&'a str>,
+    /// The only file whose keys and interpolations it reads.
+    pub(super) only: Option<&'a SystemPath>,
     pub(super) found: Vec<Mention>,
     /// The config directories of the launches.
     pub(super) roots: BTreeSet<SystemPathBuf>,
@@ -104,6 +107,7 @@ impl<'a> Mentions<'a> {
             python,
             wanted,
             new_name,
+            only: None,
             found: Vec::new(),
             roots: BTreeSet::new(),
             app: 0,
@@ -125,7 +129,9 @@ impl<'a> Mentions<'a> {
         };
         reader.read();
         for name in std::mem::take(&mut self.names) {
-            self.add_paths(scope, name);
+            if self.only.is_none() {
+                self.add_paths(scope, name);
+            }
         }
         self.names.clear();
     }
@@ -496,23 +502,31 @@ impl ScopeReader<'_, '_> {
         for index in 0..scope.composition.configs.len() {
             let id = ConfigId(index as u32);
             let config = scope.composition.config(id);
+            self.placement(config);
+            if self
+                .mentions
+                .only
+                .is_some_and(|only| !same_path(only, &config.path))
+            {
+                continue;
+            }
             self.stored(config);
             if !matches!(config.document, ConfigDocument::Python(_)) {
                 self.config(&config.path, config.document, &keys(&config.package));
             }
             self.defaults(id, config);
-            self.placement(config);
         }
         for (path, document) in &scope.fragments {
             self.fragment(path, *document);
         }
-        if self.mentions.wanted.is_some() {
+        let is_search = self.mentions.wanted.is_some() && self.mentions.only.is_none();
+        if is_search {
             self.composed();
         }
         for text in &scope.texts {
             self.launch_text(text);
         }
-        if self.mentions.wanted.is_some() {
+        if is_search {
             self.store_calls();
         }
     }
@@ -1225,6 +1239,7 @@ impl ScopeReader<'_, '_> {
                 found.push((path.to_vec(), node));
             }
         });
+        let main = found.first().and_then(|_| self.main_class());
         for (path, node) in found {
             self.python_value(&path, node, wanted);
             let ComposedKind::Mapping(mapping) = &node.kind else {
@@ -1235,6 +1250,9 @@ impl ScopeReader<'_, '_> {
             };
             let name = key(&path, wanted);
             self.python_entry(&name, node, wanted);
+            if let Some(class) = main.clone().and_then(|main| self.class_at(main, &path)) {
+                self.mentions.field(&name, &class, wanted);
+            }
             if let Source::File { config, range } = entry.key_source
                 && range != Range::default()
                 && !matches!(
@@ -1252,6 +1270,26 @@ impl ScopeReader<'_, '_> {
                 self.mentions.argument(&name, &target.text, wanted);
             }
         }
+    }
+
+    /// The class that the `@hydra.main` function of the launch declares for its config.
+    fn main_class(&self) -> Option<ClassRef> {
+        let entry = &self.scope.context.as_ref()?.entry;
+        if entry.code != EntryCode::Main {
+            return None;
+        }
+        let db = self.mentions.db;
+        let file = system_path_to_file(db, &entry.path).ok()?;
+        main_config_class(db, self.mentions.python, file)
+    }
+
+    /// The class of the field at `path` in the dataclass `root`.
+    fn class_at(&self, root: ClassRef, path: &[String]) -> Option<ClassRef> {
+        path.iter().try_fold(root, |class, key| {
+            let class = structured_class(self.mentions.db, self.mentions.python, &class)?;
+            let hint = class.node.entry(key)?.value.hint.as_ref()?;
+            hint.class().map(|class| ClassRef::clone(class))
+        })
     }
 
     /// The interpolations from the root, and the groups in `${hydra:runtime.choices.group}`, in a

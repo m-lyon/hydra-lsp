@@ -10,6 +10,7 @@ mod goto_definition;
 mod hover;
 mod lifecycle;
 mod lookup;
+mod references;
 mod rename;
 mod semantic_tokens;
 mod signature_help;
@@ -49,6 +50,21 @@ impl LanguageServer for HydraLspBackend {
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
         timed("goto_definition", self.goto_definition_response(params)).await
+    }
+
+    async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
+        timed("references", self.references_response(params)).await
+    }
+
+    async fn document_highlight(
+        &self,
+        params: DocumentHighlightParams,
+    ) -> Result<Option<Vec<DocumentHighlight>>> {
+        timed(
+            "document_highlight",
+            self.document_highlight_response(params),
+        )
+        .await
     }
 
     async fn prepare_rename(

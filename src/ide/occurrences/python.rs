@@ -8,10 +8,12 @@ use ruff_db::source::{is_notebook, line_index, source_text};
 use ruff_db::system::SystemPath;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Stmt};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+use ty_ide::{NavigationTarget, ReferenceTarget};
 use ty_python_semantic::Db as _;
 
-use super::mentions::Mentions;
+use super::Goal;
+use super::mentions::{Mentions, Name};
 use super::written::{Site, Written};
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
@@ -26,7 +28,7 @@ use crate::yaml::RangedText;
 type Places = HashMap<File, HashSet<TextRange>>;
 
 /// Whether `path` is a file of the workspace, and not of an installed package.
-pub(super) fn is_own(db: &HydraDatabase, python: PythonConfig, path: &SystemPath) -> bool {
+pub(crate) fn is_own(db: &HydraDatabase, python: PythonConfig, path: &SystemPath) -> bool {
     let packages = site_packages(db, python);
     path.starts_with(python.workspace_root(db))
         && !packages.iter().any(|root| path.starts_with(root))
@@ -105,7 +107,7 @@ impl<'a> PythonPlaces<'a> {
     }
 
     /// Whether `symbol` is in `from .models import Net`, or in `from .models import Net as Net`.
-    fn is_kept_import(&self, symbol: Symbol) -> bool {
+    pub(super) fn is_kept_import(&self, symbol: Symbol) -> bool {
         let parsed = parsed_file_for_config(self.db, self.python, symbol.file);
         let mut imports = Imports(Vec::new());
         imports.visit_body(parsed.suite());
@@ -119,31 +121,34 @@ impl<'a> PythonPlaces<'a> {
         })
     }
 
-    /// Add each place of `symbol` to `mentions`, or what keeps it from getting a new name.
-    /// Without `is_search`, it does not search for the places. Returns whether `symbol` is new.
+    /// Add what `goal` needs of `symbol` to `mentions`: its places, and what keeps it from getting
+    /// a new name. Returns whether `symbol` is new.
     pub(super) fn expand(
         &mut self,
         mentions: &mut Mentions<'_>,
         symbol: Symbol,
-        is_search: bool,
+        goal: Goal<'_>,
     ) -> bool {
         if !self.known.insert(symbol) {
             return false;
         }
+        if goal == Goal::ConfigReferences {
+            self.overrides(mentions, symbol);
+            return true;
+        }
         if let Some(reason) = self.blocked(symbol) {
             mentions.add_python(symbol, Site::Blocked(reason));
+            if goal.is_rename() {
+                return true;
+            }
+        }
+        if goal == Goal::PrepareRename {
             return true;
         }
-        if !is_search {
-            return true;
-        }
-        let file = self.db.program_file(symbol.file);
-        self.db.index_python_files();
-        // ty does not check the new name.
-        let found = ty_ide::rename(self.db, file, symbol.range.start(), self.wanted);
+        let found = self.references(symbol);
         let mut places = Places::new();
         places.entry(symbol.file).or_default().insert(symbol.range);
-        for target in found.into_iter().flatten() {
+        for target in found {
             if is_notebook(self.db, target.file()) {
                 if let Some(path) = target.file().path(self.db).as_system_path() {
                     let shown = shown_path(self.db, self.python, path);
@@ -165,6 +170,54 @@ impl<'a> PythonPlaces<'a> {
         self.exports(mentions, symbol, &places);
         self.overrides(mentions, symbol);
         true
+    }
+
+    fn has_name(&self, Symbol { file, range }: Symbol) -> bool {
+        let range = std::ops::Range::<usize>::from(range);
+        source_text(self.db, file).as_str().get(range) == Some(self.wanted)
+    }
+
+    fn references(&self, symbol: Symbol) -> Vec<ReferenceTarget> {
+        let (db, start) = (self.db, symbol.range.start());
+        let file = db.program_file(symbol.file);
+        db.index_python_files();
+        let is_own_file = |file: File| {
+            let path = file.path(db).as_system_path();
+            path.is_some_and(|path| is_own(db, self.python, path))
+        };
+        if is_own_file(symbol.file) {
+            // ty does not check the new name.
+            return ty_ide::rename(db, file, start, self.wanted).unwrap_or_default();
+        }
+        // The rename of a name of a package stays in its file. This search also gives other names,
+        // those of `import Net as Other`.
+        let mut found = ty_ide::find_references(db, file, start, true).unwrap_or_default();
+        found.retain(|target| {
+            let (file, range) = (target.file(), target.range());
+            is_own_file(file) && self.has_name(Symbol { file, range })
+        });
+        found
+    }
+
+    /// Link each Python name in `mentions` to its definition, which is in another module for
+    /// `my_app.Net` if `my_app` imports `Net`.
+    pub(super) fn link_definitions(&self, mentions: &mut Mentions<'_>) {
+        let names = mentions
+            .found
+            .iter()
+            .filter_map(|mention| match mention.name {
+                Some(Name::Python(symbol)) => Some(symbol),
+                _ => None,
+            });
+        let symbols: HashSet<Symbol> = names.collect();
+        for symbol in symbols {
+            let found = definitions_at(self.db, symbol.file, symbol.range.start());
+            let found = found.map(|(_, found)| found).unwrap_or_default();
+            // The definition of `Other` in `import Net as Other` has another name.
+            for definition in found.into_iter().filter(|it| self.has_name(*it)) {
+                link(mentions, symbol, definition);
+            }
+        }
     }
 
     fn add(&mut self, mentions: &mut Mentions<'_>, symbol: Symbol, file: File, range: TextRange) {
@@ -258,6 +311,21 @@ impl<'a> PythonPlaces<'a> {
     }
 }
 
+/// The name at `offset` of `file`, with the statements that define it. They can have another name.
+pub(crate) fn definitions_at(
+    db: &HydraDatabase,
+    file: File,
+    offset: TextSize,
+) -> Option<(TextRange, Vec<Symbol>)> {
+    let found = ty_ide::goto_definition(db, db.program_file(file), offset)?;
+    let symbol = |target: NavigationTarget| Symbol {
+        file: target.file(),
+        range: target.focus_range(),
+    };
+    let symbols = found.value.into_iter().map(symbol).collect();
+    Some((found.range.range(), symbols))
+}
+
 fn has_place(places: &Places, symbol: &Symbol) -> bool {
     let ranges = places.get(&symbol.file);
     ranges.is_some_and(|ranges| ranges.contains(&symbol.range))
@@ -274,13 +342,13 @@ pub(super) fn parsed_with(
     has_name.then(|| parsed_file_for_config(db, python, file))
 }
 
-fn link(mentions: &mut Mentions<'_>, symbol: Symbol, other: Symbol) {
+pub(super) fn link(mentions: &mut Mentions<'_>, symbol: Symbol, other: Symbol) {
     mentions.add_python(symbol, Site::Symbol(other));
     mentions.add_python(other, Site::Symbol(other));
 }
 
 /// The classes of the workspace that define the member `name` in their body.
-pub(super) fn members(
+pub(crate) fn members(
     db: &HydraDatabase,
     python: PythonConfig,
     name: &str,

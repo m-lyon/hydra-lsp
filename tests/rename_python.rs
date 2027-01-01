@@ -1194,3 +1194,31 @@ async fn a_module_that_its_package_imports_stays() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_target_changes_in_the_configs_that_name_it_through_a_plain_import() {
+    let mut ctx = workspace(
+        &[
+            ("my_app/__init__.py", "from .models import Net\n"),
+            ("my_app/models.py", "class Net: ...\n"),
+            ("a.yaml", "_target_: my_app.models.Net\n"),
+            ("b.yaml", "_target_: my_app.Net\n"),
+        ],
+        true,
+    )
+    .await;
+    let expected = [
+        "a.yaml:1: _target_: my_app.models.Model",
+        "b.yaml:1: _target_: my_app.Model",
+        "my_app/__init__.py:1: from .models import Model",
+        "my_app/models.py:1: class Model: ...",
+    ];
+    check(
+        &mut ctx,
+        &[
+            (("a.yaml", "models.N|et", "Model"), &expected),
+            (("b.yaml", "my_app.N|et", "Model"), &expected),
+        ],
+    )
+    .await;
+}

@@ -11,9 +11,9 @@ use ty_python_core::scope::{FileScopeId, NodeWithScopeRef};
 use ty_python_core::{SemanticIndex, semantic_index};
 use ty_python_semantic::Db as _;
 
-use super::python::members;
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
+use crate::ide::occurrences::python::members;
 use crate::python::environment::PythonConfig;
 use crate::python::names::{NameFinder, Symbol};
 use crate::python::reachable::parsed_file_for_config;
