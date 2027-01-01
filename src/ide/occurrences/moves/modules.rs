@@ -10,11 +10,11 @@ use super::{MoveChanges, Moves};
 use crate::compose::is_dynamic;
 use crate::config::{
     ConfigDocument, SearchPathRoot, matches_absolute, matching_ancestors, normalize, relative_from,
-    slashed, unquote,
+    slashed,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
-use crate::ide::occurrences::mentions::visit_scalars;
+use crate::ide::occurrences::mentions::{options, visit_scalars};
 use crate::ide::occurrences::scopes::LaunchText;
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::PythonConfig;
@@ -132,11 +132,12 @@ impl<'a> Modules<'a> {
                 continue;
             };
             if key.rsplit('.').next() == Some(TARGET_KEY) {
-                let value = unquote(value.trim());
-                let start = span_in(&item.text, value).start;
-                self.module(value, true, changes, &|span| {
-                    item.site(start + span.start..start + span.end)
-                })?;
+                for target in options(value) {
+                    let start = span_in(&item.text, target).start;
+                    self.module(target, true, changes, &|span| {
+                        item.site(start + span.start..start + span.end)
+                    })?;
+                }
             }
         }
         Ok(())

@@ -133,6 +133,8 @@ pub(super) struct Selections<'a> {
     /// The selection that each one is connected to: one launch gives them the same key.
     parents: Vec<usize>,
     pub(super) dependents: BTreeSet<String>,
+    /// The names of the primary configs whose package changes.
+    pub(super) packages: BTreeSet<String>,
 }
 
 impl<'a> Selections<'a> {
@@ -145,6 +147,7 @@ impl<'a> Selections<'a> {
             index: HashMap::new(),
             parents: Vec::new(),
             dependents: BTreeSet::new(),
+            packages: BTreeSet::new(),
         }
     }
 
@@ -624,6 +627,13 @@ impl Reader<'_, '_> {
             site: name.site(0..name.text.len()),
         };
         let choice = self.choice(key.clone(), path);
+        if choice.header != Header::Own
+            && let Some(new) = choice.new_path()
+            && parent_group(new) != parent_group(&choice.config_path)
+        {
+            let label = self.label(&name.text, &key.site);
+            self.selections.packages.insert(label);
+        }
         self.add_config_name(name, choice);
     }
 

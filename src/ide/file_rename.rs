@@ -76,6 +76,12 @@ pub(crate) fn file_rename(
             listed(&changes.dependents)
         ));
     }
+    if !changes.packages.is_empty() {
+        note.push(format!(
+            "The package of the primary config changes with its group: {}. To keep the package, add a `# @package` header with the old group, or with `_global_` if it had no group.",
+            listed(&changes.packages)
+        ));
+    }
     if !changes.patterns.is_empty() {
         note.push(format!(
             "A config directory moves to a path that does not match {}.",

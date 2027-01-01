@@ -189,6 +189,39 @@ async fn a_moved_module_changes_the_targets_and_the_launches() {
 }
 
 #[tokio::test]
+async fn each_target_of_a_sweep_follows_its_module() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    for (before, after) in [("", ""), ("choice(", ")")] {
+        let line = |models: &str, other: &str| {
+            format!("overrides = ['net._target_={before}{models}.Net,{other}.Net{after}']")
+        };
+        let project = format!("{PROJECT}{}\n", line("app.models", "app.other"));
+        let files = [
+            ("launch.py", launcher.as_str()),
+            ("app/models.py", "class Net: ...\n"),
+            ("app/other.py", "class Net: ...\n"),
+            ("hydrust.toml", &project),
+            ("conf/config.yaml", "net:\n  _target_: ???\n"),
+        ];
+        let mut ctx = workspace(&files, true).await;
+        for (moved, expected) in [
+            (("app", "lib"), line("lib.models", "lib.other")),
+            (
+                ("app/other.py", "app/new.py"),
+                line("app.models", "app.new"),
+            ),
+        ] {
+            let expected = format!("hydrust.toml:5: {expected}");
+            assert_eq!(
+                move_files(&mut ctx, &[moved]).await,
+                [expected],
+                "{moved:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_open_config_changes_as_it_is_in_the_editor() {
     let mut ctx = launched(&[
         ("config.yaml", "defaults:\n  - _self_\n"),
@@ -271,6 +304,40 @@ async fn a_moved_directive_still_finds_its_config_directory() {
         move_files(&mut ctx, &[("conf", "configs")]).await,
         ["hydrust.toml:3: config-path = \"configs\""]
     );
+}
+
+#[tokio::test]
+async fn a_primary_config_that_loses_its_package_gives_a_message() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let to_group = ("conf/config.yaml", "conf/sub/config.yaml");
+    let in_group = ("conf/config.yaml", "conf/main.yaml");
+    for (header, moved, has_message) in [
+        ("", to_group, true),
+        ("# @package _global_\n", to_group, false),
+        ("", in_group, false),
+    ] {
+        let config = format!("{header}defaults:\n  - db: mysql\n  - _self_\n");
+        let files = [
+            ("launch.py", launcher.as_str()),
+            ("hydrust.toml", PROJECT),
+            ("conf/config.yaml", &config),
+            ("conf/db/mysql.yaml", MYSQL),
+        ];
+        let mut ctx = workspace(&files, true).await;
+        let changes = move_files(&mut ctx, &[moved]).await;
+        let last = changes.last().unwrap();
+        assert!(last.starts_with("hydrust.toml:4:"), "{changes:?}");
+        if has_message {
+            assert_eq!(
+                shown(&mut ctx).await,
+                [
+                    "The package of the primary config changes with its group: `config` at hydrust.toml:4. To keep the package, add a `# @package` header with the old group, or with `_global_` if it had no group."
+                ]
+            );
+        } else {
+            assert!(ctx.shown.is_empty(), "{:?}", ctx.shown);
+        }
+    }
 }
 
 #[tokio::test]
@@ -367,7 +434,7 @@ async fn a_config_name_that_leaves_the_config_directory_follows() {
         ("conf/benchmark/config.yaml", "a: 1\n"),
         (
             sbc,
-            "# hydrust: run[--main launch:main -cp ../../benchmark -cn ../full/benchmark/sbc]\ndefaults:\n  - part\n  - _self_\n",
+            "# hydrust: run[--main launch:main -cp ../../benchmark -cn ../full/benchmark/sbc]\n# @package _global_\ndefaults:\n  - part\n  - _self_\n",
         ),
         ("conf/full/benchmark/part.yaml", "a: 1\n"),
     ];
@@ -390,7 +457,7 @@ async fn a_config_name_that_leaves_the_config_directory_follows() {
                 "conf/full/benchmark/part.yaml",
                 "conf/full/benchmark/piece.yaml",
             ),
-            vec![format!("{sbc}:3: - piece")],
+            vec![format!("{sbc}:4: - piece")],
         ),
     ] {
         assert_eq!(move_files(&mut ctx, &[moved]).await, expected, "{moved:?}");

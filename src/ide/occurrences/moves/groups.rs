@@ -57,6 +57,7 @@ pub(super) fn change_selections(
         }
     }
     changes.dependents.extend(selections.dependents);
+    changes.packages = selections.packages;
     Ok(())
 }
 

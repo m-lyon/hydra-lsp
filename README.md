@@ -48,7 +48,7 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
     - ***N.B.***: A key after a nested interpolation, such as `port` in `${servers.${env}.port}`, is not included in the rename.
   - Defaults-list entries, including the directory and filenames that they refer to.
   - The classes, functions and arguments of a `_target_`, and the names of a `ConfigStore` config, including the Python code where they are defined.
-- ✅ **File Renames**: If you rename or move a config, a Python module or a directory in the editor, the defaults lists, overrides, `_target_` paths and config directories of the declared launches that use it follow. A config in a new group keeps its package: `db: mysql` becomes `store@db: mysql`.
+- ✅ **File Renames**: If you rename or move a config, a Python module or a directory in the editor, the defaults lists, overrides, `_target_` paths and config directories of the declared launches that use it follow. A config in a new group keeps its package: `db: mysql` becomes `store@db: mysql`. A primary config with no `# @package` header cannot keep its package, and a message tells you so.
   - ***N.B.***: If a defaults list cannot follow, nothing changes and a message says why.
   - ***N.B.***: `hydrust` does not change the `config_path` of `@hydra.main` or `initialize` in Python code, or the roots in a `hydra.searchpath=[...]` override. Change these yourself.
 - ✅ **Find References**: Lists every place that uses a name:
