@@ -142,7 +142,7 @@ pub(crate) fn lsp_tokens(
     open: &OpenSet,
     doc: Document,
 ) -> Option<Vec<tower_lsp::lsp_types::SemanticToken>> {
-    let launches = DocumentCompositions::find(db, python_config, open, doc);
+    let launches = DocumentCompositions::find_open(db, python_config, open, doc);
     let own = semantic_tokens(db, doc, python_config);
     let parsed = parsed_yaml(db, doc);
     match (launches, parsed.result()) {

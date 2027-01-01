@@ -13,10 +13,15 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
   - Type annotations
   - The type, default and description of an argument
   - Values of interpolations
+  - The value that a key replaces
+  - The file of a defaults-list option
 - ✅ **Go to Definition**: Jump from `yaml`:
   - `_target_` to Python source file
   - a defaults-list entry to its config source
   - an interpolation to its definition
+  - an argument to its Python parameter
+  - a key to the value that it replaces
+  - a `run` directive to its Python function
 - ✅ **Diagnostics**: Parameter validation including:
   - Unknown parameters (unless `**kwargs` present)
   - Missing required parameters

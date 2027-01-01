@@ -1,23 +1,27 @@
-//! Hover for a `_target_`, an argument or an interpolation.
+//! Hover in a config.
 
-use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range, Url};
+use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range};
 
 use crate::database::HydraDatabase;
-use crate::ide::composed_calls::{DocumentCompositions, TargetPlace, by_result};
+use crate::ide::argument_parameter::{FoundParameter, argument_parameters};
+use crate::ide::composed_calls::{
+    DocumentCompositions, TargetPlace, by_result, default_files_without_launch,
+};
+use crate::ide::hydra_names::description_at;
 use crate::ide::interpolations::interpolation_values;
-use crate::ide::launches::shown_path;
-use crate::ide::overloads::{matching_overloads, narrow_overloads};
-use crate::ide::signature_help::{keyword_parameter, positional_parameter};
+use crate::ide::launches::place_link;
+use crate::ide::overloads::narrow_overloads;
+use crate::ide::replaced::Replacement;
 use crate::ide::target_definition::{call_definitions, definition};
 use crate::python::docstring::parameter_docs;
 use crate::python::environment::PythonConfig;
 use crate::python::format::{format_class, format_function, format_method, format_parameter};
 use crate::python::model::{DefinitionInfo, FunctionSignature, ParameterKind, ResolveError};
 use crate::yaml::document::Document;
-use crate::yaml::{ArgumentAtCursor, EntryArgument, HydraObject, ParsedContent};
+use crate::yaml::{EntryArgument, HydraObject, ParsedContent};
 
-/// The hover at `position` of `doc`: for an interpolation, else for a `_target_`, else for an
-/// argument.
+/// The hover at `position` of `doc`: for an interpolation, else for a name of Hydra, else for an
+/// entry of the defaults list, else for a `_target_`, else for another key.
 pub(crate) fn hover_at(
     db: &HydraDatabase,
     python_config: PythonConfig,
@@ -31,8 +35,14 @@ pub(crate) fn hover_at(
     {
         return Ok(Some(launches_hover(values, range)));
     }
+    if let Some((text, range)) = description_at(doc.text(db), content, position) {
+        return Ok(Some(markdown_hover(text.to_string(), range)));
+    }
+    if let Some(hover) = default_hover(db, python_config, doc, content, position, launches) {
+        return Ok(Some(hover));
+    }
     let Some(hydra_object) = content.target_at_position(position) else {
-        return argument_hover(db, python_config, content, position, launches);
+        return key_hover(db, python_config, content, position, launches);
     };
     if hydra_object.has_missing_target() {
         return Ok(None);
@@ -69,94 +79,109 @@ fn target_hover(definition_info: DefinitionInfo, hydra_object: &HydraObject) -> 
     )
 }
 
-/// The hover for the argument at `position`: for the calls of the launches, else for the call
-/// that the document describes on its own.
-fn argument_hover(
+/// The files that the entry of the defaults list at `position` selects.
+fn default_hover(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    doc: Document,
+    content: &ParsedContent,
+    position: Position,
+    launches: Option<&DocumentCompositions>,
+) -> Option<Hover> {
+    let defaults = content.defaults.as_ref()?;
+    let range = defaults.entry_at(position)?.selection_at(position)?;
+    let places = match launches {
+        Some(launches) => launches.default_locations(db, python_config, defaults, position),
+        None => {
+            let places = default_files_without_launch(db, python_config, doc, defaults, position);
+            vec![(String::new(), places)]
+        }
+    };
+    let found = places.into_iter().filter(|(_, places)| !places.is_empty());
+    let texts = found.map(|(launch, places)| {
+        let links = places.iter().map(|(path, range)| {
+            // The place of a file is its start.
+            let line = (*range != Range::default()).then_some(range.start.line);
+            place_link(db, python_config, path, line)
+        });
+        (launch, links.collect::<Vec<_>>().join("\n\n"))
+    });
+    let texts: Vec<_> = texts.collect();
+    (!texts.is_empty()).then(|| launches_hover(texts, range))
+}
+
+/// The hover for the key at `position`: the parameter that takes it, and the value that it
+/// replaces.
+fn key_hover(
     db: &HydraDatabase,
     python_config: PythonConfig,
     content: &ParsedContent,
     position: Position,
     launches: Option<&DocumentCompositions>,
 ) -> Result<Option<Hover>, ResolveError> {
-    for ArgumentAtCursor {
-        entry,
-        range,
-        target_key,
-    } in content.arguments_at(position)
-    {
-        let argument = &entry.argument;
-        if *argument == EntryArgument::HydraKeyword {
-            return Ok(None);
-        }
-        let calls = launches.map(|launches| launches.calls(db, entry.mapping));
-        let calls = calls.unwrap_or_default();
-        if !calls.is_empty() {
-            let texts = call_definitions(db, python_config, &calls, |def, call| {
-                let info = &def.definition_info;
-                let text = argument_text(info, &call.object, argument)?;
-                Some(match target_link(db, python_config, &call.target_place) {
-                    Some(link) => format!("{text}\n\n`_target_` from {link}"),
-                    None => text,
-                })
-            })?;
-            if texts.iter().all(|(_, text)| text.is_none()) {
-                return Ok(None);
+    for argument in content.arguments_at(position) {
+        let replacement = match &argument.entry.argument {
+            EntryArgument::HydraKeyword => return Ok(None),
+            EntryArgument::Keyword(key) => launches.and_then(|launches| {
+                let mapping = argument.entry.mapping;
+                Replacement::of(db, python_config, launches, content, mapping, key)
+            }),
+            EntryArgument::Positional(_) => None,
+        };
+        let found = argument_parameters(db, python_config, content, &argument, launches, |found| {
+            let text = parameter_text(&found, &argument.entry.argument);
+            match target_link(db, python_config, found.target_place) {
+                Some(link) => format!("{text}\n\n`_target_` from {link}"),
+                None => text,
             }
-            let texts = texts.into_iter().map(|(launch, text)| {
-                let text =
-                    text.unwrap_or_else(|| "The `_target_` does not take this argument".into());
-                (launch, text)
-            });
-            return Ok(Some(launches_hover(texts.collect(), range)));
-        }
-        if let Some(object) = target_key.and_then(|key| content.object_with_target_at(key)) {
-            if object.has_missing_target() || object.has_interpolated_target() {
-                return Ok(None);
+        });
+        let parameters = match (found, &replacement) {
+            (Err(error), None) => return Err(error),
+            (Ok(Some(found)), _) if found.iter().any(|(_, text)| text.is_some()) => found,
+            (Ok(Some(_)), None) => return Ok(None),
+            (Ok(None), None) => continue,
+            _ => Vec::new(),
+        };
+        let texts = parameters.into_iter().map(|(launch, text)| {
+            let text = text.unwrap_or_else(|| "The `_target_` does not take this argument".into());
+            (launch, text)
+        });
+        let sections = launch_sections(texts.collect());
+        let text = match replacement {
+            None => sections.join(SEPARATOR),
+            Some(found) => {
+                let lines = found.lines(db, python_config);
+                match sections.as_slice() {
+                    [] => format!("{}\n\n{lines}", found.written()),
+                    [text] => format!("{text}\n\n{lines}"),
+                    _ => format!("{}{SEPARATOR}{lines}", sections.join(SEPARATOR)),
+                }
             }
-            let text = definition(db, python_config, &object.target.value, |def| {
-                argument_text(&def.definition_info, object, argument)
-            })?;
-            return Ok(text.flatten().map(|text| markdown_hover(text, range)));
-        }
+        };
+        return Ok(Some(markdown_hover(text, argument.range)));
     }
     Ok(None)
 }
 
-/// The parameter that takes `argument` in the call of `hydra_object`, with its description.
-/// `None` if no parameter takes it.
-fn argument_text(
-    definition_info: &DefinitionInfo,
-    hydra_object: &HydraObject,
-    argument: &EntryArgument,
-) -> Option<String> {
-    let signature = definition_info.call_signature()?;
-    let implicit_param = definition_info.implicit_param();
-    let matching = matching_overloads(hydra_object, signature, implicit_param);
-    let overloads = &signature.overloads;
-    let (called, param) = matching
-        .into_iter()
-        .map(|index| &overloads[index])
-        .chain(overloads)
-        .chain([signature])
-        .find_map(|called| {
-            let skipped = usize::from(implicit_param.is_some());
-            let params: Vec<_> = called.parameters.iter().skip(skipped).collect();
-            let index = match argument {
-                EntryArgument::Keyword(key) => keyword_parameter(&params, key),
-                EntryArgument::Positional(index) => positional_parameter(&params, *index),
-                EntryArgument::HydraKeyword => None,
-            };
-            Some((called, params[index?]))
-        })?;
+/// The parameter `found` of `argument`, with its description.
+fn parameter_text(found: &FoundParameter<'_>, argument: &EntryArgument) -> String {
+    let FoundParameter {
+        definition,
+        called,
+        parameter,
+        ..
+    } = found;
+    let info = &definition.definition_info;
     let key = match argument {
-        EntryArgument::Keyword(key) if param.kind == ParameterKind::VarKeyword => Some(key),
+        EntryArgument::Keyword(key) if parameter.kind == ParameterKind::VarKeyword => Some(key),
         _ => None,
     };
     let key = key.map(String::as_str);
-    let name = key.unwrap_or(&param.name);
-    let doc = docstrings(definition_info, signature, called)
+    let name = key.unwrap_or(&parameter.name);
+    let signature = info.call_signature().unwrap_or(called);
+    let doc = docstrings(info, signature, called)
         .find_map(|docstring| parameter_docs(docstring).remove(name));
-    Some(format_parameter(param, key, doc.as_ref()))
+    format_parameter(parameter, key, doc.as_ref())
 }
 
 /// The docstrings that can describe the parameters of `called`, `signature` or one of its
@@ -188,26 +213,27 @@ fn target_link(
         TargetPlace::Here | TargetPlace::Unknown => None,
         TargetPlace::Override(text) => Some(format!("the override `{text}`")),
         TargetPlace::Elsewhere(path, line) => {
-            let shown = format!("{}:{}", shown_path(db, python_config, path), line + 1);
-            Some(match Url::from_file_path(path.as_std_path()) {
-                Ok(url) => format!("[{shown}]({url}#L{})", line + 1),
-                Err(()) => shown,
-            })
+            Some(place_link(db, python_config, path, Some(*line)))
         }
     }
 }
 
+const SEPARATOR: &str = "\n\n---\n\n";
+
 /// The hover at `range` for the text that each launch gives, with the launches named if they
 /// disagree.
 fn launches_hover(texts: Vec<(String, String)>, range: Range) -> Hover {
-    let sections: Vec<String> = by_result(texts)
+    markdown_hover(launch_sections(texts).join(SEPARATOR), range)
+}
+
+fn launch_sections(texts: Vec<(String, String)>) -> Vec<String> {
+    by_result(texts)
         .into_iter()
         .map(|(launches, text)| match launches {
             Some(launches) => format!("Runtime context: {launches}\n\n{text}"),
             None => text,
         })
-        .collect();
-    markdown_hover(sections.join("\n\n---\n\n"), range)
+        .collect()
 }
 
 /// The signature of `hydra_object`, with the overloads that its arguments match.

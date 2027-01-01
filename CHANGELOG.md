@@ -9,6 +9,9 @@
 - A dataclass `_target_` now takes its fields as arguments, in hover, signature help and diagnostics. For example, an unknown or missing argument of a dataclass is now an error.
 - Completion now suggests `_target_` paths, argument names, argument values from `bool`, `Literal` and `None` annotations, and the groups and options of a defaults list, including those in `ConfigStore`.
 - A base class or a field type that is named through an imported module, such as `nn.Module` after `from torch import nn`, now resolves. The inherited arguments and dataclass fields were unknown before.
+- Hover on a key of a config shows the value that it replaces, and go to definition opens it. Hover also shows the file of an option in a defaults list, and what the names of Hydra do, such as `_self_` and `_partial_`.
+- Go to definition on an argument of a `_target_` opens its Python parameter. It also opens the function of a `run` directive.
+- Hover, go to definition, completion and signature help in a config with no runtime context of its own now use every launch of the workspace. Before, they used only those of the open files.
 - Rename now works on the keys, groups and options of a config. It changes the keys, interpolations, defaults lists, packages, `run` directives and overrides of the project file that use the name, in every config of the launches that hydrust knows.
 - Rename also works on the names that the Python code of the workspace defines: the classes, functions and methods in a `_target_`, their arguments, the fields of a dataclass config, and the names in `ConfigStore` and `compose` calls. It changes the code and every config that uses the name.
 - Find references now works on the keys, groups, options, targets and arguments of a config, and on the Python names that a config uses. From a Python file, it lists the places in the configs. A use that hydrust cannot confirm is not listed.

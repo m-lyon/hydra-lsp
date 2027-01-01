@@ -1,25 +1,33 @@
 //! Where go-to-definition lands.
 
+use ruff_db::source::{line_index, source_text};
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range};
 
+use crate::context::{dangling_entry_flag, inline_entry_flag};
 use crate::database::HydraDatabase;
-use crate::ide::composed_calls::{DocumentCompositions, default_files_without_launch};
+use crate::ide::argument_parameter::{FoundParameter, argument_parameters};
+use crate::ide::composed_calls::{
+    ConfigPlace, DocumentCompositions, default_files_without_launch, without_repeats,
+};
 use crate::ide::interpolations::definition_places;
 use crate::ide::overloads::narrow_overloads;
+use crate::ide::replaced::Replacement;
 use crate::ide::target_definition::{definition, module_file, path_to_open};
 use crate::python::environment::PythonConfig;
+use crate::python::location::lsp_range;
 use crate::python::model::{
     DefinitionInfo, ResolveError, ResolvedDefinition, SourcePosition, SourceRange,
 };
+use crate::python::names::{NameFinder, Named, Symbol};
 use crate::yaml::document::Document;
-use crate::yaml::{HydraObject, ParsedContent};
+use crate::yaml::{CommentPlace, EntryArgument, HydraObject, ParsedContent, RunText, contains};
 
 /// Ranges in one file.
 type FileRanges = (SystemPathBuf, Vec<Range>);
 
 /// The files and ranges where go-to-definition lands from `position`: for an entry of the
-/// defaults list, else for an interpolation, else for a `_target_`.
+/// defaults list, an interpolation, the code of a `run` directive, a key or a `_target_`.
 pub(crate) fn places_at(
     db: &HydraDatabase,
     python_config: PythonConfig,
@@ -30,7 +38,8 @@ pub(crate) fn places_at(
 ) -> Result<Option<Vec<FileRanges>>, ResolveError> {
     let mut places = match (&content.defaults, launches) {
         (Some(defaults), Some(launches)) => {
-            launches.default_locations(db, python_config, defaults, position)
+            let found = launches.default_locations(db, python_config, defaults, position);
+            without_repeats(found.into_iter().flat_map(|(_, places)| places).collect())
         }
         (Some(defaults), None) => {
             default_files_without_launch(db, python_config, doc, defaults, position)
@@ -39,6 +48,12 @@ pub(crate) fn places_at(
     };
     if places.is_empty() {
         places = definition_places(db, doc, content, position, launches);
+    }
+    if places.is_empty() {
+        places = launch_code(db, python_config, doc.text(db), position);
+    }
+    if places.is_empty() && content.target_at_position(position).is_none() {
+        places = key_places(db, python_config, content, position, launches)?;
     }
     if !places.is_empty() {
         let places = places.into_iter();
@@ -66,6 +81,109 @@ pub(crate) fn places_at(
         tracing::debug!("goto_definition: the definition has no file to open");
     }
     Ok(file_path.map(|path| vec![in_file((path, ranges))]))
+}
+
+/// The function or the module that the flag at `position` of a `run` directive names.
+fn launch_code(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    text: &str,
+    position: Position,
+) -> Vec<ConfigPlace> {
+    let Some(CommentPlace::Run(run)) = CommentPlace::at(text, position) else {
+        return Vec::new();
+    };
+    let Some(code) = entry_code_at(&run) else {
+        return Vec::new();
+    };
+    let Some((module, function)) = code.split_once(':') else {
+        let file = module_file(db, python_config, code);
+        return file
+            .map(|path| (path, Range::default()))
+            .into_iter()
+            .collect();
+    };
+    let named = NameFinder::new(db, python_config).named(&format!("{module}.{function}"));
+    let Named::Symbols(symbols) = named else {
+        return Vec::new();
+    };
+    // Python uses the last definition.
+    let symbol = symbols.last();
+    symbol
+        .and_then(|symbol| place(db, *symbol))
+        .into_iter()
+        .collect()
+}
+
+/// The value of the `--main` or `--compose` flag at the cursor of `run`.
+fn entry_code_at(run: &RunText) -> Option<&str> {
+    let argument = run.argument_at_cursor()?;
+    let written = &run.text[argument.clone()];
+    match dangling_entry_flag(&run.text[..argument.start]) {
+        Some(_) => Some(written),
+        None => inline_entry_flag(written).map(|(_, code)| code),
+    }
+}
+
+/// The Python parameter that takes the key at `position`. For a key that is not an argument, the
+/// key whose value it replaces.
+fn key_places(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    content: &ParsedContent,
+    position: Position,
+    launches: Option<&DocumentCompositions>,
+) -> Result<Vec<ConfigPlace>, ResolveError> {
+    let mut interpolations = content.interpolations.iter();
+    if interpolations.any(|found| contains(found.interpolation.span, position)) {
+        return Ok(Vec::new());
+    }
+    for argument in content.arguments_at(position) {
+        if argument.entry.argument == EntryArgument::HydraKeyword {
+            break;
+        }
+        let parameters =
+            argument_parameters(db, python_config, content, &argument, launches, |found| {
+                parameter_place(db, python_config, &found)
+            })?;
+        if let Some(parameters) = parameters {
+            let places = parameters.into_iter().filter_map(|(_, place)| place?);
+            return Ok(without_repeats(places.collect()));
+        }
+        if let (EntryArgument::Keyword(key), Some(launches)) = (&argument.entry.argument, launches)
+        {
+            let mapping = argument.entry.mapping;
+            let replaced = Replacement::of(db, python_config, launches, content, mapping, key);
+            if let Some(replaced) = replaced {
+                return Ok(replaced.places());
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn parameter_place(
+    db: &HydraDatabase,
+    python_config: PythonConfig,
+    found: &FoundParameter<'_>,
+) -> Option<ConfigPlace> {
+    let finder = NameFinder::new(db, python_config);
+    let symbols = finder.written_parameters(found.definition, &found.parameter.name);
+    let places: Vec<_> = symbols.iter().filter_map(|it| place(db, *it)).collect();
+    // The other places are in other overloads, or in the base classes of a dataclass.
+    let called = Range::from(found.called.range);
+    let is_called =
+        |(_, range): &&ConfigPlace| called.start <= range.start && range.end <= called.end;
+    places.iter().find(is_called).or(places.first()).cloned()
+}
+
+fn place(db: &HydraDatabase, symbol: Symbol) -> Option<ConfigPlace> {
+    let range = lsp_range(
+        symbol.range,
+        &line_index(db, symbol.file),
+        source_text(db, symbol.file).as_str(),
+    );
+    Some((path_to_open(db, symbol.file)?, range))
 }
 
 fn in_file((path, ranges): (SystemPathBuf, Vec<SourceRange>)) -> FileRanges {

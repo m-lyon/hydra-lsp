@@ -45,6 +45,7 @@ pub use model::{
     Parameter, ParsedContent, PositionedValue, YamlParseError, YamlValue,
 };
 pub(crate) use model::{InlineArgsText, MissingValue, RunDirective};
+pub(crate) use package::PACKAGE_DIRECTIVE;
 pub use package::PackageHeader;
 pub use parse::parse;
 pub(crate) use position::{

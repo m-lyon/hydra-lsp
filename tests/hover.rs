@@ -122,7 +122,7 @@ async fn test_hover_on_an_argument_finds_its_description() {
         ),
         ("  _target_: my_module.Missing\n  |other: 1\n", None),
         (
-            "  _target_: my_module.DataLoader\n  |_partial_: true\n",
+            "  _target_: my_module.DataLoader\n  _partial_: |true\n",
             None,
         ),
         ("  other: 1\n  |name: 1\n", None),

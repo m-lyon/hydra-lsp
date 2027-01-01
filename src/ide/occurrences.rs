@@ -18,7 +18,7 @@ use self::python::{PythonPlaces, link};
 use self::scopes::{Scope, config_files, declared_launches, document_scope, loads, visit_scopes};
 use self::uses::{Changed, uses};
 use self::written::{Site, text_in};
-use crate::config::{ConfigDocument, EditorOpen, OpenSet};
+use crate::config::{ConfigDocument, Context, EditorOpen, OpenSet};
 use crate::database::HydraDatabase;
 use crate::ide::launches::OpenLaunches;
 use crate::python::environment::PythonConfig;
@@ -247,6 +247,18 @@ pub(crate) fn document_occurrences(
     ranges.sort_by_key(|range| range.start);
     ranges.dedup();
     Some(ranges)
+}
+
+/// Every launch that the config files, the project file and the Python files of the workspace
+/// declare.
+pub(crate) fn declared_contexts(
+    db: &HydraDatabase,
+    python: PythonConfig,
+    open: &OpenSet,
+) -> Vec<Context> {
+    let files = config_files(db, python, open);
+    let launches = declared_launches(db, python, open, &files).into_iter();
+    launches.map(|(context, _)| context).collect()
 }
 
 struct Search<'a> {

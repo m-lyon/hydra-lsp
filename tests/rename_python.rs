@@ -202,6 +202,25 @@ async fn an_argument_changes_in_the_code_and_in_each_config_that_gives_it() {
 }
 
 #[tokio::test]
+async fn an_argument_changes_in_each_overload() {
+    let pair = "from typing import overload\n\n@overload\ndef f(a: int) -> int: ...\n@overload\ndef f(a: int, b: str) -> str: ...\ndef f(a, b=None): ...\n";
+    let files = [("pair.py", pair), ("a.yaml", "_target_: pair.f\nb: x\n")];
+    let mut ctx = workspace(&files, true).await;
+    check(
+        &mut ctx,
+        &[(
+            ("a.yaml", "|b: x", "text"),
+            &[
+                "a.yaml:2: text: x",
+                "pair.py:6: def f(a: int, text: str) -> str: ...",
+                "pair.py:7: def f(a, text=None): ...",
+            ],
+        )],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn an_argument_changes_in_the_branch_that_has_it() {
     let models = "import sys\n\nif len(sys.argv) > 1:\n    class Net:\n        def __init__(self, first): ...\nelse:\n    class Net:\n        def __init__(self, second): ...\n";
     let mut ctx = workspace(

@@ -6,12 +6,17 @@ use std::sync::Arc;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::{Position, Range};
 
-use crate::compose::{Composition, Inclusion, Resolution, ResolvedSearchPath, resolve_default};
-use crate::config::{
-    ConfigDocument, ConfigId, Context, EditorOpen, OpenSet, Source, parent_group, same_path,
+use crate::compose::{
+    Composition, Inclusion, Resolution, ResolvedSearchPath, compose, compose_with, resolve_default,
 };
+use crate::config::{
+    ConfigDocument, ConfigId, Context, EditedOpen, EditorOpen, OpenSet, Source, parent_group,
+    same_path,
+};
+use crate::database::HydraDatabase;
 use crate::ide::composed_objects::composed_object;
-use crate::ide::launches::{OpenLaunches, launch_label};
+use crate::ide::launches::{OpenLaunches, launch_label, loading};
+use crate::ide::occurrences::declared_contexts;
 use crate::launch::StoredConfig;
 use crate::python::environment::PythonConfig;
 use crate::yaml::document::Document;
@@ -54,27 +59,50 @@ pub(crate) enum TargetPlace {
 }
 
 impl DocumentCompositions {
-    /// `None` if no known launch loads `doc`.
+    /// The launches of the contexts of `doc`, or if it has none, of every launch that the workspace
+    /// declares. `None` if none of them loads `doc`.
     pub(crate) fn find(
-        db: &dyn ty_python_semantic::Db,
+        db: &HydraDatabase,
         python: PythonConfig,
         open: &OpenSet,
         doc: Document,
     ) -> Option<Self> {
-        let launches = OpenLaunches::new(db, python, open).compositions(db, python, doc);
-        Self::of(db, open, doc, launches)
+        let own = OpenLaunches::new(db, python, open).own_contexts(db, python, doc);
+        let contexts = own.unwrap_or_else(|| declared_contexts(db, python, open));
+        Self::of(db, open, doc, loading(db, python, doc.path(db)?, contexts))
     }
 
     /// [`Self::find`] with `edit` made in `doc`.
     pub(crate) fn find_edited(
-        db: &dyn ty_python_semantic::Db,
+        db: &HydraDatabase,
         python: PythonConfig,
         open: &OpenSet,
         doc: Document,
         edit: LineEdit,
     ) -> Option<Self> {
-        let launches = OpenLaunches::new(db, python, open);
-        let launches = launches.edited_compositions(db, python, doc, edit);
+        let path = doc.path(db)?;
+        let own = OpenLaunches::new(db, python, open).edited_contexts(db, python, doc, edit);
+        let contexts = own.unwrap_or_else(|| declared_contexts(db, python, open));
+        let edited = EditedOpen { open, doc, edit };
+        let launches = contexts
+            .into_iter()
+            .filter(|context| compose(db, python, context).reads(path))
+            .map(|context| {
+                let composition = compose_with(db, python, &context, &edited);
+                (context, Arc::new(composition))
+            })
+            .filter(|(_, composition)| composition.loads(path));
+        Self::of(db, open, doc, launches.collect())
+    }
+
+    /// [`Self::find`] with only the launches that the open documents and the project file give.
+    pub(crate) fn find_open(
+        db: &HydraDatabase,
+        python: PythonConfig,
+        open: &OpenSet,
+        doc: Document,
+    ) -> Option<Self> {
+        let launches = OpenLaunches::new(db, python, open).compositions(db, python, doc);
         Self::of(db, open, doc, launches)
     }
 
@@ -176,24 +204,25 @@ impl DocumentCompositions {
     }
 
     /// Where each config that the defaults-list entry at `position` selects is: a file, or the
-    /// Python code of a stored config.
+    /// Python code of a stored config. Each launch has its label.
     pub(crate) fn default_locations(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         defaults: &DefaultsList,
         position: Position,
-    ) -> Vec<ConfigPlace> {
+    ) -> Vec<(String, Vec<ConfigPlace>)> {
         let Some(entry) = defaults.entry_at(position) else {
             return Vec::new();
         };
-        let mut found = Vec::new();
+        let mut launches = Vec::new();
         for Launch {
+            label,
             context,
             composition,
-            ..
         } in &self.launches
         {
+            let mut found = Vec::new();
             let search_path = context.resolve(db, python, &self.open);
             for id in composition.configs_at(&self.path) {
                 let group = parent_group(&composition.config(id).config_path);
@@ -219,8 +248,9 @@ impl DocumentCompositions {
                     }
                 }
             }
+            launches.push((format!("`{label}`"), without_repeats(found)));
         }
-        without_repeats(found)
+        launches
     }
 
     /// The search path of each launch, for the defaults list of the document.
