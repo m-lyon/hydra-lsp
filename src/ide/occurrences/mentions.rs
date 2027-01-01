@@ -410,33 +410,9 @@ impl<'a> Mentions<'a> {
             && let Some(tree) = &content.tree
         {
             let shown = self.shown(path);
-            self.targets_of(path, &shown, tree);
-        }
-    }
-
-    fn targets_of(&mut self, path: &SystemPath, shown: &str, node: &ConfigNode) {
-        match &node.kind {
-            NodeKind::Mapping(entries) => {
-                let target = node
-                    .entry(TARGET_KEY)
-                    .and_then(|entry| entry.value.scalar());
-                let is_getter = target.is_some_and(|it| GETTERS.contains(&it.text.as_str()));
-                for entry in entries {
-                    let key = entry.key_text();
-                    let is_target = key == Some(TARGET_KEY) || is_getter && key == Some("path");
-                    match entry.value.scalar() {
-                        Some(scalar) => self.target(path, shown, &entry.value, scalar, is_target),
-                        None => self.targets_of(path, shown, &entry.value),
-                    }
-                }
-            }
-            NodeKind::Sequence(items) => {
-                for item in items {
-                    self.targets_of(path, shown, item);
-                }
-            }
-            NodeKind::Scalar(scalar) => self.target(path, shown, node, scalar, false),
-            NodeKind::Other => {}
+            visit_scalars(tree, &mut |node, scalar, is_target| {
+                self.target(path, &shown, node, scalar, is_target);
+            });
         }
     }
 
@@ -470,6 +446,41 @@ impl<'a> Mentions<'a> {
             });
         }
     }
+}
+
+/// Call `visit` with each scalar value of `node`, and whether it names Python code.
+pub(super) fn visit_scalars(node: &ConfigNode, visit: &mut dyn FnMut(&ConfigNode, &Scalar, bool)) {
+    match &node.kind {
+        NodeKind::Mapping(entries) => {
+            let target = node
+                .entry(TARGET_KEY)
+                .and_then(|entry| entry.value.scalar());
+            let is_getter = target.is_some_and(|it| GETTERS.contains(&it.text.as_str()));
+            for entry in entries {
+                let key = entry.key_text();
+                let is_target = key == Some(TARGET_KEY) || is_getter && key == Some("path");
+                match entry.value.scalar() {
+                    Some(scalar) => visit(&entry.value, scalar, is_target),
+                    None => visit_scalars(&entry.value, visit),
+                }
+            }
+        }
+        NodeKind::Sequence(items) => {
+            for item in items {
+                visit_scalars(item, visit);
+            }
+        }
+        NodeKind::Scalar(scalar) => visit(node, scalar, false),
+        NodeKind::Other => {}
+    }
+}
+
+/// The group in `call`, if it is `${hydra:runtime.choices.group}`.
+pub(super) fn chosen_group(call: &str) -> Option<&str> {
+    let text = call.strip_prefix("${")?.trim_start();
+    let text = text.strip_prefix("hydra:")?.trim_start();
+    let text = text.strip_prefix("runtime.choices.")?;
+    text.split('}').next().map(str::trim_end)
 }
 
 /// Finds whether the expression at `range` is a positional argument of a call.
@@ -731,30 +742,10 @@ impl ScopeReader<'_, '_> {
 
     /// An entry of `hydra.sweeper.params`: an override with its values.
     fn sweeper_entry(&mut self, path: &SystemPath, entry: &ConfigEntry, has_value: bool) {
-        let written = |node: &ConfigNode| {
-            let scalar = node.scalar()?;
-            let text = RangedText {
-                text: scalar.text.clone(),
-                range: scalar.text_range(node.range).unwrap_or(node.range),
-            };
-            Some(self.written(path, &text))
-        };
-        let Some(key) = written(&entry.key) else {
-            return;
-        };
-        let value = written(&entry.value).filter(|_| has_value);
-        let text = match &value {
-            Some(value) => format!("{}={}", key.text, value.text),
-            None => format!("{}=", key.text),
-        };
-        self.override_text(&text, &|span| {
-            if span.end <= key.text.len() {
-                return key.site(span);
-            }
-            let start = key.text.len() + 1;
-            let value = value.as_ref().expect("a value");
-            value.site(span.start - start..span.end - start)
-        });
+        let shown = self.mentions.shown(path);
+        if let Some(item) = SweptOverride::new(path, &shown, entry, has_value) {
+            self.override_text(&item.text(), &|span| item.site(span));
+        }
     }
 
     /// The names of the interpolation `names`, in the value at `value`.
@@ -815,13 +806,8 @@ impl ScopeReader<'_, '_> {
     /// The group in `${hydra:runtime.choices.group}`, the `call` at the byte `start` of the text
     /// of `site`.
     fn choices(&mut self, call: &str, start: usize, site: &dyn Fn(Span<usize>) -> Site) {
-        let named = call
-            .strip_prefix("${")
-            .and_then(|text| text.trim_start().strip_prefix("hydra:"))
-            .and_then(|text| text.trim_start().strip_prefix("runtime.choices."))
-            .and_then(|text| text.split('}').next());
-        if let Some(named) = named {
-            self.choice_key(call, span_in(call, named.trim_end()), &|span| {
+        if let Some(named) = chosen_group(call) {
+            self.choice_key(call, span_in(call, named), &|span| {
                 site(start + span.start..start + span.end)
             });
         }
@@ -1417,8 +1403,55 @@ impl ScopeReader<'_, '_> {
     }
 }
 
+/// An entry of `hydra.sweeper.params`.
+pub(super) struct SweptOverride {
+    key: Written,
+    value: Option<Written>,
+}
+
+impl SweptOverride {
+    /// The entries of `hydra.sweeper.params` in the config `tree`.
+    pub(super) fn in_config(path: &SystemPath, shown: &str, tree: &ConfigNode) -> Vec<Self> {
+        let params = tree.get_path(&[HYDRA_KEY, "sweeper", SWEEPER_KEYS[0]]);
+        let entries = params.and_then(ConfigNode::entries).unwrap_or_default();
+        let items = entries.iter();
+        items
+            .filter_map(|entry| Self::new(path, shown, entry, true))
+            .collect()
+    }
+
+    fn new(path: &SystemPath, shown: &str, entry: &ConfigEntry, has_value: bool) -> Option<Self> {
+        let written = |node: &ConfigNode| {
+            let scalar = node.scalar()?;
+            let text = RangedText {
+                text: scalar.text.clone(),
+                range: scalar.text_range(node.range).unwrap_or(node.range),
+            };
+            Some(Written::in_file(path, shown, &text))
+        };
+        Some(Self {
+            key: written(&entry.key)?,
+            value: written(&entry.value).filter(|_| has_value),
+        })
+    }
+
+    pub(super) fn text(&self) -> String {
+        let value = self.value.as_ref().map_or("", |value| &value.text);
+        format!("{}={value}", self.key.text)
+    }
+
+    pub(super) fn site(&self, span: Span<usize>) -> Site {
+        if span.end <= self.key.text.len() {
+            return self.key.site(span);
+        }
+        let start = self.key.text.len() + 1;
+        let value = self.value.as_ref().expect("a value");
+        value.site(span.start - start..span.end - start)
+    }
+}
+
 /// The options that `value`, the value of a group override, can select.
-fn options(value: &str) -> Vec<&str> {
+pub(super) fn options(value: &str) -> Vec<&str> {
     let trimmed = value.trim();
     let list = match option_list(trimmed) {
         Some(_) => &trimmed[1..trimmed.len() - 1],
@@ -1450,6 +1483,10 @@ fn keys(package: &str) -> Vec<String> {
     parts.map(str::to_string).collect()
 }
 
-fn text_at(db: &HydraDatabase, document: ConfigDocument, range: Range) -> Option<String> {
+pub(super) fn text_at(
+    db: &HydraDatabase,
+    document: ConfigDocument,
+    range: Range,
+) -> Option<String> {
     text_in(&document.text(db), range).map(str::to_string)
 }

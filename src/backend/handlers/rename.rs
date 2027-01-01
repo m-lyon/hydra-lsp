@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use ruff_db::system::SystemPathBuf;
 use tower_lsp::jsonrpc::{Error, ErrorCode, Result};
 use tower_lsp::lsp_types::{
-    MessageType, Position, PrepareRenameResponse, RenameParams, TextDocumentPositionParams,
-    WorkspaceEdit,
+    DocumentChangeOperation, DocumentChanges, MessageType, Position, PrepareRenameResponse,
+    RenameParams, ResourceOp, TextDocumentPositionParams, Url, WorkspaceEdit,
 };
 
 use super::lookup::Cursor;
@@ -58,6 +58,7 @@ impl HydraLspBackend {
         if let Some(note) = rename.note {
             self.outbox.show(MessageType::WARNING, note);
         }
+        *self.own_moves.write() = file_moves(&rename.edit);
         Ok(Some(rename.edit))
     }
 
@@ -100,8 +101,28 @@ impl HydraLspBackend {
     }
 }
 
+/// The old and the new path of each file that `edit` moves.
+fn file_moves(edit: &WorkspaceEdit) -> Vec<(SystemPathBuf, SystemPathBuf)> {
+    let Some(DocumentChanges::Operations(operations)) = &edit.document_changes else {
+        return Vec::new();
+    };
+    operations
+        .iter()
+        .filter_map(|operation| match operation {
+            DocumentChangeOperation::Op(ResourceOp::Rename(file)) => {
+                Some((system_path(&file.old_uri)?, system_path(&file.new_uri)?))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn system_path(uri: &Url) -> Option<SystemPathBuf> {
+    SystemPathBuf::from_path_buf(uri.to_file_path().ok()?).ok()
+}
+
 /// The files of `texts`, the open files, whose text is not on disk.
-fn unsaved_files(texts: &HashMap<PathBuf, String>) -> BTreeSet<SystemPathBuf> {
+pub(super) fn unsaved_files(texts: &HashMap<PathBuf, String>) -> BTreeSet<SystemPathBuf> {
     texts
         .iter()
         .filter(|(path, text)| {

@@ -2,6 +2,7 @@
 
 mod graph;
 mod mentions;
+pub(crate) mod moves;
 pub(crate) mod python;
 mod scopes;
 mod uses;
@@ -311,7 +312,7 @@ impl<'a> Search<'a> {
         let mut loaded = HashSet::new();
         let mut is_loaded = false;
         let mut waits = false;
-        let visited = visit_scopes(db, python, self.open, config, self.name, &mut |scope| {
+        let visited = visit_scopes(db, python, self.open, config, &[self.name], &mut |scope| {
             is_loaded |= config.is_some_and(|config| loads(scope, config));
             waits |= scope.composition.waits_for_packages();
             loaded.extend(scope.composition.configs.iter().map(|it| it.path.clone()));

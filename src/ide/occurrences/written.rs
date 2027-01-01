@@ -143,6 +143,14 @@ impl Written {
         }
     }
 
+    /// The file that has the text. `None` if the file is not on disk.
+    pub(super) fn path(&self) -> Option<&SystemPath> {
+        match &self.place {
+            Place::File { path, .. } => Some(path),
+            Place::Unclear { path, .. } => path.as_deref(),
+        }
+    }
+
     pub(super) fn site(&self, span: Span<usize>) -> Site {
         let text = &self.text[span.clone()];
         let (shown, place) = match &self.place {

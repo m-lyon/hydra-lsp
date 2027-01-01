@@ -47,6 +47,10 @@ pub(super) struct Scope {
 pub(super) struct LaunchText {
     pub(super) config_names: Vec<Written>,
     pub(super) overrides: Vec<Written>,
+    /// The values of `--main` and `--compose`.
+    pub(super) entries: Vec<Written>,
+    /// The values of `--config-path` and `--config-dir`.
+    pub(super) directories: Vec<Written>,
 }
 
 /// A group whose options are launches of their own.
@@ -63,8 +67,8 @@ struct Explorer<'a> {
     db: &'a HydraDatabase,
     python: PythonConfig,
     open: EditorOpen<'a>,
-    /// A config with this text can have a mention.
-    wanted: &'a str,
+    /// A config with one of these texts can have a mention.
+    wanted: &'a [&'a str],
     visit: &'a mut dyn FnMut(&Scope),
     visited: usize,
     /// A launch for each primary config and search path, by its context with no override.
@@ -77,7 +81,7 @@ struct Explorer<'a> {
     choice_keys: HashSet<(usize, String)>,
 }
 
-/// Call `visit` with each launch that can have the name `wanted`. Breaks if there are too many.
+/// Call `visit` with each launch that can have a text of `wanted`. Breaks if there are too many.
 /// `config` is the file of the cursor, if that is a config: a config directory that no launch
 /// names is then of interest only if it has this file.
 pub(super) fn visit_scopes(
@@ -85,7 +89,7 @@ pub(super) fn visit_scopes(
     python: PythonConfig,
     open: &OpenSet,
     config: Option<&SystemPath>,
-    wanted: &str,
+    wanted: &[&str],
     visit: &mut dyn FnMut(&Scope),
 ) -> ControlFlow<()> {
     let files = config_files(db, python, open);
@@ -221,6 +225,7 @@ pub(super) fn declared_launches(
         let text = LaunchText {
             config_names: texts.config_name.iter().map(written).collect(),
             overrides: texts.overrides.iter().map(written).collect(),
+            ..LaunchText::default()
         };
         add(launch.context, text);
     }
@@ -310,8 +315,11 @@ fn directive_text(path: &SystemPath, shown: &str, run: &RunDirective) -> LaunchT
         } else {
             arguments.next().map(|(_, value)| place(&value, 0))
         };
-        if long_flag(flag).unwrap_or(flag) == "--config-name" {
-            text.config_names.extend(value);
+        match long_flag(flag).unwrap_or(flag) {
+            "--config-name" => text.config_names.extend(value),
+            "--main" | "--compose" => text.entries.extend(value),
+            "--config-path" | "--config-dir" => text.directories.extend(value),
+            _ => {}
         }
     }
     text
@@ -352,6 +360,8 @@ fn block_launches(
     let blocks = project.blocks.iter().zip(block_texts(source));
     let launches = blocks.flat_map(|(block, texts)| {
         let config_names: Vec<Written> = texts.config_names.iter().map(written).collect();
+        let entries: Vec<Written> = texts.entries.iter().map(written).collect();
+        let directories: Vec<Written> = texts.directories.iter().map(written).collect();
         let launches = block.overrides.iter().zip(texts.overrides);
         launches
             .map(|(overrides, texts)| {
@@ -364,6 +374,8 @@ fn block_launches(
                 let text = LaunchText {
                     config_names: config_names.clone(),
                     overrides: texts.iter().map(written).collect(),
+                    entries: entries.clone(),
+                    directories: directories.clone(),
                 };
                 (launch, text)
             })
@@ -485,7 +497,11 @@ impl Explorer<'_> {
     /// Whether a launch of the config `document` can have a new mention.
     fn is_relevant(&self, document: ConfigDocument) -> bool {
         let text = document.text(self.db);
-        text.contains(self.wanted) || text.contains("defaults:")
+        self.has_wanted(&text) || text.contains("defaults:")
+    }
+
+    fn has_wanted(&self, text: &str) -> bool {
+        self.wanted.iter().any(|wanted| text.contains(wanted))
     }
 
     /// Visit a launch for each option of each group that no launch selects.
@@ -495,7 +511,10 @@ impl Explorer<'_> {
             let choice = &self.choices[next];
             next += 1;
             let search_path = choice.context.resolve(self.db, self.python, &self.open);
-            let is_wanted_group = choice.group.split('/').any(|part| part == self.wanted);
+            let is_wanted_group = choice
+                .group
+                .split('/')
+                .any(|part| self.wanted.contains(&part));
             let mut launches = Vec::new();
             let store = search_path.store();
             let mut options = options_of(self.db, &search_path, &choice.group);
@@ -513,7 +532,7 @@ impl Explorer<'_> {
                     None => continue,
                 };
                 let chosen = (choice.base, choice.key.clone(), name);
-                let is_wanted = is_wanted_group || option == self.wanted;
+                let is_wanted = is_wanted_group || self.wanted.contains(&option.as_str());
                 if self.chosen.contains(&chosen) || !(is_wanted || is_relevant) {
                     continue;
                 }
@@ -540,7 +559,7 @@ impl Explorer<'_> {
     }
 
     /// Visit a launch for each file of a config directory that no launch loads, and that has the
-    /// wanted name in its text or its group.
+    /// wanted text in its text or its group.
     fn other_files(&mut self, files: &[(SystemPathBuf, ConfigDocument)]) -> ControlFlow<()> {
         for base in 0..self.bases.len() {
             let context = self.bases[base].clone();
@@ -553,8 +572,8 @@ impl Explorer<'_> {
                     continue;
                 };
                 let mut groups = relative.parent().into_iter().flat_map(|it| it.components());
-                let is_wanted = groups.any(|group| group.as_str() == self.wanted)
-                    || document.text(self.db).contains(self.wanted);
+                let is_wanted = groups.any(|group| self.wanted.contains(&group.as_str()))
+                    || self.has_wanted(&document.text(self.db));
                 if self.loaded.contains(&(base, path_key(path))) || !is_wanted {
                     continue;
                 }
@@ -634,7 +653,10 @@ impl Explorer<'_> {
         let mut files: Vec<_> = files.iter().collect();
         files.sort_by_key(|(path, _)| (path.components().count(), path));
         for (path, document) in files {
-            let is_known = roots.iter().any(|root| path.starts_with(root));
+            let key = path_key(path);
+            // A launch can load a file outside its config directories: `-cn ../full/config`.
+            let is_known = roots.iter().any(|root| path.starts_with(root))
+                || self.loaded.iter().any(|(_, loaded)| *loaded == key);
             if is_known || !document.text(self.db).contains("defaults:") {
                 continue;
             }
@@ -695,7 +717,11 @@ fn chosen_name(config: &ComposedConfig) -> String {
 }
 
 /// The names of the config files of `group`.
-fn options_of(db: &HydraDatabase, search_path: &ResolvedSearchPath, group: &str) -> Vec<String> {
+pub(super) fn options_of(
+    db: &HydraDatabase,
+    search_path: &ResolvedSearchPath,
+    group: &str,
+) -> Vec<String> {
     let loads_yml = search_path.version_base().loads_yml();
     let mut options = Vec::new();
     for directory in search_path.directories().iter().flatten() {
