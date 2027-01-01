@@ -210,11 +210,14 @@ fn run_directive(
     Some((format!("Add `{directive}`"), edit))
 }
 
-/// The line after the `# @package` header of `text`, or the first line.
+/// The line after the last `# @package` header of `text`, or the first line.
 fn after_package_header(text: &str) -> u32 {
-    let mut header = text.lines().take_while(|line| line.starts_with('#'));
-    let package = header.position(|line| line.contains(PACKAGE_DIRECTIVE));
-    package.map_or(0, |line| line as u32 + 1)
+    let header = text.lines().enumerate().take_while(|(_, line)| {
+        let line = line.trim();
+        line.is_empty() || line.starts_with('#')
+    });
+    let package = header.filter(|(_, line)| line.contains(PACKAGE_DIRECTIVE));
+    package.last().map_or(0, |(line, _)| line as u32 + 1)
 }
 
 #[cfg(test)]

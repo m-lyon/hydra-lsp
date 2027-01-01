@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use ruff_db::files::File;
 
@@ -182,10 +183,11 @@ pub(crate) fn main_functions(
 }
 
 /// Each function with `@hydra.main` in the workspace, as `module:function`.
+#[salsa::tracked(returns(clone))]
 pub(crate) fn workspace_mains(
     db: &dyn ty_python_semantic::Db,
     python: PythonConfig,
-) -> Vec<String> {
+) -> Arc<Vec<String>> {
     let environment = resolver_environment(db, python);
     let files = python_files(db, python);
     let mains = files.iter().filter(|file| mentions(db, **file, "hydra"));
@@ -198,7 +200,7 @@ pub(crate) fn workspace_mains(
                 .map(move |name| format!("{module}:{name}")),
         )
     });
-    mains.flatten().collect()
+    Arc::new(mains.flatten().collect())
 }
 
 /// The functions of `module` that `--compose` can name.

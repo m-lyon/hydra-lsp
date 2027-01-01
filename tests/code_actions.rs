@@ -130,6 +130,7 @@ async fn an_unknown_key_of_an_interpolation_changes_to_the_closest_ones() {
 async fn a_config_with_no_launch_gets_a_run_directive() {
     let list = "defaults:\n  - _self_\na: 1\n";
     let with_package = format!("# A config\n# @package _global_\n{list}");
+    let with_blank_line = format!("\n# @package db\n  # @package _global_\n{list}");
     let primary = ("conf/config.yaml", "defaults:\n  - db: mysql\n");
     let mysql = ("conf/db/mysql.yaml", "b: 1\n");
     for (path, text, expected) in [
@@ -142,6 +143,11 @@ async fn a_config_with_no_launch_gets_a_run_directive() {
             "conf/experiment/big.yaml",
             with_package.as_str(),
             "2: # hydrust: run[--main main:main +experiment=big]",
+        ),
+        (
+            "conf/experiment/big.yaml",
+            with_blank_line.as_str(),
+            "3: # hydrust: run[--main main:main +experiment=big]",
         ),
         (
             "conf/other.yaml",
