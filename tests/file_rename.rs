@@ -1,6 +1,6 @@
 mod common;
 
-use crate::common::files::LAUNCHER;
+use crate::common::files::{LAUNCHER, PROJECT};
 use crate::common::rename::{launched, move_files, shown, workspace};
 
 const MYSQL: &str = "host: localhost\n";
@@ -356,4 +356,119 @@ async fn a_config_of_a_hydra_group_changes_the_entries_that_select_it() {
         ["none"]
     );
     assert!(shown(&mut ctx).await[0].contains("Hydra reads the group `hydra/launcher` only"));
+}
+
+#[tokio::test]
+async fn a_config_name_that_leaves_the_config_directory_follows() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let sbc = "conf/full/benchmark/sbc.yaml";
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("conf/benchmark/config.yaml", "a: 1\n"),
+        (
+            sbc,
+            "# hydrust: run[--main launch:main -cp ../../benchmark -cn ../full/benchmark/sbc]\ndefaults:\n  - part\n  - _self_\n",
+        ),
+        ("conf/full/benchmark/part.yaml", "a: 1\n"),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    let directive = |name: &str| {
+        format!("{sbc}:1: # hydrust: run[--main launch:main -cp ../../benchmark -cn {name}]")
+    };
+    for (moved, expected) in [
+        (("conf", "configs"), vec![]),
+        (
+            (sbc, "conf/full/benchmark/sbc2.yaml"),
+            vec![directive("../full/benchmark/sbc2")],
+        ),
+        (
+            ("conf/full", "conf/all"),
+            vec![directive("../all/benchmark/sbc")],
+        ),
+        (
+            (
+                "conf/full/benchmark/part.yaml",
+                "conf/full/benchmark/piece.yaml",
+            ),
+            vec![format!("{sbc}:3: - piece")],
+        ),
+    ] {
+        assert_eq!(move_files(&mut ctx, &[moved]).await, expected, "{moved:?}");
+        assert!(ctx.shown.is_empty(), "{:?}", ctx.shown);
+    }
+}
+
+#[tokio::test]
+async fn the_roots_of_the_hydra_searchpath_follow() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", PROJECT),
+        ("app/__init__.py", ""),
+        ("app/conf/__init__.py", ""),
+        ("extra/db/mysql.yaml", MYSQL),
+        (
+            "conf/config.yaml",
+            "defaults:\n  - db: mysql\n  - _self_\nhydra:\n  searchpath:\n    - pkg://app/conf\n    - pkg://app.conf\n    - file://extra\n    - extra/sub\n",
+        ),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    for (moved, expected) in [
+        (
+            ("app", "lib"),
+            vec![
+                "conf/config.yaml:6: - pkg://lib/conf",
+                "conf/config.yaml:7: - pkg://lib.conf",
+            ],
+        ),
+        (
+            ("extra", "more"),
+            vec![
+                "conf/config.yaml:8: - file://more",
+                "conf/config.yaml:9: - more/sub",
+            ],
+        ),
+        (
+            ("conf", "configs"),
+            vec!["hydrust.toml:3: config-path = \"configs\""],
+        ),
+    ] {
+        assert_eq!(move_files(&mut ctx, &[moved]).await, expected, "{moved:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_entry_of_a_nested_config_directory_changes_only_if_its_config_moves() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let project = format!("{PROJECT}config-dir = \"conf/extra\"\n");
+    let files = [
+        ("launch.py", launcher.as_str()),
+        ("hydrust.toml", &project),
+        (
+            "conf/config.yaml",
+            "defaults:\n  - db: mysql\n  - logger: csv\n  - _self_\n",
+        ),
+        ("conf/logger/csv.yaml", "a: 1\n"),
+        ("conf/extra/db/mysql.yaml", MYSQL),
+    ];
+    let mut ctx = workspace(&files, true).await;
+    for (moved, expected) in [
+        (
+            ("conf/logger/csv.yaml", "conf/logger/tsv.yaml"),
+            vec!["conf/config.yaml:3: - logger: tsv"],
+        ),
+        (
+            ("conf/extra/db/mysql.yaml", "conf/extra/db/maria.yaml"),
+            vec!["conf/config.yaml:2: - db: maria"],
+        ),
+        (
+            ("conf", "configs"),
+            vec![
+                "hydrust.toml:3: config-path = \"configs\"",
+                "hydrust.toml:5: config-dir = \"configs/extra\"",
+            ],
+        ),
+    ] {
+        assert_eq!(move_files(&mut ctx, &[moved]).await, expected, "{moved:?}");
+    }
 }

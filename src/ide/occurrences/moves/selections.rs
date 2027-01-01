@@ -9,8 +9,8 @@ use tower_lsp::lsp_types::Range;
 use super::Moves;
 use crate::compose::{ComposedConfig, in_hydra_group, is_dynamic, override_key};
 use crate::config::{
-    ConfigDocument, EditorOpen, Override, config_name, has_wildcard, parent_group, slashed,
-    strip_extension,
+    ConfigDocument, EditorOpen, Override, config_name, has_wildcard, normalize, parent_group,
+    relative_from, slashed, strip_extension,
 };
 use crate::database::HydraDatabase;
 use crate::ide::launches::shown_path;
@@ -290,12 +290,25 @@ impl Reader<'_, '_> {
         shown_path(self.selections.db, self.selections.python, path)
     }
 
-    /// The path of the config file `path` from a config directory, after the moves.
-    fn new_path(&self, path: &SystemPath) -> Option<String> {
+    /// The path after the moves of the config file `path`, which a launch loads as `config_path`.
+    fn new_path(&self, path: &SystemPath, config_path: &str) -> Option<String> {
         let new = self.selections.moves.place(path);
+        let group = parent_group(config_path);
         let mut roots = self.roots.iter();
-        let relative = roots.find_map(|(_, root)| new.strip_prefix(root).ok())?;
-        config_name(&slashed(relative), self.legacy).map(str::to_string)
+        let own = roots.find(|(root, _)| Some(&*normalize(&root.join(group))) == path.parent());
+        let relative = match own {
+            Some((_, root)) if config_path.starts_with("../") => relative_from(&new, root),
+            own => self.path_in_root(&new, own.map(|(_, root)| root))?,
+        };
+        config_name(&relative, self.legacy).map(str::to_string)
+    }
+
+    /// The path of `new` from the config directory `own` if it is in there, else from another one.
+    fn path_in_root(&self, new: &SystemPath, own: Option<&SystemPathBuf>) -> Option<String> {
+        let mut roots = own
+            .into_iter()
+            .chain(self.roots.iter().map(|(_, root)| root));
+        roots.find_map(|root| Some(slashed(new.strip_prefix(root).ok()?)))
     }
 
     fn choice(&self, text: Text, config_path: String) -> Choice {
@@ -328,11 +341,9 @@ impl Reader<'_, '_> {
         };
         // Only the extension differs in `db/mysql.yaml`.
         let config_path = strip_extension(&config_path).to_string();
-        let new = match self.new_path(&file.path) {
+        let new = match self.new_path(&file.path, &config_path) {
             Some(path) if path == config_path => NewPath::Same,
             Some(path) => NewPath::Moved(path),
-            // The name has a `..` segment.
-            None if self.selections.moves.moved(&file.path).is_none() => NewPath::Same,
             None => NewPath::Lost,
         };
         Choice {
@@ -349,11 +360,9 @@ impl Reader<'_, '_> {
         if in_hydra_group(group) {
             return None;
         }
-        self.roots.iter().find_map(|(root, _)| {
+        self.roots.iter().find_map(|(root, new_root)| {
             let new = self.selections.moves.moved(&root.join(group))?;
-            let mut roots = self.roots.iter();
-            let relative = roots.find_map(|(_, root)| new.strip_prefix(root).ok())?;
-            let relative = slashed(relative);
+            let relative = self.path_in_root(&new, Some(new_root))?;
             (relative != group).then_some(relative)
         })
     }
@@ -386,7 +395,7 @@ impl Reader<'_, '_> {
         let shown = self.shown(path);
         let group = parent_group(config_path).to_string();
         let new_group = match self.selections.moves.moved(path) {
-            Some(_) if is_yaml_path(path.as_std_path()) => match self.new_path(path) {
+            Some(_) if is_yaml_path(path.as_std_path()) => match self.new_path(path, config_path) {
                 Some(path) => parent_group(&path).to_string(),
                 // No launch can load the file after the moves.
                 None => return,

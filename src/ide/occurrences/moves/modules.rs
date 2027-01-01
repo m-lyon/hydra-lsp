@@ -19,7 +19,7 @@ use crate::ide::occurrences::scopes::LaunchText;
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::PythonConfig;
 use crate::python::modules::module_file_for_config;
-use crate::yaml::{RangedText, TARGET_KEY, is_yaml_path};
+use crate::yaml::{ConfigNode, HYDRA_KEY, RangedText, Scalar, TARGET_KEY, is_yaml_path};
 
 const PACKAGE_SCHEME: &str = "pkg://";
 
@@ -75,25 +75,33 @@ impl<'a> Modules<'a> {
         };
         let shown = shown_path(self.db, self.python, path);
         let mut result = Ok(());
-        visit_scalars(tree, &mut |node, scalar, is_target| {
-            let start = match is_target {
-                true => 0,
-                false if scalar.text.starts_with(PACKAGE_SCHEME) => PACKAGE_SCHEME.len(),
-                false => return,
-            };
-            if result.is_err() {
-                return;
-            }
+        let written = |node: &ConfigNode, scalar: &Scalar| {
             let text = RangedText {
                 text: scalar.text.clone(),
                 range: scalar.text_range(node.range).unwrap_or(node.range),
             };
-            let written = Written::in_file(path, &shown, &text);
-            result = self.module(&text.text[start..], is_target, changes, &|span| {
-                written.site(start + span.start..start + span.end)
-            });
+            Written::in_file(path, &shown, &text)
+        };
+        visit_scalars(tree, &mut |node, scalar, is_target| {
+            if result.is_err() {
+                return;
+            }
+            if is_target {
+                let written = written(node, scalar);
+                result = self.module(&scalar.text, true, changes, &|span| written.site(span));
+            } else if let Some(package) = scalar.text.strip_prefix(PACKAGE_SCHEME) {
+                result = self.package(&written(node, scalar), package, changes);
+            }
         });
-        result
+        result?;
+        let roots = tree.get_path(&[HYDRA_KEY, "searchpath"]);
+        let workspace = self.python.workspace_root(self.db);
+        for root in roots.and_then(ConfigNode::items).unwrap_or_default() {
+            if let Some(scalar) = root.scalar() {
+                self.directory(&written(root, scalar), workspace, workspace, changes)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn launch_text(
@@ -108,7 +116,15 @@ impl<'a> Modules<'a> {
         for directory in &text.directories {
             match directory.text.strip_prefix(PACKAGE_SCHEME) {
                 Some(package) => self.package(directory, package, changes)?,
-                None => self.directory(directory, changes)?,
+                None => {
+                    let Some(file) = directory.path() else {
+                        continue;
+                    };
+                    let new_file = self.moves.place(file);
+                    if let (Some(base), Some(new_base)) = (file.parent(), new_file.parent()) {
+                        self.directory(directory, base, new_base, changes)?;
+                    }
+                }
             }
         }
         for item in &text.overrides {
@@ -153,16 +169,15 @@ impl<'a> Modules<'a> {
         changes.change(&text.site(span_in(&text.text, inner)), inner, new)
     }
 
-    /// Change the config directory `text`, a path from the directory of its file.
-    fn directory(&mut self, text: &Written, changes: &mut MoveChanges) -> Result<(), String> {
+    /// Change the config directory `text`, a path from `base`, which is `new_base` after the moves.
+    fn directory(
+        &self,
+        text: &Written,
+        base: &SystemPath,
+        new_base: &SystemPath,
+        changes: &mut MoveChanges,
+    ) -> Result<(), String> {
         let SearchPathRoot::Directory(written) = SearchPathRoot::parse(&text.text) else {
-            return Ok(());
-        };
-        let Some(file) = text.path() else {
-            return Ok(());
-        };
-        let new_file = self.moves.place(file);
-        let (Some(base), Some(new_base)) = (file.parent(), new_file.parent()) else {
             return Ok(());
         };
         let written = written.as_str();

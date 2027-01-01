@@ -653,7 +653,10 @@ impl Explorer<'_> {
         let mut files: Vec<_> = files.iter().collect();
         files.sort_by_key(|(path, _)| (path.components().count(), path));
         for (path, document) in files {
-            let is_known = roots.iter().any(|root| path.starts_with(root));
+            let key = path_key(path);
+            // A launch can load a file outside its config directories: `-cn ../full/config`.
+            let is_known = roots.iter().any(|root| path.starts_with(root))
+                || self.loaded.iter().any(|(_, loaded)| *loaded == key);
             if is_known || !document.text(self.db).contains("defaults:") {
                 continue;
             }
