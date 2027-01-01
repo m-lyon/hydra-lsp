@@ -44,7 +44,6 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
 - ✅ **Find References**: Lists every place that uses a name:
   - From a config: a key, a group, an option, or a `_target_` and its arguments, in the configs and the Python code.
   - From Python code: a class, function, method, argument or dataclass field, in the configs.
-    - ***N.B.***: A use that `hydrust` cannot confirm is not listed, such as `cfg.db.port` where `cfg` has no type.
 - ✅ **Document Highlight**: Marks the other places in the file that use the name at the cursor
 - ✅ **Signature Help**: Shows parameter information while typing function arguments
 
