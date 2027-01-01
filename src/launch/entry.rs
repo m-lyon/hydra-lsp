@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use ruff_db::files::File;
 
@@ -9,9 +10,10 @@ use super::calls::{ComposeCall, compose_calls};
 use super::main_decorator::{
     CONFIG_NAME, CONFIG_PATH, HydraMainError, hydra_main, main_function_names,
 };
+use super::python_files::{mentions, python_files};
 use crate::config::{EntryCode, EntryPoint, SearchPathRoot, VersionBase};
-use crate::python::environment::PythonConfig;
-use crate::python::modules::module_file_for_config;
+use crate::python::environment::{PythonConfig, resolver_environment};
+use crate::python::modules::{module_file_for_config, module_name};
 
 /// The code that a declaration names, and what it gives to the launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +180,27 @@ pub(crate) fn main_functions(
     let file = module_file_for_config(db, python, module);
     file.map(|file| main_function_names(db, python, file))
         .unwrap_or_default()
+}
+
+/// Each function with `@hydra.main` in the workspace, as `module:function`.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn workspace_mains(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+) -> Arc<Vec<String>> {
+    let environment = resolver_environment(db, python);
+    let files = python_files(db, python);
+    let mains = files.iter().filter(|file| mentions(db, **file, "hydra"));
+    let mains = mains.filter_map(|file| {
+        let functions = main_function_names(db, python, *file);
+        let module = module_name(db, *file, environment)?;
+        Some(
+            functions
+                .into_iter()
+                .map(move |name| format!("{module}:{name}")),
+        )
+    });
+    Arc::new(mains.flatten().collect())
 }
 
 /// The functions of `module` that `--compose` can name.

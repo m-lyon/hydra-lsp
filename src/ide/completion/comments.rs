@@ -88,12 +88,11 @@ fn run_completions(
     // The launch without the override that is being written.
     let launch = Launch::parse_line(&format!("{before} {after}")).ok()?;
     let directory = doc.path(db)?.parent()?;
-    let mut context = launch
-        .contexts(db, python, directory)
+    let context = launch
+        .directive_contexts(db, python, directory)
         .ok()?
         .into_iter()
         .next()?;
-    context.base_directory = python.workspace_root(db).clone();
     let root = DefaultsRoot {
         search_path: context.resolve(db, python, open),
         group: String::new(),

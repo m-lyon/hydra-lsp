@@ -19,6 +19,7 @@
 - The other places of the name at the cursor are now highlighted in a config.
 - Added the `enableReferences` setting, which turns off find references and highlights.
 - An editor can now show the composed config of a launch, with the source of each value. The request is `hydrust/composedConfig`.
+- Added quick fixes. They change an unknown option or an unknown key of an interpolation to the closest name, and add a `run` directive to a config with no runtime context. `enableCodeActions` turns them off.
 - Completion in a defaults list now suggests `.yml` configs.
 - Completion now suggests the keys of the composed config, `# hydrust:` directives and their values, the package in a `# @package` header, and the resolvers of OmegaConf and Hydra in an interpolation.
 - A `ConfigStore` config that is stored or imported in `if not TYPE_CHECKING:` is now found.

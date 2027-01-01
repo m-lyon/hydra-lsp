@@ -302,11 +302,9 @@ fn directive_contexts(
 ) -> Result<Option<Vec<Context>>, String> {
     let invalid = |error: LaunchError| format!("Invalid 'run' directive: {error}");
     let launch = Launch::parse_line(text).map_err(invalid)?;
-    let mut contexts = launch.contexts(db, python, directory).map_err(invalid)?;
+    let contexts = launch.directive_contexts(db, python, directory);
+    let mut contexts = contexts.map_err(invalid)?;
     for context in &mut contexts {
-        // Hydra resolves `hydra.searchpath` from the current directory of the process, which
-        // a directive does not give.
-        context.base_directory = python.workspace_root(db).clone();
         match reach(db, python, open, context, path) {
             Reach::Uncertain if context.can_change(db, python) => {
                 return Ok(None);

@@ -17,6 +17,7 @@ pub(crate) mod interpolations;
 pub(crate) mod launches;
 pub(crate) mod occurrences;
 pub(crate) mod overloads;
+pub(crate) mod quick_fixes;
 pub(crate) mod references;
 pub(crate) mod rename;
 mod replaced;
