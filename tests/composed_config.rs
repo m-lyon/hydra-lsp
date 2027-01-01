@@ -193,6 +193,24 @@ async fn a_primary_config_that_does_not_parse_keeps_its_launch() {
 }
 
 #[tokio::test]
+async fn a_selected_config_that_does_not_parse_keeps_its_launch() {
+    let mut ctx = launched(&[
+        ("config.yaml", "defaults:\n  - db: mysql\n"),
+        ("db/mysql.yaml", "a: [1\n"),
+        ("db/other.yaml", "a: [1\n"),
+    ])
+    .await;
+
+    let answer = ask(&mut ctx, "conf/db/mysql.yaml", None).await;
+    assert_eq!(answer["launches"], json!(["config"]));
+    let text = answer["text"].as_str().unwrap();
+    assert!(text.contains("Could not parse `"), "{text}");
+
+    let answer = ask(&mut ctx, "conf/db/other.yaml", None).await;
+    assert_eq!(answer["launches"], json!([]));
+}
+
+#[tokio::test]
 async fn a_line_break_in_an_override_does_not_split_the_header() {
     let app = "import hydra\n\nwith hydra.initialize(config_path=\"conf\", version_base=None):\n    hydra.compose(\"config\", overrides=[\"msg='a\\nb'\"])\n";
     let files = [("app.py", app), ("conf/config.yaml", "msg: x\n")];

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::compose::{Cause, ComposeErrorKind, Composition, NotComposed, UnknownKind, compose};
-use crate::config::{ComposedKind, ComposedNode, Context, OpenSet, Source};
+use crate::config::{ComposedKind, ComposedNode, Context, OpenSet, Source, same_path};
 use crate::database::HydraDatabase;
 use crate::ide::launches::{OpenLaunches, launch_label, shown_path};
 use crate::ide::occurrences::declared_contexts;
@@ -33,7 +33,13 @@ pub(crate) fn launches_of(
     let mut contexts = own.unwrap_or_else(|| declared_contexts(db, python, open));
     contexts.retain(|context| {
         let composition = compose(db, python, context);
-        composition.loads(path) || is_own && composition.configs.is_empty()
+        let mut errors = composition.errors.iter();
+        composition.loads(path)
+            || is_own && composition.configs.is_empty()
+            || errors.any(|error| match &error.kind {
+                ComposeErrorKind::ConfigNotParsed { path: failed, .. } => same_path(failed, path),
+                _ => false,
+            })
     });
 
     let mut counts: HashMap<String, usize> = HashMap::new();
