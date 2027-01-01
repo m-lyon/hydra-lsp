@@ -456,7 +456,7 @@ async fn a_config_name_with_a_space_follows_only_in_the_project_file() {
             assert_eq!(
                 shown(&mut ctx).await,
                 [
-                    "hydrust did not change the configs. hydrust cannot write `my runs/config` in place of the config name `sub/config` at conf/sub/config.yaml:1"
+                    "hydrust did not change the configs. hydrust cannot write `my runs/config` in place of `sub/config` at conf/sub/config.yaml:1"
                 ]
             );
         }
@@ -468,9 +468,9 @@ async fn an_option_that_an_override_cannot_have_changes_nothing() {
     let directive = "# hydrust: run[--main launch:main -cp . -cn config db=a/mysql]\n";
     let config = "defaults:\n  - db: a/mysql\n  - _self_\n";
     let with_directive = format!("{directive}{config}");
-    let refused = |option: &str| {
+    let refused = |option: &str, line: u32| {
         format!(
-            "hydrust did not change the configs. hydrust cannot write `{option}` in place of `a/mysql` in `db=a/mysql` at conf/config.yaml:1"
+            "hydrust did not change the configs. hydrust cannot write `{option}` in place of `a/mysql` at conf/config.yaml:{line}"
         )
     };
     for (config, new, expected, message) in [
@@ -487,13 +487,13 @@ async fn an_option_that_an_override_cannot_have_changes_nothing() {
             &with_directive,
             "conf/db/my a",
             vec!["none"],
-            Some(refused("my a/mysql")),
+            Some(refused("my a/mysql", 1)),
         ),
         (
             &with_directive,
             "conf/db/a,b",
             vec!["none"],
-            Some(refused("a,b/mysql")),
+            Some(refused("a,b/mysql", 3)),
         ),
         (
             &config.to_string(),
@@ -506,6 +506,49 @@ async fn an_option_that_an_override_cannot_have_changes_nothing() {
         assert_eq!(move_files(&mut ctx, &[("conf/db/a", new)]).await, expected);
         if let Some(message) = message {
             assert_eq!(shown(&mut ctx).await, [message]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_path_that_the_file_cannot_write_changes_nothing() {
+    let launcher = LAUNCHER.replace("VERSION", "None");
+    let entry = "defaults:\n  - db: a/mysql\n  - _self_\n";
+    let project = PROJECT.replace("\"config\"", "\"a/config\"");
+    let in_list = [("conf/config.yaml", entry), ("conf/db/a/mysql.yaml", MYSQL)];
+    let in_project = [
+        ("hydrust.toml", project.as_str()),
+        ("conf/a/config.yaml", MYSQL),
+    ];
+    let list_line = "conf/config.yaml:2: - db: ";
+    let project_line = "hydrust.toml:4: config-name = ";
+    for (name, in_entry, in_string) in [
+        ("x #y", false, true),
+        ("[x", false, false),
+        ("{x", false, true),
+        ("it's", false, false),
+        ("x@y", false, true),
+        ("- x", false, false),
+        ("x.y z", true, true),
+    ] {
+        for (files, old, is_valid) in [
+            (in_list, "conf/db/a", in_entry),
+            (in_project, "conf/a", in_string),
+        ] {
+            let mut files = files.to_vec();
+            files.push(("launch.py", launcher.as_str()));
+            if !files.iter().any(|(path, _)| *path == "hydrust.toml") {
+                files.push(("hydrust.toml", PROJECT));
+            }
+            let mut ctx = workspace(&files, true).await;
+            let new = format!("{}/{name}", old.rsplit_once('/').unwrap().0);
+            let changes = move_files(&mut ctx, &[(old, &new)]).await;
+            let expected = match (is_valid, old) {
+                (false, _) => "none".to_string(),
+                (true, "conf/a") => format!("{project_line}\"{name}/config\""),
+                (true, _) => format!("{list_line}{name}/mysql"),
+            };
+            assert_eq!(changes, [expected], "{old} {name}");
         }
     }
 }

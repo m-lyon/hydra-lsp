@@ -11,10 +11,9 @@ use super::selections::{
 use crate::compose::{in_hydra_group, override_key};
 use crate::config::{CONFIG_EXTENSION, YML_EXTENSION, parent_group, strip_extension};
 use crate::ide::occurrences::mentions::Name;
-use crate::ide::occurrences::written::Site;
 use crate::yaml::{
     DefaultOptions, GLOBAL_PACKAGE, GROUP_PACKAGE, GroupDefault, HERE_PACKAGE, RangedText,
-    is_yaml_path, normalize_config_path, resolve_config_path,
+    normalize_config_path, resolve_config_path,
 };
 
 pub(super) fn change_selections(
@@ -31,11 +30,11 @@ pub(super) fn change_selections(
         if !is_changed {
             for selection in connected {
                 let choices = &selection.choices;
-                let mut found = choices.iter().filter(|it| it.new != NewPath::Missing);
+                let found = choices.iter().filter(|it| it.new != NewPath::Missing);
                 if choices.is_empty() || found.clone().next().is_some() {
-                    changes.keep(&selection.key)?;
+                    changes.keep(&selection.key);
                 }
-                found.try_for_each(|choice| changes.keep(&choice.text))?;
+                found.for_each(|choice| changes.keep(&choice.text));
             }
             continue;
         }
@@ -73,18 +72,10 @@ fn change_config(selection: &Selection, changes: &mut MoveChanges) -> Result<(),
     let holder = &selection.holder.1;
     let (path, package) = split_key(&selection.key.text);
     if resolve_config_path(holder, strip_extension(path)) == new {
-        return changes.keep(&selection.key);
+        changes.keep(&selection.key);
+        return Ok(());
     }
     let text = relative_path(path, holder, new);
-    if selection.form == Form::Name
-        && is_in_yaml(&selection.key.site)
-        && text.contains(char::is_whitespace)
-    {
-        let label = &selection.label;
-        return Err(format!(
-            "hydrust cannot write `{text}` in place of the config name {label}"
-        ));
-    }
     let old_package = written_package(parent_group(path));
     let new_package = written_package(parent_group(&text));
     let has_header = choice.header != Header::None;
@@ -104,7 +95,12 @@ fn change_config(selection: &Selection, changes: &mut MoveChanges) -> Result<(),
         add_name(new, changes);
     }
     let text = join(&format!("{text}{extension}"), package.as_deref());
-    changes.change(&selection.key.site, &selection.key.text, text)
+    changes.change(
+        &selection.key.site,
+        &selection.key.text,
+        text,
+        selection.form.syntax(),
+    )
 }
 
 /// The selections of one group that share an override key.
@@ -195,7 +191,12 @@ impl<'a> Group<'a> {
                     ));
                 }
             }
-            changes.change(&selection.key.site, &selection.key.text, text)?;
+            changes.change(
+                &selection.key.site,
+                &selection.key.text,
+                text,
+                selection.form.syntax(),
+            )?;
         }
         for selection in &self.selections {
             if selection.form != Form::Group {
@@ -312,12 +313,14 @@ impl<'a> Group<'a> {
             _ => selection.keys.iter().all(|key| key.key == *new),
         };
         if is_same {
-            return changes.keep(&selection.key);
+            changes.keep(&selection.key);
+            return Ok(());
         }
         // OmegaConf splits the key of an interpolation at each `.`.
         if selection.form == Form::Reference && new.contains('.') {
             changes.references.insert(selection.label.clone());
-            return changes.keep(&selection.key);
+            changes.keep(&selection.key);
+            return Ok(());
         }
         let new = match selection.form {
             Form::OverrideEntry => {
@@ -339,7 +342,7 @@ impl<'a> Group<'a> {
             }
             _ => new.clone(),
         };
-        changes.change(&selection.key.site, text, new)
+        changes.change(&selection.key.site, text, new, selection.form.syntax())
     }
 
     /// The new key of `selection`, if no defaults list has an entry with the key.
@@ -370,24 +373,14 @@ impl<'a> Group<'a> {
         let text = &choice.text.text;
         let written = format!("{}/{}", self.new, strip_extension(text));
         if normalize_config_path(&written) == new {
-            return changes.keep(&choice.text);
+            changes.keep(&choice.text);
+            return Ok(());
         }
         let option = new.strip_prefix(&self.new).unwrap_or(new);
         let option = option.trim_start_matches('/');
-        // These split an override, and a space splits a `run` directive.
-        let is_special = |character: char| {
-            ",=$*?'\"\\()[]{}".contains(character)
-                || character.is_whitespace() && is_in_yaml(&choice.text.site)
-        };
-        if selection.form == Form::Override && option.contains(is_special) {
-            let label = &selection.label;
-            return Err(format!(
-                "hydrust cannot write `{option}` in place of `{text}` in {label}"
-            ));
-        }
         add_name(new, changes);
         let option = format!("{option}{}", written_extension(text));
-        changes.change(&choice.text.site, text, option)
+        changes.change(&choice.text.site, text, option, selection.form.syntax())
     }
 
     fn changes_options(&self) -> bool {
@@ -483,10 +476,6 @@ fn join(path: &str, package: Option<&str>) -> String {
         Some(package) => format!("{path}@{package}"),
         None => path.to_string(),
     }
-}
-
-fn is_in_yaml(site: &Site) -> bool {
-    matches!(site, Site::Text { path, .. } if is_yaml_path(path.as_std_path()))
 }
 
 fn written_extension(path: &str) -> &str {

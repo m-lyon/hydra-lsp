@@ -7,7 +7,7 @@ use ruff_db::files::{FileError, system_path_to_file};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use tower_lsp::lsp_types::Range;
 
-use super::Moves;
+use super::{Moves, Syntax};
 use crate::compose::{ComposedConfig, in_hydra_group, is_dynamic, override_key};
 use crate::config::{
     ConfigDocument, EditorOpen, Override, config_name, has_wildcard, normalize, parent_group,
@@ -90,6 +90,16 @@ pub(super) enum Form {
     Config,
     /// The name of a primary config.
     Name,
+}
+
+impl Form {
+    pub(super) fn syntax(self) -> Syntax {
+        match self {
+            Self::Group | Self::OverrideEntry | Self::Reference | Self::Config => Syntax::Entry,
+            Self::Override => Syntax::Override,
+            Self::Name => Syntax::Path,
+        }
+    }
 }
 
 /// The override key of a group in one launch.

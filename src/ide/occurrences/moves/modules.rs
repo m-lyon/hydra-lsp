@@ -8,7 +8,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_stdlib::identifiers::is_identifier;
 use ty_module_resolver::system_module_search_paths;
 
-use super::{MoveChanges, Moves};
+use super::{MoveChanges, Moves, Syntax};
 use crate::compose::is_dynamic;
 use crate::config::{
     ConfigDocument, SearchPathRoot, matches_absolute, matching_ancestors, normalize, relative_from,
@@ -21,7 +21,7 @@ use crate::ide::occurrences::scopes::LaunchText;
 use crate::ide::occurrences::written::{Site, Written, span_in};
 use crate::python::environment::{PythonConfig, resolver_environment};
 use crate::python::modules::module_file_for_config;
-use crate::yaml::{ConfigNode, HYDRA_KEY, RangedText, Scalar, TARGET_KEY, is_yaml_path};
+use crate::yaml::{ConfigNode, HYDRA_KEY, RangedText, Scalar, TARGET_KEY};
 
 const PACKAGE_SCHEME: &str = "pkg://";
 
@@ -197,9 +197,14 @@ impl<'a> Modules<'a> {
         if new == normalize(&new_parent.join(inner)) {
             return Ok(());
         }
-        let new = checked_directory(relative_from(&new, &new_parent), text)?;
+        let new = relative_from(&new, &new_parent);
         let start = start + span_in(package, inner).start;
-        changes.change(&text.site(start..start + inner.len()), inner, new)
+        changes.change(
+            &text.site(start..start + inner.len()),
+            inner,
+            new,
+            Syntax::Path,
+        )
     }
 
     /// Change the config directory `text`, a path from `base`, which is `new_base` after the moves.
@@ -242,7 +247,6 @@ impl<'a> Modules<'a> {
             true => slashed(&new),
             false => relative_from(&new, new_base),
         };
-        let path = checked_directory(path, text)?;
         let parts = [path.as_str(), pattern];
         let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
         let path = match parts.as_slice() {
@@ -250,7 +254,12 @@ impl<'a> Modules<'a> {
             parts => parts.join("/"),
         };
         let start = text.text.len() - written.len();
-        changes.change(&text.site(start..text.text.len()), written, path)
+        changes.change(
+            &text.site(start..text.text.len()),
+            written,
+            path,
+            Syntax::Path,
+        )
     }
 
     /// Change the module at the start of `text`. With `has_member`, the last part of `text` is not
@@ -286,7 +295,7 @@ impl<'a> Modules<'a> {
                 }
             };
             if let Some(new) = known? {
-                changes.change(&site(0..module.len()), module, new)?;
+                changes.change(&site(0..module.len()), module, new, Syntax::Path)?;
             }
             return Ok(());
         }
@@ -332,22 +341,5 @@ impl<'a> Modules<'a> {
                 shown_path(self.db, self.python, &new)
             )),
         }
-    }
-}
-
-/// `path`, if the file of `text` can write it in place of `text`.
-fn checked_directory(path: String, text: &Written) -> Result<String, String> {
-    let is_directive = text
-        .path()
-        .is_some_and(|file| is_yaml_path(file.as_std_path()));
-    let is_special = |character: char| {
-        "'\"\\[]*?".contains(character) || is_directive && character.is_whitespace()
-    };
-    match path.contains(is_special) {
-        true => Err(format!(
-            "hydrust cannot write `{path}` in place of the config directory `{}`",
-            text.text
-        )),
-        false => Ok(path),
     }
 }
