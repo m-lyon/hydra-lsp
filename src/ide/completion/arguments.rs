@@ -15,7 +15,7 @@ use crate::ide::target_definition::{call_definitions, definition};
 use crate::python::annotation::{AnnotatedValue, annotated_values};
 use crate::python::docstring::parameter_docs;
 use crate::python::environment::PythonConfig;
-use crate::python::model::{DefaultStyle, DefinitionInfo, ParameterInfo, ParameterKind};
+use crate::python::model::{DefinitionInfo, ParameterInfo, ParameterKind};
 use crate::yaml::{
     ARGS_KEY, ArgumentAtCursor, CompletedText, ConfigScalar, ConvertMode, HYDRA_KEYWORDS,
     HydraObject, InstantiateFlag, ParsedContent, Scalar, TARGET_KEY,
@@ -135,7 +135,6 @@ impl Lookup<'_> {
             let description = argument.description.clone().into_iter();
             let description: Vec<String> = description.chain(replaced(&parameter.name)).collect();
             items.push(CompletionItem {
-                detail: Some(parameter.label(DefaultStyle::Value)),
                 documentation: (!description.is_empty()).then(|| {
                     Documentation::MarkupContent(MarkupContent {
                         kind: MarkupKind::Markdown,
@@ -156,7 +155,6 @@ impl Lookup<'_> {
                 && seen.insert(&key.name)
             {
                 items.push(CompletionItem {
-                    detail: key.detail(),
                     sort_text: Some(format!("2{index:04}")),
                     ..item(
                         &key.name,

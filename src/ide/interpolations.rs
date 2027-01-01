@@ -344,7 +344,6 @@ pub(crate) fn key_completions(
                     true => CompletionItemKind::MODULE,
                     false => CompletionItemKind::VARIABLE,
                 }),
-                detail: (!is_mapping).then(|| inline(&entry.value)),
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
                     unfinished.range,
                     entry.key.clone(),

@@ -24,11 +24,7 @@ impl ConfigKey {
         }
     }
 
-    pub(super) fn detail(&self) -> Option<String> {
-        (!self.replaced.is_empty()).then(|| format!("replaces {}", self.replaced.join(" or ")))
-    }
-
-    /// [`Self::detail`] as Markdown.
+    /// The replaced values as Markdown.
     pub(super) fn replaces(&self) -> Option<String> {
         let values: Vec<String> = self.replaced.iter().map(|it| format!("`{it}`")).collect();
         (!values.is_empty()).then(|| format!("Replaces {}", values.join(" or ")))

@@ -230,12 +230,10 @@ async fn the_names_of_the_arguments_complete_with_the_required_ones_first() {
 }
 
 #[tokio::test]
-async fn the_name_of_an_argument_shows_its_parameter() {
+async fn the_name_of_an_argument_shows_its_description() {
     let text = "m:\n  _target_: lib.Model\n  |";
     let mut editor = Editor::new(&[("test.yaml", text)]).await;
     let items = editor.items().await;
-    let details: Vec<_> = items.iter().filter_map(|it| it.detail.as_deref()).collect();
-    assert_eq!(details[..2], ["width: int", "depth: int = 2"]);
     let Some(Documentation::MarkupContent(docs)) = &items[0].documentation else {
         panic!("expected documentation");
     };
@@ -511,8 +509,8 @@ const APP: (&str, &str) = (
 const RUN: &str = "# hydrust: run[--main app.cli:main]\n";
 const DEFAULTS: &str = "defaults:\n  - db: mysql\n  - _self_\n";
 
-/// Each item of the config `path`, as `label: detail`.
-async fn detailed(path: &str, text: &str) -> Vec<String> {
+/// The label of each item of the config `path`.
+async fn config_labels(path: &str, text: &str) -> Vec<String> {
     let primary = format!(
         "{RUN}{DEFAULTS}model:\n  _target_: lib.Model\n  width: 64\nurl: ${{db.host}}\ndb:\n  port: 3307\n"
     );
@@ -522,21 +520,12 @@ async fn detailed(path: &str, text: &str) -> Vec<String> {
     }
     files.push((path, text));
     let mut editor = Editor::new(&files).await;
-    let items = editor.items().await.into_iter();
-    let shown = items.map(|item| match item.detail {
-        Some(detail) => format!("{}: {detail}", item.label),
-        None => item.label,
-    });
-    shown.collect()
+    editor.labels().await
 }
 
 #[tokio::test]
-async fn a_key_of_the_composed_config_completes_with_the_value_that_it_replaces() {
-    let all = [
-        "host: replaces localhost",
-        "port: replaces 3306",
-        "user: replaces root",
-    ];
+async fn a_key_of_the_composed_config_completes() {
+    let all = ["host", "port", "user"];
     for (end, expected) in [
         ("db:\n  po|\n", &all[..]),
         ("db:\n  po|rt: 3307\n", &all),
@@ -548,7 +537,7 @@ async fn a_key_of_the_composed_config_completes_with_the_value_that_it_replaces(
         ("hydra:\n  r|\n", &[]),
     ] {
         let text = format!("{RUN}{DEFAULTS}{end}");
-        let found = detailed("conf/config.yaml", &text).await;
+        let found = config_labels("conf/config.yaml", &text).await;
         assert_eq!(found, expected, "{end}");
     }
 }
@@ -558,51 +547,45 @@ async fn a_key_completes_in_a_config_at_another_package() {
     let run = "# hydrust: run[--main app.cli:main +experiment=big]\n";
     let global = format!("# @package _global_\n{run}defaults:\n  - override /db: sqlite\n");
     for (header, end, expected) in [
-        (
-            global.as_str(),
-            "mod|\n",
-            &["db", "model", "url: replaces ${db.host}"][..],
-        ),
-        (
-            &global,
-            "db:\n  |\n",
-            &["host: replaces file", "port: replaces 3307"],
-        ),
-        (
-            &global,
-            "model:\n  width: 1\n  _tar|\n",
-            &["_target_: replaces lib.Model"],
-        ),
+        (global.as_str(), "mod|\n", &["db", "model", "url"][..]),
+        (&global, "db:\n  |\n", &["host", "port"]),
+        (&global, "model:\n  width: 1\n  _tar|\n", &["_target_"]),
         (run, "db:\n  |\n", &[]),
     ] {
         let text = format!("{header}{end}");
-        let found = detailed("conf/experiment/big.yaml", &text).await;
+        let found = config_labels("conf/experiment/big.yaml", &text).await;
         let found: Vec<_> = found
             .iter()
-            .filter(|item| !end.contains("_tar") || item.starts_with("_target_"))
+            .filter(|item| !end.contains("_tar") || *item == "_target_")
             .collect();
         assert_eq!(found, expected, "{text}");
     }
 }
 
 #[tokio::test]
-async fn a_key_that_only_a_later_config_has_replaces_nothing() {
+async fn a_key_that_only_a_later_config_has_completes() {
     let text = "# hydrust: run[--main app.cli:main]\nhost: localhost\n|";
-    assert_eq!(detailed("conf/db/mysql.yaml", text).await, ["port"]);
+    assert_eq!(config_labels("conf/db/mysql.yaml", text).await, ["port"]);
 }
 
 #[tokio::test]
-async fn each_launch_gives_its_keys_and_the_values_that_differ() {
+async fn an_argument_shows_each_value_that_it_replaces_in_the_launches() {
     let other = RUN.replace("]", " db=sqlite]");
-    let text = format!("{RUN}{other}{DEFAULTS}db:\n  |\n");
-    assert_eq!(
-        detailed("conf/config.yaml", &text).await,
-        [
-            "host: replaces localhost or file",
-            "port: replaces 3306 or 0",
-            "user: replaces root"
-        ]
-    );
+    let text = format!("{RUN}{other}{DEFAULTS}db:\n  _target_: lib.Model\n  w|\n");
+    let mut editor = Editor::new(&[
+        APP,
+        ("app/__init__.py", ""),
+        ("conf/db/mysql.yaml", "width: 1\n"),
+        ("conf/db/sqlite.yaml", "width: 2\n"),
+        ("conf/config.yaml", &text),
+    ])
+    .await;
+    let items = editor.items().await;
+    let width = items.iter().find(|item| item.label == "width").unwrap();
+    let Some(Documentation::MarkupContent(docs)) = &width.documentation else {
+        panic!("expected documentation");
+    };
+    assert_eq!(docs.value, "How wide it is.\n\nReplaces `1` or `2`");
 }
 
 #[tokio::test]
@@ -627,16 +610,7 @@ async fn a_key_of_a_schema_completes_in_the_config_that_uses_it() {
         }
         files.push((path, text));
         let mut editor = Editor::new(&files).await;
-        let items = editor.items().await;
-        let found: Vec<_> = items
-            .iter()
-            .map(|item| (item.label.as_str(), item.detail.as_deref().unwrap_or("")))
-            .collect();
-        assert_eq!(
-            found,
-            [("port", "replaces 1"), ("batch_size", "replaces 2")],
-            "{path}"
-        );
+        assert_eq!(editor.labels().await, ["port", "batch_size"], "{path}");
     }
 }
 
@@ -674,7 +648,6 @@ async fn an_argument_shows_the_value_that_it_replaces() {
     .await;
     let items = editor.items().await;
     let width = items.iter().find(|item| item.label == "width").unwrap();
-    assert_eq!(width.detail.as_deref(), Some("width: int"));
     let Some(Documentation::MarkupContent(docs)) = &width.documentation else {
         panic!("expected documentation");
     };
