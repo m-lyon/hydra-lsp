@@ -125,8 +125,7 @@ fn entry_code_at(run: &RunText) -> Option<&str> {
     }
 }
 
-/// The Python parameter that takes the key at `position`. For a key that is not an argument, the
-/// key whose value it replaces.
+/// The Python parameter that takes the key at `position`, else the key whose value it replaces.
 fn key_places(
     db: &HydraDatabase,
     python_config: PythonConfig,
@@ -145,10 +144,13 @@ fn key_places(
         let parameters =
             argument_parameters(db, python_config, content, &argument, launches, |found| {
                 parameter_place(db, python_config, &found)
-            })?;
-        if let Some(parameters) = parameters {
-            let places = parameters.into_iter().filter_map(|(_, place)| place?);
-            return Ok(without_repeats(places.collect()));
+            });
+        if let Ok(Some(parameters)) = &parameters {
+            let places = parameters.iter().filter_map(|(_, place)| place.clone()?);
+            let places = without_repeats(places.collect());
+            if !places.is_empty() {
+                return Ok(places);
+            }
         }
         if let (EntryArgument::Keyword(key), Some(launches)) = (&argument.entry.argument, launches)
         {
@@ -157,6 +159,9 @@ fn key_places(
             if let Some(replaced) = replaced {
                 return Ok(replaced.places());
             }
+        }
+        if parameters?.is_some() {
+            break;
         }
     }
     Ok(Vec::new())

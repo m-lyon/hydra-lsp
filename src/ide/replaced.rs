@@ -86,6 +86,9 @@ impl Replacement {
     ) -> Option<Self> {
         let written = content.tree.as_ref()?.mapping_at(mapping)?.get(key)?;
         let written = ComposedNode::from_config(written, ConfigId(0));
+        if written.is_missing() {
+            return None;
+        }
         let mut paths: Vec<Vec<String>> = Vec::new();
         let mut replaced = Vec::new();
         for found in launch_mappings(launches, content, mapping) {

@@ -105,6 +105,21 @@ async fn a_key_shows_and_opens_the_value_that_it_replaces() {
 }
 
 #[tokio::test]
+async fn a_missing_value_replaces_nothing() {
+    let mut ctx = context().await;
+    let path = "conf/config.yaml";
+    let config = CONFIG
+        .replace("port: 3307", "port: ???")
+        .replace("user: me", "user: null");
+    ctx.write(path, &config);
+    open(&mut ctx, path).await;
+    assert_eq!(hover(&mut ctx, path, "po|rt: ???").await, None);
+    assert_eq!(definitions(&mut ctx, path, "po|rt: ???").await, [""; 0]);
+    let user = hover(&mut ctx, path, "us|er: null").await.unwrap();
+    assert!(user.contains("replaces `root`"), "{user}");
+}
+
+#[tokio::test]
 async fn launches_that_replace_the_same_value_are_not_named() {
     let mut ctx = context().await;
     let config = CONFIG.replace("db=sqlite", "+seed=1");
@@ -161,6 +176,29 @@ async fn an_argument_that_no_parameter_takes_opens_nothing() {
     ] {
         let found = definitions(&mut ctx, "conf/config.yaml", text).await;
         assert_eq!(found.len(), count, "{text}: {found:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_argument_without_a_known_parameter_opens_the_value_that_it_replaces() {
+    for target in [
+        "not_installed.Adam",
+        "my_app.models.Base.gone",
+        "my_app.cli.other",
+        "???",
+        "${db.host}",
+    ] {
+        let mut ctx = context().await;
+        ctx.write(
+            "conf/opt/adam.yaml",
+            &format!("_target_: {target}\nlr: 0.1\n"),
+        );
+        let path = "conf/config.yaml";
+        open(&mut ctx, path).await;
+        let shown = hover(&mut ctx, path, "l|r: 0.5").await.unwrap();
+        assert!(shown.contains("eplaces `0.1`"), "{target}: {shown}");
+        let found = definitions(&mut ctx, path, "l|r: 0.5").await;
+        assert_eq!(found, ["conf/opt/adam.yaml:2:1"], "{target}");
     }
 }
 
