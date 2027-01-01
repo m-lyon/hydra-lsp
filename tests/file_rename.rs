@@ -544,6 +544,48 @@ async fn a_config_of_a_hydra_group_changes_the_entries_that_select_it() {
 }
 
 #[tokio::test]
+async fn a_config_in_another_group_still_selects_from_the_hydra_groups() {
+    let config = |entries: &str| format!("# @package _global_\ndefaults:\n{entries}  - _self_\n");
+    let relative = config(
+        "  - hydra/job_logging/disabled\n  - hydra/own\n  - hydra/env: custom\n  - override hydra/launcher: joblib\n",
+    );
+    let absolute =
+        config("  - /hydra/job_logging/disabled\n  - override /hydra/launcher: joblib\n");
+    let to_group = ("conf/config.yaml", "conf/sub/config.yaml");
+    let in_group = ("conf/config.yaml", "conf/main.yaml");
+    for (config, moved, expected) in [
+        (
+            &relative,
+            to_group,
+            vec![
+                "conf/config.yaml:3: - /hydra/job_logging/disabled",
+                "conf/config.yaml:4: - /hydra/own",
+                "conf/config.yaml:5: - /hydra/env: custom",
+                "conf/config.yaml:6: - override /hydra/launcher: joblib",
+                "hydrust.toml:4: config-name = \"sub/config\"",
+            ],
+        ),
+        (
+            &relative,
+            in_group,
+            vec!["hydrust.toml:4: config-name = \"main\""],
+        ),
+        (
+            &absolute,
+            to_group,
+            vec!["hydrust.toml:4: config-name = \"sub/config\""],
+        ),
+    ] {
+        let files = [
+            ("config.yaml", config.as_str()),
+            ("hydra/own.yaml", "a: 1\n"),
+        ];
+        let mut ctx = launched(&files).await;
+        assert_eq!(move_files(&mut ctx, &[moved]).await, expected, "{moved:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_config_name_that_leaves_the_config_directory_follows() {
     let launcher = LAUNCHER.replace("VERSION", "None");
     let sbc = "conf/full/benchmark/sbc.yaml";

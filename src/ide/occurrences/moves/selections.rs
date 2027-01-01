@@ -467,9 +467,13 @@ impl Reader<'_, '_> {
                         continue;
                     }
                     let key = text(&with_package(&entry.path, entry.package.as_ref()));
-                    let choice = self.choice(key.clone(), path.clone());
+                    let mut choice = self.choice(key.clone(), path.clone());
                     if in_hydra_group(&path) && !choice.moves() {
-                        continue;
+                        if holder.0 == holder.1 {
+                            continue;
+                        }
+                        // Hydra or a plugin can have the config, and it stays there.
+                        choice.new = NewPath::Same;
                     }
                     self.add(Selection {
                         form: Form::Config,
@@ -528,7 +532,8 @@ impl Reader<'_, '_> {
             let path = normalize_config_path(&format!("{group}/{}", option.text));
             choices.push(self.choice(text(option), path));
         }
-        if in_hydra_group(&group) && !choices.iter().any(Choice::moves) {
+        let holder_stays = holder.0 == holder.1;
+        if in_hydra_group(&group) && holder_stays && !choices.iter().any(Choice::moves) {
             return;
         }
         self.add(Selection {
