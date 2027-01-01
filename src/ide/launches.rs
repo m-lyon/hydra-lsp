@@ -6,9 +6,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ruff_db::system::SystemPath;
+use tower_lsp::lsp_types::Url;
 
-use crate::compose::{Composition, compose, compose_with};
-use crate::config::{Context, EditedOpen, OpenDocuments, OpenSet, path_key, same_path, slashed};
+use crate::compose::{Composition, compose};
+use crate::config::{Context, OpenDocuments, OpenSet, path_key, same_path, slashed};
 use crate::context::{
     ContextOrigin, FileContext, FileContexts, ProjectFile, WildcardOptions, can_find_primary,
     file_contexts, load_project_file,
@@ -71,30 +72,34 @@ impl<'a> OpenLaunches<'a> {
             return Vec::new();
         };
         let own = self.runnable_contexts(db, python, doc);
-        self.launches(db, python, doc, own.as_deref())
-            .into_iter()
-            .map(|FileContext { context, .. }| {
-                let composition = compose(db, python, &context);
-                (context, composition)
-            })
-            .filter(|(_, composition)| composition.loads(path))
-            .collect()
+        let launches = self.launches(db, python, doc, own.as_deref()).into_iter();
+        loading(db, python, path, launches.map(|found| found.context))
     }
 
-    /// [`Self::compositions`] with `edit` made in `doc`.
-    pub(super) fn edited_compositions(
+    /// The contexts that `doc` has of its own.
+    pub(super) fn own_contexts(
+        &self,
+        db: &dyn ty_python_semantic::Db,
+        python: PythonConfig,
+        doc: Document,
+    ) -> Option<Vec<Context>> {
+        let own = self.runnable_contexts(db, python, doc)?;
+        let contexts = own.contexts.iter();
+        Some(contexts.map(|found| found.context.clone()).collect())
+    }
+
+    /// [`Self::own_contexts`] with `edit` made in `doc`. Empty if the edited text does not parse.
+    pub(super) fn edited_contexts(
         &self,
         db: &dyn ty_python_semantic::Db,
         python: PythonConfig,
         doc: Document,
         edit: LineEdit,
-    ) -> Vec<(Context, Arc<Composition>)> {
-        let Some(path) = doc.path(db) else {
-            return Vec::new();
-        };
+    ) -> Option<Vec<Context>> {
+        let path = doc.path(db)?;
         let parsed = edited_yaml(db, doc, edit);
         let Ok(parsed) = parsed.result() else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let own = file_contexts(
             db,
@@ -105,21 +110,8 @@ impl<'a> OpenLaunches<'a> {
             path,
             &parsed.context_directives,
         );
-        let own = own.is_runnable().then_some(own);
-        let open = EditedOpen {
-            open: self.open,
-            doc,
-            edit,
-        };
-        self.launches(db, python, doc, own.as_ref())
-            .into_iter()
-            .filter(|found| compose(db, python, &found.context).reads(path))
-            .map(|FileContext { context, .. }| {
-                let composition = compose_with(db, python, &context, &open);
-                (context, Arc::new(composition))
-            })
-            .filter(|(_, composition)| composition.loads(path))
-            .collect()
+        let contexts = own.contexts.iter().map(|found| found.context.clone());
+        own.is_runnable().then(|| contexts.collect())
     }
 
     /// The contexts of `own` with their origins, else those of the other open documents.
@@ -306,6 +298,22 @@ impl<'a> OpenLaunches<'a> {
     }
 }
 
+/// The compositions of `contexts` that load the file `path`.
+pub(super) fn loading(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    path: &SystemPath,
+    contexts: impl IntoIterator<Item = Context>,
+) -> Vec<(Context, Arc<Composition>)> {
+    let composed = contexts.into_iter().map(|context| {
+        let composition = compose(db, python, &context);
+        (context, composition)
+    });
+    composed
+        .filter(|(_, composition)| composition.loads(path))
+        .collect()
+}
+
 /// `path` as a message shows it: relative to the workspace root if it is below it.
 pub(crate) fn shown_path(
     db: &dyn ty_python_semantic::Db,
@@ -314,6 +322,24 @@ pub(crate) fn shown_path(
 ) -> String {
     let shown = path.strip_prefix(python.workspace_root(db)).unwrap_or(path);
     slashed(shown)
+}
+
+/// A Markdown link to the file `path`, at the zero-based line `line`.
+pub(crate) fn place_link(
+    db: &dyn ty_python_semantic::Db,
+    python: PythonConfig,
+    path: &SystemPath,
+    line: Option<u32>,
+) -> String {
+    let (mut shown, mut fragment) = (shown_path(db, python, path), String::new());
+    if let Some(line) = line {
+        shown.push_str(&format!(":{}", line + 1));
+        fragment = format!("#L{}", line + 1);
+    }
+    match Url::from_file_path(path.as_std_path()) {
+        Ok(url) => format!("[{shown}]({url}{fragment})"),
+        Err(()) => shown,
+    }
 }
 
 /// The launch as a command line: its primary config and overrides.

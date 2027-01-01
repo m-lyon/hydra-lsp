@@ -27,6 +27,7 @@ use crate::yaml::contains;
 use crate::yaml::document::{Document, is_hydra_file, parsed_yaml};
 
 pub(crate) use self::mentions::Name;
+pub(crate) use self::scopes::declared_contexts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Goal<'a> {

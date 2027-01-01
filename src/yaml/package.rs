@@ -13,7 +13,7 @@ pub struct PackageHeader {
     pub range: Range,
 }
 
-pub(super) const PACKAGE_DIRECTIVE: &str = "@package";
+pub(crate) const PACKAGE_DIRECTIVE: &str = "@package";
 
 /// The text of `line` from its `@`, if it is a `# @key value` line.
 pub(super) fn header_line(line: &str) -> Option<&str> {

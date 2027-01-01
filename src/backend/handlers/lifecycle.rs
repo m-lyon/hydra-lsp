@@ -12,8 +12,9 @@ use super::watched_files::{
 use crate::backend::HydraLspBackend;
 use crate::backend::capabilities::{ClientFeatures, server_capabilities};
 use crate::backend::pools::{PoolOutcome, spawn_on_pool};
-use crate::backend::session::SessionSnapshot;
+use crate::backend::session::{SessionSnapshot, open_set};
 use crate::database::HydraDatabase;
+use crate::ide::occurrences::declared_contexts;
 use crate::launch::search_python_files;
 
 impl HydraLspBackend {
@@ -187,7 +188,11 @@ impl HydraLspBackend {
             return true;
         };
         while let Some(SessionSnapshot { db, python_config }) = self.snapshot() {
-            let job = move |db: &HydraDatabase| search_python_files(db, python_config);
+            let docs = self.documents();
+            let job = move |db: &HydraDatabase| {
+                declared_contexts(db, python_config, &open_set(&docs, db));
+                search_python_files(db, python_config)
+            };
             match PoolOutcome::from_received(spawn_on_pool(&pool, db, job).await) {
                 PoolOutcome::Completed(needs_refresh) => return needs_refresh,
                 PoolOutcome::Cancelled => continue,

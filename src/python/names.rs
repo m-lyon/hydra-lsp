@@ -16,7 +16,7 @@ use super::environment::{PythonConfig, resolver_environment};
 use super::extract::expr_to_string;
 use super::import_resolver::{ImportResolver, from_module};
 use super::location::ClassRef;
-use super::model::DefinitionInfo;
+use super::model::{DefinitionInfo, ResolvedDefinition, SourcePosition};
 use super::modules::{module_exists, resolve_module_by_name};
 use super::mro::parent_keys;
 use super::reachable::FileDefinitions;
@@ -45,6 +45,15 @@ pub(crate) struct Parameters {
     /// Whether the call takes the argument with its `**kwargs`. The symbols are then those of the
     /// base classes.
     pub(crate) is_variadic: bool,
+}
+
+/// The parameters that a search finds.
+#[derive(Debug, Clone, Copy)]
+enum Wanted<'a> {
+    /// Those that a keyword argument of this name gives.
+    Keyword(&'a str),
+    /// Those that are written with this name, also `*args` and `**kwargs`.
+    Written(&'a str),
 }
 
 pub(crate) struct NameFinder<'db> {
@@ -281,37 +290,76 @@ impl<'db> NameFinder<'db> {
         let Ok(definition) = found.get() else {
             return Parameters::default();
         };
-        let file = definition.file;
-        match &definition.definition_info {
+        let info = &definition.definition_info;
+        self.parameters_in(
+            definition.file,
+            info,
+            info.range().start,
+            Wanted::Keyword(name),
+        )
+    }
+
+    /// Where the code that `definition` runs writes its parameter `name`. This is in the stub if
+    /// the runtime implementation does not have it.
+    pub(crate) fn written_parameters(
+        &self,
+        definition: &ResolvedDefinition,
+        name: &str,
+    ) -> Vec<Symbol> {
+        let info = &definition.definition_info;
+        let parameters = |file, start| {
+            self.parameters_in(file, info, start, Wanted::Written(name))
+                .symbols
+        };
+        // The implementation is after its overloads.
+        let in_source = definition.source.as_ref().and_then(|source| {
+            let mut ranges = source.ranges.iter().rev();
+            ranges.find_map(|range| parameters(source.file, range.start).pop())
+        });
+        match in_source {
+            Some(symbol) => vec![symbol],
+            None => parameters(definition.file, info.range().start),
+        }
+    }
+
+    /// The parameters of the class `info`, or of the function `info` at `start`, in `file`.
+    fn parameters_in(
+        &self,
+        file: File,
+        info: &DefinitionInfo,
+        start: SourcePosition,
+        wanted: Wanted<'_>,
+    ) -> Parameters {
+        match info {
             DefinitionInfo::Class(class) => {
                 let class = ClassRef {
                     file,
                     name: class.name.clone(),
                 };
                 let constructor =
-                    |method| self.constructor(&class, method, name, &mut HashSet::new());
+                    |method| self.constructor(&class, method, wanted, &mut HashSet::new());
                 constructor("__init__")
                     .or_else(|| constructor("__new__"))
                     .unwrap_or_default()
             }
-            info @ (DefinitionInfo::Function(_) | DefinitionInfo::Method(_)) => {
+            DefinitionInfo::Function(_) | DefinitionInfo::Method(_) => {
                 let definitions = self.definitions(file);
                 let mut finder = FunctionFinder {
-                    start: text_offset(self.db, file, info.range().start),
+                    start: text_offset(self.db, file, start),
                     found: Vec::new(),
                 };
                 finder.visit_body(definitions.parsed().suite());
-                parameters_of(file, &finder.found, name)
+                parameters_of(file, &finder.found, wanted)
             }
         }
     }
 
-    /// The parameters `name` of the constructor `method` of `class`. `None` if it has none.
+    /// The parameters of the constructor `method` of `class`. `None` if it has none.
     fn constructor(
         &self,
         class: &ClassRef,
         method: &str,
-        name: &str,
+        wanted: Wanted<'_>,
         seen: &mut HashSet<ClassRef>,
     ) -> Option<Parameters> {
         if !seen.insert(class.clone()) {
@@ -326,16 +374,17 @@ impl<'db> NameFinder<'db> {
             let bases = self.bases(class);
             bases
                 .iter()
-                .find_map(|base| self.constructor(base, method, name, seen))
+                .find_map(|base| self.constructor(base, method, wanted, seen))
         };
         if !functions.is_empty() {
-            let mut found = parameters_of(class.file, &functions, name);
+            let mut found = parameters_of(class.file, &functions, wanted);
             if found.symbols.is_empty() && found.is_variadic {
                 found.symbols = inherited(seen).unwrap_or_default().symbols;
             }
             return Some(found);
         }
         if method == "__init__" && is_dataclass(self.db, class, self.environment) {
+            let (Wanted::Keyword(name) | Wanted::Written(name)) = wanted;
             return Some(Parameters {
                 symbols: self.fields(class, name),
                 is_variadic: false,
@@ -345,7 +394,27 @@ impl<'db> NameFinder<'db> {
     }
 }
 
-fn parameters_of(file: File, functions: &[&ast::StmtFunctionDef], name: &str) -> Parameters {
+fn parameters_of(
+    file: File,
+    functions: &[&ast::StmtFunctionDef],
+    wanted: Wanted<'_>,
+) -> Parameters {
+    let symbol = |parameter: &ast::Parameter| Symbol {
+        file,
+        range: parameter.name.range(),
+    };
+    let name = match wanted {
+        Wanted::Keyword(name) => name,
+        Wanted::Written(name) => {
+            let written = functions.iter().flat_map(|it| it.parameters.iter());
+            let written = written.map(|parameter| parameter.as_parameter());
+            let written = written.filter(|parameter| parameter.name.as_str() == name);
+            return Parameters {
+                symbols: written.map(symbol).collect(),
+                is_variadic: false,
+            };
+        }
+    };
     let mut found = Parameters::default();
     for function in functions {
         let parameters = &function.parameters;
@@ -353,10 +422,9 @@ fn parameters_of(file: File, functions: &[&ast::StmtFunctionDef], name: &str) ->
         // A call cannot name a parameter before `/`.
         let named = parameters.args.iter().chain(&parameters.kwonlyargs);
         let named = named.filter(|parameter| parameter.name().as_str() == name);
-        found.symbols.extend(named.map(|parameter| Symbol {
-            file,
-            range: parameter.name().range(),
-        }));
+        found
+            .symbols
+            .extend(named.map(|parameter| symbol(&parameter.parameter)));
     }
     found.is_variadic &= found.symbols.is_empty();
     found
@@ -391,7 +459,7 @@ impl<'a> StatementVisitor<'a> for FunctionFinder<'a> {
         let found = functions().find(|function| function.start() == self.start);
         if let Some(found) = found {
             self.found = functions()
-                .filter(|function| function.name == found.name)
+                .filter(|function| function.name.id == found.name.id)
                 .collect();
         } else {
             walk_body(self, body);

@@ -174,13 +174,7 @@ pub(crate) fn interpolation_values(
     for (label, composition, path) in scopes.named(&key) {
         let written = select(&composition.root, &path)?;
         let value = composition.view().value(&path).unwrap_or(written);
-        let mut lines = Vec::new();
-        write_entry(&path.join("."), value, 0, &mut lines);
-        if lines.len() > SHOWN_LINES {
-            lines.truncate(SHOWN_LINES);
-            lines.push("# ...".to_string());
-        }
-        let mut text = format!("```yaml\n{}\n```", lines.join("\n"));
+        let mut text = entry_block(&path.join("."), value);
         let set_by = match composition.location(written.source) {
             // The configs that merge into a mapping are not listed.
             _ if written.mapping().is_some() => None,
@@ -193,6 +187,17 @@ pub(crate) fn interpolation_values(
         texts.push((format!("`{label}`"), text));
     }
     (!texts.is_empty()).then_some((texts, key.range))
+}
+
+/// The entry `key` with its value as a Markdown code block.
+pub(super) fn entry_block(key: &str, value: &ComposedNode) -> String {
+    let mut lines = Vec::new();
+    write_entry(key, value, 0, &mut lines);
+    if lines.len() > SHOWN_LINES {
+        lines.truncate(SHOWN_LINES);
+        lines.push("# ...".to_string());
+    }
+    format!("```yaml\n{}\n```", lines.join("\n"))
 }
 
 fn write_entry(key: &str, value: &ComposedNode, indent: usize, lines: &mut Vec<String>) {
@@ -211,7 +216,7 @@ fn write_entry(key: &str, value: &ComposedNode, indent: usize, lines: &mut Vec<S
 }
 
 /// `value` on one line, as YAML writes it.
-fn inline(value: &ComposedNode) -> String {
+pub(super) fn inline(value: &ComposedNode) -> String {
     match &value.kind {
         ComposedKind::Scalar(scalar) => scalar_text(scalar),
         ComposedKind::Sequence(items) => {

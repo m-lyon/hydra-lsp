@@ -10,13 +10,17 @@ A Language Server for [Hydra](https://hydra.cc/) configuration files, written in
 - ✅ **Hover Support**: Shows rich information when hovering over `_target_` values, their arguments and interpolations:
   - Function signatures with parameter details
   - Class information and docstrings
-  - Type annotations
-  - The type, default and description of an argument
+  - The type, default and description of a `_target_` argument
   - Values of interpolations
+  - The overwritten value of a key in a config
+  - The file location of a defaults-list entry
 - ✅ **Go to Definition**: Jump from `yaml`:
   - `_target_` to Python source file
   - a defaults-list entry to its config source
   - an interpolation to its definition
+  - a `_target_` argument to its Python parameter
+  - The definition of an overwritten key in a config
+  - a `run` directive to its Python function
 - ✅ **Diagnostics**: Parameter validation including:
   - Unknown parameters (unless `**kwargs` present)
   - Missing required parameters

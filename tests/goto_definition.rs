@@ -70,7 +70,7 @@ test:
 }
 
 #[tokio::test]
-async fn test_no_definition_outside_target() {
+async fn test_no_definition_on_a_key_that_is_not_an_argument() {
     let mut ctx = TestContext::started(TestWorkspace::Simple).await;
 
     let content = r#"# @hydra
@@ -80,13 +80,8 @@ test:
 "#;
     ctx.open_document("test.yaml", content).await;
 
-    // Try goto definition on a parameter line (not _target_)
-    let res = ctx.goto_definition("test.yaml", Position::new(3, 5)).await;
-
-    assert!(
-        res.is_none(),
-        "Should not get definition on non-target line"
-    );
+    let res = ctx.goto_definition("test.yaml", Position::new(1, 2)).await;
+    assert!(res.is_none(), "got: {res:?}");
 }
 
 #[tokio::test]

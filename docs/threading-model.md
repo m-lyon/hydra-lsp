@@ -84,7 +84,7 @@ Note it limits handlers *started*, not messages *read*. tower-lsp builds each ha
 | `prepare_rename`, `rename` | `cursor_job_on` → snapshot → **worker pool** |
 | `references` | `cursor_job_on` for a config, `run_job` for a Python file → snapshot → **worker pool** |
 | `semantic_tokens_full` | snapshot → **latency pool** |
-| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the Python files of the workspace for Hydra calls (`start_python_search`, which runs `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/launch/search.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
+| `initialized` | **inline**: register the file watchers; then, if diagnostics are on, a snapshot → **its own thread** that searches the files of the workspace for launches (`start_python_search`, which runs `declared_contexts` for the `run` directives in the YAML files, and then `workspace_launches`, `workspace_store` and then `launch_store` for each entry point, through `search_python_files` in `src/launch/search.rs`). A cancelled search retries, and keeps the files that it has read. If it also searched installed packages, or a diagnostics job left out what they can change, it ends with a refresh of the open documents |
 | `diagnostic` (pull) | snapshot → **worker pool**. A job for a config needs the result of the search of the workspace files. If that still runs, salsa blocks the job until it ends. See *Diagnostics do not wait for the installed packages* below |
 | `did_open`, `did_change` | **inline**: input update; then push diagnostics, if the client uses push. For a config, then refresh its dependents (`refresh_dependents`) |
 | `did_open`, `did_change`, `did_close` of a Python file or a project file | **inline**: keep the text of the file, so that a rename can see unsaved changes, and references give places in the text of the editor. The client sends these only if it can register for them, and rename or references are on |
@@ -183,7 +183,7 @@ Completion goes to the latency pool like the other cursor requests. It is on the
 
 Rename and references go to the worker pool. They compose a launch for each option of each group, which can take seconds in a large project.
 
-Document highlight runs on each cursor move, so it goes to the latency pool. It reads only the open file, with the launches that hover also composes, and it does not search the workspace.
+Document highlight runs on each cursor move, so it goes to the latency pool. It reads only the open file. For a file with no runtime context of its own, it uses the launches of the other open documents, and it does not search the workspace.
 
 References from a Python file search only the configs. The Python extension gives the places in the Python code.
 
@@ -197,7 +197,7 @@ Running it inline under `s.db.lock()` is the obvious alternative and was how it 
 
 The query also reads `target_shape` for each `_target_`, so a target that is not yet resolved makes the request read and parse Python, as signature help does. In practice the diagnostics pass has usually resolved the same targets first, so this cold case is rare. If measurements show token requests waiting on cold resolution, the next step is to return fallback tokens at once and send `workspace/semanticTokens/refresh` when resolution finishes.
 
-The job also composes the launches that load the document (`DocumentCompositions` in `src/ide/composed_calls.rs`), as hover and signature help do. The compositions are the salsa queries that the diagnostics job uses. Finding them needs the result of the search of the workspace files, so a request that arrives while the server still searches them waits for it, as a diagnostics job does.
+The job also composes the launches that load the document (`DocumentCompositions` in `src/ide/composed_calls.rs`), as hover and signature help do. For a file with no runtime context of its own, these are all the launches that the workspace declares (`declared_contexts` in `src/ide/occurrences.rs`). The semantic tokens and the diagnostics use only those of the open documents, because an edit must find the open documents that it changes. The compositions are the salsa queries that the diagnostics job uses. Finding them needs the result of the search of the workspace files, so a request that arrives while the server still searches them waits for it, as a diagnostics job does.
 
 A request superseded mid-flight returns `ContentModified` rather than `Ok(None)`, because `Ok(None)` would blank the client's highlighting until some later edit happened to produce a clean round.
 

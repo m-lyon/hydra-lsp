@@ -108,6 +108,19 @@ impl GroupDefault {
     }
 }
 
+impl DefaultsEntry {
+    /// The range of the config name or the option at `position`.
+    pub(crate) fn selection_at(&self, position: Position) -> Option<Range> {
+        let selected = match &self.kind {
+            DefaultKind::Config(config) => std::slice::from_ref(&config.path),
+            DefaultKind::Group(group) => group.options.selected(),
+            DefaultKind::SelfConfig | DefaultKind::Malformed => &[],
+        };
+        let mut ranges = selected.iter().map(|selected| selected.range);
+        ranges.find(|range| contains(*range, position))
+    }
+}
+
 /// `path` from the root of the search path: relative to `parent_group` unless it starts with
 /// `/`, and with its `.` and `..` segments resolved. A path that leaves the root keeps its
 /// leading `..` segments.

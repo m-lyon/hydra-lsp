@@ -89,12 +89,7 @@ async fn a_fragment_takes_the_target_of_the_config_that_loads_it() {
     let mut ctx = context();
     ctx.initialize().await;
     ctx.open_document("conf/model/small.yaml", SMALL).await;
-    // No open document gives a launch that loads the fragment.
-    assert_eq!(hover(&mut ctx, "conf/model/small.yaml", 0, 2).await, None);
-    assert_eq!(
-        signatures(&mut ctx, "conf/model/small.yaml", 0, 8).await,
-        None
-    );
+    // No open document gives a launch that loads the fragment. Only the tokens need one.
     assert_eq!(tokens(&mut ctx, "conf/model/small.yaml").await, None);
 
     ctx.open_document("conf/config.yaml", PRIMARY).await;
@@ -142,10 +137,13 @@ async fn contexts_that_disagree_are_named() {
             "Runtime context: `config`\n\n{small}\n\n---\n\nRuntime context: `config model._target_=calls.Large`\n\n```python\n(parameter) width: int\n```\n\n`_target_` from the override `model._target_=calls.Large`"
         )
     );
+    let fragment = ctx.doc_uri("conf/model/small.yaml");
     // `Large` has no `names`. The second context replaces the `_target_` beside it.
     assert_eq!(
         hover(&mut ctx, "conf/config.yaml", 7, 4).await.unwrap(),
-        "Runtime context: `config`\n\n```python\n(parameter) names: list\n```\n\n---\n\nRuntime context: `config model._target_=calls.Large`\n\nThe `_target_` does not take this argument"
+        format!(
+            "Runtime context: `config`\n\n```python\n(parameter) names: list\n```\n\n---\n\nRuntime context: `config model._target_=calls.Large`\n\nThe `_target_` does not take this argument\n\n---\n\nReplaces `[a, 1]` from [conf/model/small.yaml:2]({fragment}#L2)"
+        )
     );
     assert_eq!(
         signatures(&mut ctx, "conf/model/small.yaml", 0, 7)
